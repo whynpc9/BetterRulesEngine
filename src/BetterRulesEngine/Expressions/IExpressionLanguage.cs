@@ -6,7 +6,8 @@ namespace BetterRulesEngine
 {
     /// <summary>
     /// Turns expression text into an expression tree. The engine takes care of compiling and caching, so an
-    /// implementation only parses. It must be thread-safe and throw when the text is invalid.
+    /// implementation only parses. It must be thread-safe and throw when the text is invalid, preferably an
+    /// <see cref="ExpressionParseException"/> that says where.
     /// </summary>
     public interface IExpressionLanguage
     {

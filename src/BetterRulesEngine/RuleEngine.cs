@@ -125,6 +125,25 @@ namespace BetterRulesEngine
         public RuleExpressionException? CheckExpression<T>(string expression, params RuleInput[] inputs) =>
             GetAdHocScope(inputs, out _).Check<T>(expression);
 
+        /// <summary>Lists the inputs and members an expression reads, without evaluating it.</summary>
+        /// <exception cref="RuleExpressionException">The expression is invalid.</exception>
+        public ExpressionReferences GetExpressionReferences(string expression, params RuleInput[] inputs)
+        {
+            var scope = GetAdHocScope(inputs, out _);
+            var references = new ReferenceCollector(scope.Slots);
+            var error = scope.Collect<object?>(expression, references);
+            if (error != null) throw error;
+            return new ExpressionReferences(references.Inputs, references.Members);
+        }
+
+        /// <summary>
+        /// Lists the inputs and members each top-level rule reads, e.g. to find the rules affected by a change. Values are
+        /// not needed: pass <see cref="RuleInput.OfType"/>. Custom actions are covered if they implement
+        /// <see cref="IRuleAction.Validate"/>. A rule chained with EvaluateRule is listed with its own workflow.
+        /// </summary>
+        public IReadOnlyList<RuleReferences> GetRuleReferences(string workflowName, params RuleInput[] inputs) =>
+            GetPlan(workflowName, inputs, out _).GetReferences();
+
         /// <summary>Fills in a template: <c>engine.Format("Shipped {order.ShippedAt:yyyy-MM-dd}", ("order", order))</c>.</summary>
         /// <exception cref="RuleExpressionException">An expression in the template is invalid.</exception>
         public string Format(string template, params RuleInput[] inputs)

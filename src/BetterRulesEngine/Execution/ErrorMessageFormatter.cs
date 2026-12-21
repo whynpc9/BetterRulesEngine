@@ -38,6 +38,13 @@ namespace BetterRulesEngine
                 }
             });
 
+        /// <summary>The placeholders of a message, split into the names they consist of.</summary>
+        public static IEnumerable<string[]> GetPaths(string message) =>
+            Placeholder.Matches(message).Cast<Match>().Select(m => m.Groups[1].Value.Split('.'));
+
+        public static PropertyInfo? FindProperty(Type type, string name) => type.GetProperties().FirstOrDefault(p =>
+            p.GetIndexParameters().Length == 0 && (p.GetCustomAttribute<JsonPropertyNameAttribute>()?.Name ?? p.Name) == name);
+
         private static bool TryGetMember(object? value, string name, out object? member)
         {
             member = null;
@@ -57,9 +64,7 @@ namespace BetterRulesEngine
                     return true;
             }
 
-            var property = value.GetType().GetProperties().FirstOrDefault(p =>
-                p.GetIndexParameters().Length == 0 &&
-                (p.GetCustomAttribute<JsonPropertyNameAttribute>()?.Name ?? p.Name) == name);
+            var property = FindProperty(value.GetType(), name);
             if (property == null) return false;
             member = property.GetValue(value);
             return true;

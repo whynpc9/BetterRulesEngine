@@ -1,0 +1,135 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "BetterRulesEngine workflows",
+  "description": "One workflow, or an array of workflows. Existing microsoft/RulesEngine files are valid too. The engine ignores the case of property names; this schema expects them as written here.",
+  "anyOf": [
+    { "$ref": "#/definitions/Workflow" },
+    { "type": "array", "items": { "$ref": "#/definitions/Workflow" } }
+  ],
+  "definitions": {
+    "Workflow": {
+      "type": "object",
+      "required": ["WorkflowName"],
+      "anyOf": [
+        { "required": ["Rules"], "properties": { "Rules": { "type": "array", "minItems": 1 } } },
+        { "required": ["WorkflowsToInject"], "properties": { "WorkflowsToInject": { "type": "array", "minItems": 1 } } },
+        { "required": ["WorkflowRulesToInject"], "properties": { "WorkflowRulesToInject": { "type": "array", "minItems": 1 } } }
+      ],
+      "properties": {
+        "WorkflowName": { "type": "string", "pattern": "\\S" },
+        "WorkflowsToInject": {
+          "description": "Names of other workflows whose rules are appended to this one.",
+          "type": ["array", "null"],
+          "items": { "type": "string" }
+        },
+        "WorkflowRulesToInject": {
+          "description": "Old name of WorkflowsToInject.",
+          "type": ["array", "null"],
+          "items": { "type": "string" }
+        },
+        "RuleExpressionType": { "$ref": "#/definitions/RuleExpressionType" },
+        "GlobalParams": {
+          "description": "Values computed once per execution and visible to every rule.",
+          "type": ["array", "null"],
+          "items": { "$ref": "#/definitions/ScopedParam" }
+        },
+        "Rules": { "type": ["array", "null"], "items": { "$ref": "#/definitions/Rule" } }
+      }
+    },
+    "Rule": {
+      "type": "object",
+      "required": ["RuleName"],
+      "anyOf": [
+        {
+          "description": "A condition.",
+          "required": ["Expression"],
+          "properties": {
+            "Expression": { "type": "string", "pattern": "\\S" },
+            "Operator": { "type": "null" },
+            "Rules": { "not": { "type": "array", "minItems": 1 } }
+          }
+        },
+        {
+          "description": "A combination of child rules.",
+          "required": ["Operator", "Rules"],
+          "properties": { "Operator": { "type": "string" }, "Rules": { "type": "array", "minItems": 1 } }
+        }
+      ],
+      "not": {
+        "description": "Output and Actions.OnSuccess both set the output.",
+        "required": ["Output", "Actions"],
+        "properties": {
+          "Output": { "type": "string", "pattern": "\\S" },
+          "Actions": { "type": "object", "required": ["OnSuccess"], "properties": { "OnSuccess": { "type": "object" } } }
+        }
+      },
+      "properties": {
+        "RuleName": { "description": "Unique among its siblings.", "type": "string", "pattern": "\\S" },
+        "Enabled": { "type": "boolean", "default": true },
+        "Guard": {
+          "description": "Whether the rule applies at all, e.g. order.Lines != null. If false, the rule is skipped.",
+          "type": ["string", "null"]
+        },
+        "Expression": {
+          "description": "The condition, e.g. order.Total > 1000 && order.Lines.Any(l => l.IsGift).",
+          "type": ["string", "null"]
+        },
+        "Message": {
+          "description": "Text if the rule passes. {expression} and {expression:format} are filled in: Total {order.Total:F2}.",
+          "type": ["string", "null"]
+        },
+        "Output": { "description": "Expression whose value is the output if the rule passes.", "type": ["string", "null"] },
+        "ErrorMessage": {
+          "description": "Text if the rule fails. $(input) and $(input.Property) are filled in.",
+          "type": ["string", "null"]
+        },
+        "Operator": {
+          "description": "Combines the child Rules.",
+          "anyOf": [
+            { "enum": ["And", "AndAlso", "Or", "OrElse", null] },
+            { "type": "string", "pattern": "^([Aa][Nn][Dd]([Aa][Ll][Ss][Oo])?|[Oo][Rr]([Ee][Ll][Ss][Ee])?)$" }
+          ]
+        },
+        "Rules": { "type": ["array", "null"], "items": { "$ref": "#/definitions/Rule" } },
+        "LocalParams": {
+          "description": "Values computed before the rule and visible to its expressions, child rules and actions.",
+          "type": ["array", "null"],
+          "items": { "$ref": "#/definitions/ScopedParam" }
+        },
+        "Actions": { "anyOf": [{ "$ref": "#/definitions/RuleActions" }, { "type": "null" }] },
+        "RuleExpressionType": { "$ref": "#/definitions/RuleExpressionType" },
+        "Properties": { "description": "Free-form metadata.", "type": ["object", "null"] },
+        "SuccessEvent": { "type": ["string", "null"] },
+        "WorkflowsToInject": { "description": "Accepted but ignored on a rule.", "type": ["array", "null"], "items": { "type": "string" } }
+      }
+    },
+    "ScopedParam": {
+      "type": "object",
+      "required": ["Name", "Expression"],
+      "properties": {
+        "Name": { "type": "string", "minLength": 1 },
+        "Expression": { "type": "string", "minLength": 1 }
+      }
+    },
+    "RuleActions": {
+      "type": "object",
+      "properties": {
+        "OnSuccess": { "anyOf": [{ "$ref": "#/definitions/ActionInfo" }, { "type": "null" }] },
+        "OnFailure": { "anyOf": [{ "$ref": "#/definitions/ActionInfo" }, { "type": "null" }] }
+      }
+    },
+    "ActionInfo": {
+      "type": "object",
+      "required": ["Name"],
+      "properties": {
+        "Name": { "description": "OutputExpression, EvaluateRule, or an action registered with AddAction.", "type": "string", "minLength": 1 },
+        "Context": { "description": "The action's arguments. OutputExpression needs Expression.", "type": ["object", "null"] }
+      }
+    },
+    "RuleExpressionType": {
+      "description": "Language of the expressions. LambdaExpression (also written 0) unless another one is registered.",
+      "type": ["string", "integer", "null"],
+      "default": "LambdaExpression"
+    }
+  }
+}

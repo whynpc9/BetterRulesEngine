@@ -32,6 +32,17 @@ namespace BetterRulesEngine
         public static readonly BetterRulesEngine.DynamicLinqLanguage Instance;
         public System.Linq.Expressions.Expression Parse(BetterRulesEngine.ExpressionSource source) { }
     }
+    public class ExpressionParseException : System.Exception
+    {
+        public ExpressionParseException(string message, int? position = default, string? suggestion = null, System.Exception? inner = null) { }
+        public int? Position { get; }
+        public string? Suggestion { get; }
+    }
+    public class ExpressionReferences
+    {
+        public System.Collections.Generic.IReadOnlyList<string> Inputs { get; }
+        public System.Collections.Generic.IReadOnlyList<string> Members { get; }
+    }
     public sealed class ExpressionSource
     {
         public System.Collections.Generic.IReadOnlyList<System.Linq.Expressions.ParameterExpression> Parameters { get; }
@@ -104,6 +115,8 @@ namespace BetterRulesEngine
         public System.Threading.Tasks.ValueTask<BetterRulesEngine.WorkflowResult> ExecuteAsync(string workflowName, BetterRulesEngine.RuleInput[] inputs, System.Threading.CancellationToken cancellationToken) { }
         public System.Threading.Tasks.ValueTask<BetterRulesEngine.RuleResult> ExecuteRuleAsync(string workflowName, string ruleName, params BetterRulesEngine.RuleInput[] inputs) { }
         public string Format(string template, params BetterRulesEngine.RuleInput[] inputs) { }
+        public BetterRulesEngine.ExpressionReferences GetExpressionReferences(string expression, params BetterRulesEngine.RuleInput[] inputs) { }
+        public System.Collections.Generic.IReadOnlyList<BetterRulesEngine.RuleReferences> GetRuleReferences(string workflowName, params BetterRulesEngine.RuleInput[] inputs) { }
         public bool RemoveWorkflow(string workflowName) { }
         public System.Collections.Generic.IReadOnlyList<BetterRulesEngine.RuleException> Validate(string workflowName, params BetterRulesEngine.RuleInput[] inputs) { }
         public static BetterRulesEngine.RuleEngine FromJson(string json, BetterRulesEngine.RuleEngineOptions? options = null) { }
@@ -141,6 +154,8 @@ namespace BetterRulesEngine
     {
         public RuleExpressionException(string expression, System.Exception inner) { }
         public string Expression { get; }
+        public int? Position { get; }
+        public string? Suggestion { get; }
     }
     public static class RuleExpressionType
     {
@@ -159,6 +174,11 @@ namespace BetterRulesEngine
         public static BetterRulesEngine.RuleInput op_Implicit([System.Runtime.CompilerServices.TupleElementNames(new string[] {
                 "Name",
                 "Value"})] System.ValueTuple<string, object?> input) { }
+    }
+    public sealed class RuleReferences : BetterRulesEngine.ExpressionReferences
+    {
+        public System.Collections.Generic.IReadOnlyList<BetterRulesEngine.RuleException> Errors { get; }
+        public string RuleName { get; }
     }
     public sealed class RuleResult
     {
@@ -182,6 +202,7 @@ namespace BetterRulesEngine
         public bool IsEmpty { get; }
         public BetterRulesEngine.WorkflowResult Evaluate(params BetterRulesEngine.RuleInput[] inputs) { }
         public System.Threading.Tasks.ValueTask<BetterRulesEngine.WorkflowResult> ExecuteAsync(params BetterRulesEngine.RuleInput[] inputs) { }
+        public System.Collections.Generic.IReadOnlyList<BetterRulesEngine.RuleReferences> GetRuleReferences(params BetterRulesEngine.RuleInput[] inputs) { }
         public System.Collections.Generic.IReadOnlyList<BetterRulesEngine.RuleException> Validate(params BetterRulesEngine.RuleInput[] inputs) { }
     }
     public enum RuleStatus

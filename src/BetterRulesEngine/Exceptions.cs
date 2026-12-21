@@ -20,10 +20,31 @@ namespace BetterRulesEngine
     /// <summary>An expression is not valid for the given inputs.</summary>
     public class RuleExpressionException : Exception
     {
-        public RuleExpressionException(string expression, Exception inner)
-            : base($"Exception while parsing expression `{expression}` - {inner.Message}", inner) => Expression = expression;
+        public RuleExpressionException(string expression, Exception inner) : this(expression, inner, FindDetails(inner)) { }
+
+        private RuleExpressionException(string expression, Exception inner, ExpressionParseException? details)
+            : base($"Exception while parsing expression `{expression}` - {inner.Message}" +
+                   (details?.Position == null ? "" : $" (at position {details.Position}).") +
+                   (details?.Suggestion == null ? "" : $" Did you mean `{details.Suggestion}`?"), inner)
+        {
+            Expression = expression;
+            Position = details?.Position;
+            Suggestion = details?.Suggestion;
+        }
 
         public string Expression { get; }
+
+        /// <summary>Zero-based index into <see cref="Expression"/> where the problem is, if known.</summary>
+        public int? Position { get; }
+
+        /// <summary>The name that was probably meant, if there is a likely one.</summary>
+        public string? Suggestion { get; }
+
+        private static ExpressionParseException? FindDetails(Exception? exception)
+        {
+            while (exception != null && !(exception is ExpressionParseException)) exception = exception.InnerException;
+            return (ExpressionParseException?)exception;
+        }
     }
 
     /// <summary>A workflow definition is structurally invalid. Lists every problem found.</summary>

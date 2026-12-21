@@ -48,11 +48,30 @@ result.ThrowIfErrors();
 | A message | `engine.Format("Shipped {order.ShippedAt:yyyy-MM-dd}", ("order", order))` |
 | Find broken rules before they run, without data | `engine.Validate(workflow, RuleInput.OfType("order", typeof(Order)))` |
 | Check what a user typed | `engine.CheckExpression<bool>(text, RuleInput.OfType("order", typeof(Order)))` |
+| Find the rules that read `order.Total` | `engine.GetRuleReferences(workflow, RuleInput.OfType("order", typeof(Order)))` |
 
 `RuleEngine` and `RuleSet` are thread-safe and keep compiled code, so **create them once and reuse them**.
 
 An input is typed by its value. If the value may be null, or its concrete type varies (list, array, LINQ query),
 fix the type with `RuleInput.Of<Order>("order", order)`.
+
+## Building a rule editor
+
+An error says where it is and what was probably meant, both in its message and as properties:
+
+```csharp
+var error = engine.CheckExpression<bool>("order.Totl > 1", RuleInput.OfType("order", typeof(Order)));
+// ... No property or field 'Totl' exists in type 'Order' (at position 6). Did you mean `Total`?
+error.Position    // 6
+error.Suggestion  // "Total"
+```
+
+`GetExpressionReferences` and `GetRuleReferences` list the inputs and members that are read, such as `order.Lines.Sku`,
+also through lambdas and params.
+
+[schema/workflow.schema.json](schema/workflow.schema.json) describes the JSON format, for completion and checks in
+editors. In VS Code, map your rule files to it with the `json.schemas` setting. It expects property names in the casing
+shown here, although the engine itself ignores case.
 
 ## Performance
 

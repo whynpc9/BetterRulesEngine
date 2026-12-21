@@ -51,5 +51,12 @@ namespace BetterRulesEngine
             if (error != null) throw new InvalidOperationException($"Chained rule `{chained.RuleName}` failed: {error.Message}", error);
             return chained.Output;
         }
+
+        public void Validate(ActionValidationContext context)
+        {
+            if (!context.Arguments.TryGet<List<ScopedParam>>("additionalInputs", out var additional)) return;
+            if (additional.Contains(null!)) throw new ArgumentException("`additionalInputs` contains null.");
+            foreach (var input in additional) context.CheckExpression<object?>(input.Expression ?? "");
+        }
     }
 }

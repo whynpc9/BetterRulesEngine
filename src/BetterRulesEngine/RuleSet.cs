@@ -42,5 +42,9 @@ namespace BetterRulesEngine
         /// <inheritdoc cref="RuleEngine.Validate"/>
         public IReadOnlyList<RuleException> Validate(params RuleInput[] inputs) =>
             IsEmpty ? Array.Empty<RuleException>() : Engine.Validate(Name, inputs);
+
+        /// <inheritdoc cref="RuleEngine.GetRuleReferences"/>
+        public IReadOnlyList<RuleReferences> GetRuleReferences(params RuleInput[] inputs) =>
+            IsEmpty ? Array.Empty<RuleReferences>() : Engine.GetRuleReferences(Name, inputs);
     }
 }

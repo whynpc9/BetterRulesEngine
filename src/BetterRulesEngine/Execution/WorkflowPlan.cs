@@ -16,6 +16,7 @@ namespace BetterRulesEngine
         private readonly string[] _names;
         private readonly Type[] _types;
         private readonly int _frameSize;
+        private readonly Slot[] _inputs;
 
         public WorkflowPlan(RuleEngineOptions options, string globalsLanguage, ScopedParam[] globals, RuleNode[] rules,
             RuleInput[] inputs, Type[] types)
@@ -24,6 +25,7 @@ namespace BetterRulesEngine
             _names = inputs.Select(i => i.Name).ToArray();
             _types = types;
             var slots = inputs.Select((input, i) => new Slot(input.Name, types[i], i)).ToArray();
+            _inputs = slots;
             var builder = new PlanBuilder(options, TypeSet.Create(options, types), slots.Length);
             _globals = new ParamsProgram(builder, globalsLanguage, globals, () => slots);
             _rules = rules.Select(r => new RuleProgram(builder, r, () => _globals.Scope.Slots)).ToArray();
@@ -82,6 +84,28 @@ namespace BetterRulesEngine
 
             foreach (var rule in _rules) rule.Validate(errors);
             return errors;
+        }
+
+        public List<RuleReferences> GetReferences()
+        {
+            var result = new List<RuleReferences>();
+            foreach (var rule in _rules)
+            {
+                var references = new ReferenceCollector(_inputs);
+                var errors = new List<RuleException>();
+                if (_globals.Declare(references) is { } error)
+                {
+                    errors.Add(new RuleException($"Error in global params - {error.Message}", null, error.Expression, error));
+                }
+                else
+                {
+                    rule.CollectReferences(references, errors);
+                }
+
+                result.Add(new RuleReferences(rule.Node.Rule.RuleName, references.Inputs, references.Members, errors));
+            }
+
+            return result;
         }
 
         private object?[] CreateFrame(object?[] inputs)
@@ -157,6 +181,14 @@ namespace BetterRulesEngine
                 if (_scope == null) Bind();
                 return _scope!;
             }
+        }
+
+        /// <summary>Makes the params known to the collector. Returns the reason one is invalid, or null.</summary>
+        public RuleExpressionException? Declare(ReferenceCollector references)
+        {
+            _ = Scope;
+            foreach (var (slot, value) in _assignments!) references.AddParam(slot, value);
+            return _error;
         }
 
         public void Compile()
@@ -316,15 +348,73 @@ namespace BetterRulesEngine
             }
 
             if (!string.IsNullOrWhiteSpace(Node.Rule.Output)) Check(Node.Rule.Output!);
-            foreach (var action in new[] { Node.OnSuccess, Node.OnFailure })
-            {
-                action?.Action.Validate(new ActionValidationContext(action.Arguments, scope, Add));
-            }
+            CheckActions(errors, action => new ActionValidationContext(action.Arguments, scope, Add));
 
             void Check(string expression)
             {
                 var error = scope.Check<object?>(expression);
                 if (error != null) Add(error);
+            }
+        }
+
+        public void CollectReferences(ReferenceCollector references, List<RuleException> errors)
+        {
+            void Add(RuleExpressionException? ex)
+            {
+                if (ex != null) errors.Add(CompileError(ex));
+            }
+
+            var error = _locals.Declare(references);
+            Add(error);
+            if (error != null) return; // the rest may use the missing param
+
+            var rule = Node.Rule;
+            var scope = _locals.Scope;
+            if (_guard != null) Add(scope.Collect<bool>(rule.Guard, references));
+            if (Node.Operator == RuleOperator.None) Add(scope.Collect<bool>(rule.Expression, references));
+            foreach (var child in _children) child.CollectReferences(references, errors);
+            if (rule.Message != null)
+            {
+                foreach (var expression in scope.GetTemplate(rule.Message).Expressions) Add(scope.CollectLate<object?>(expression, references));
+            }
+
+            if (!string.IsNullOrWhiteSpace(rule.Output)) Add(scope.CollectLate<object?>(rule.Output!, references));
+            if (rule.ErrorMessage != null) CollectErrorMessage(rule.ErrorMessage, references);
+            CheckActions(errors, action => new ActionValidationContext(action.Arguments, scope, Add, references));
+        }
+
+        private void CollectErrorMessage(string message, ReferenceCollector references)
+        {
+            foreach (var path in ErrorMessageFormatter.GetPaths(message))
+            {
+                var slot = _locals.Scope.Slots.FirstOrDefault(s => s.Name == path[0]);
+                if (slot == null) continue;
+                System.Linq.Expressions.Expression value = slot.Parameter;
+                foreach (var name in path.Skip(1))
+                {
+                    var property = ErrorMessageFormatter.FindProperty(value.Type, name);
+                    if (property == null) break;
+                    value = System.Linq.Expressions.Expression.Property(value, property);
+                }
+
+                references.Visit(value);
+            }
+        }
+
+        private void CheckActions(List<RuleException> errors, Func<ActionNode, ActionValidationContext> createContext)
+        {
+            foreach (var action in new[] { Node.OnSuccess, Node.OnFailure })
+            {
+                if (action == null) continue;
+                try
+                {
+                    action.Action.Validate(createContext(action));
+                }
+                catch (Exception ex)
+                {
+                    errors.Add(new RuleException($"Error in action `{action.Arguments.ActionName}` of rule `{Node.Rule.RuleName}` - {ex.Message}",
+                        Node.Rule.RuleName, null, ex));
+                }
             }
         }
 

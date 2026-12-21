@@ -88,14 +88,19 @@ namespace BetterRulesEngine
         public string Format(string template) => Result.Scope.Format(template, Result.Frame);
     }
 
-    /// <summary>Lets an action check its configured expressions ahead of execution.</summary>
+    /// <summary>
+    /// Lets an action declare its configured expressions ahead of execution, to have them checked and to list what they read.
+    /// </summary>
     public sealed class ActionValidationContext
     {
         private readonly ExpressionScope _scope;
         private readonly Action<RuleExpressionException> _addError;
+        private readonly ReferenceCollector? _references;
 
-        internal ActionValidationContext(ActionArguments arguments, ExpressionScope scope, Action<RuleExpressionException> addError)
+        internal ActionValidationContext(ActionArguments arguments, ExpressionScope scope,
+            Action<RuleExpressionException> addError, ReferenceCollector? references = null)
         {
+            _references = references;
             Arguments = arguments;
             _scope = scope;
             _addError = addError;
@@ -105,7 +110,7 @@ namespace BetterRulesEngine
 
         public void CheckExpression<T>(string expression)
         {
-            var error = _scope.Check<T>(expression);
+            var error = _references == null ? _scope.Check<T>(expression) : _scope.CollectLate<T>(expression, _references);
             if (error != null) _addError(error);
         }
 

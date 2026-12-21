@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Linq.Expressions;
+using System.Text.RegularExpressions;
 
 namespace BetterRulesEngine
 {
@@ -63,6 +64,36 @@ namespace BetterRulesEngine
 
         /// <summary>Returns the reason the expression is invalid, or null.</summary>
         public RuleExpressionException? Check<T>(string text) => Lookup<T>(text).Error;
+
+        /// <summary>Records what the expression reads. Returns the reason it is invalid, or null.</summary>
+        public RuleExpressionException? Collect<T>(string? text, ReferenceCollector references)
+        {
+            try
+            {
+                references.Visit(Parse(text, typeof(T) == typeof(object) ? null : typeof(T)));
+                return null;
+            }
+            catch (RuleExpressionException ex)
+            {
+                return ex;
+            }
+        }
+
+        /// <summary>
+        /// As <see cref="Collect{T}"/>, for expressions that may be bound to the types of the values at execution. If that
+        /// is needed, only the names in the text are known now.
+        /// </summary>
+        public RuleExpressionException? CollectLate<T>(string text, ReferenceCollector references)
+        {
+            var error = Collect<T>(text, references);
+            if (error == null || !HasUntypedSlots) return error;
+            foreach (var slot in Slots)
+            {
+                if (Regex.IsMatch(text, $@"(?<![\w.]){Regex.Escape(slot.Name)}(?!\w)", RegexOptions.IgnoreCase)) references.Visit(slot.Parameter);
+            }
+
+            return null;
+        }
 
         public Template GetTemplate(string text)
         {

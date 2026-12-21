@@ -12,7 +12,10 @@ namespace BetterRulesEngine
         /// <summary>Returns the value for <see cref="RuleResult.Output"/>.</summary>
         ValueTask<object?> ExecuteAsync(ActionContext context);
 
-        /// <summary>Checks the configuration when <see cref="RuleEngine.Validate"/> is called. Optional.</summary>
+        /// <summary>
+        /// Checks the configuration for <see cref="RuleEngine.Validate"/>, and names the expressions whose references
+        /// <see cref="RuleEngine.GetRuleReferences"/> reports. Optional.
+        /// </summary>
         void Validate(ActionValidationContext context) { }
     }
 
