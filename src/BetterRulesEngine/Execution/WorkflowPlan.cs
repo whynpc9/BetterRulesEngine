@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 
 namespace BetterRulesEngine
 {
@@ -10,6 +11,9 @@ namespace BetterRulesEngine
     /// </summary>
     internal sealed class WorkflowPlan
     {
+        private const int MinRulesPerThread = 8;
+        private const int MaxThreads = 8; // more hardly helps, as compiling has a shared part
+
         private readonly RuleEngineOptions _options;
         private readonly ParamsProgram _globals;
         private readonly RuleProgram[] _rules;
@@ -17,6 +21,7 @@ namespace BetterRulesEngine
         private readonly Type[] _types;
         private readonly int _frameSize;
         private readonly Slot[] _inputs;
+        private readonly ExpressionScope _outerScope;
 
         public WorkflowPlan(RuleEngineOptions options, string globalsLanguage, ScopedParam[] globals, RuleNode[] rules,
             RuleInput[] inputs, Type[] types)
@@ -26,9 +31,10 @@ namespace BetterRulesEngine
             _types = types;
             var slots = inputs.Select((input, i) => new Slot(input.Name, types[i], i)).ToArray();
             _inputs = slots;
-            var builder = new PlanBuilder(options, TypeSet.Create(options, types), slots.Length);
-            _globals = new ParamsProgram(builder, globalsLanguage, globals, () => slots);
-            _rules = rules.Select(r => new RuleProgram(builder, r, () => _globals.Scope.Slots)).ToArray();
+            _outerScope = new ExpressionScope(options, options.Languages[globalsLanguage], TypeSet.Create(options, types), slots);
+            var builder = new PlanBuilder(options, _outerScope.Types, slots.Length);
+            _globals = new ParamsProgram(builder, globalsLanguage, globals, () => _outerScope);
+            _rules = rules.Select(r => new RuleProgram(builder, r, () => _globals.Scope)).ToArray();
             _frameSize = builder.FrameSize;
             HasActions = rules.Any(r => r.HasActions);
         }
@@ -82,7 +88,18 @@ namespace BetterRulesEngine
                 return errors; // every rule depends on them
             }
 
-            foreach (var rule in _rules) rule.Validate(errors);
+            // Compilers set by the application have never been required to be thread-safe.
+            if (_rules.Length < MinRulesPerThread * 2 || _options.ExpressionCompiler != RuleEngineOptions.DefaultCompiler)
+            {
+                foreach (var rule in _rules) rule.Validate(errors);
+                return errors;
+            }
+
+            // Compiling is nearly all of the work, and this is where an application can do it ahead of time.
+            var perRule = new List<RuleException>[_rules.Length];
+            var threads = Math.Min(MaxThreads, Math.Min(Environment.ProcessorCount, _rules.Length / MinRulesPerThread));
+            Parallel.For(0, _rules.Length, new ParallelOptions { MaxDegreeOfParallelism = threads }, i => _rules[i].Validate(perRule[i] = new List<RuleException>()));
+            foreach (var found in perRule) errors.AddRange(found);
             return errors;
         }
 
@@ -156,15 +173,16 @@ namespace BetterRulesEngine
         private readonly PlanBuilder _builder;
         private readonly IExpressionLanguage _language;
         private readonly ScopedParam[] _params;
-        private readonly Func<IReadOnlyList<Slot>> _outer;
+        private readonly Func<ExpressionScope> _outer;
         private readonly int _firstSlot;
         private readonly object _bindLock = new object();
         private volatile ExpressionScope? _scope;
         private List<(Slot, System.Linq.Expressions.Expression)>? _assignments;
+        private List<Slot>? _allSlots; // including outer ones hidden by a param, which may be computed from them
         private RuleExpressionException? _error;
-        private Action<object?[]>? _assign;
+        private volatile Action<object?[]>? _assign;
 
-        public ParamsProgram(PlanBuilder builder, string language, ScopedParam[] parameters, Func<IReadOnlyList<Slot>> outer)
+        public ParamsProgram(PlanBuilder builder, string language, ScopedParam[] parameters, Func<ExpressionScope> outer)
         {
             _builder = builder;
             _language = builder.Options.Languages[language];
@@ -194,11 +212,14 @@ namespace BetterRulesEngine
         public void Compile()
         {
             if (_assign != null) return;
-            var slots = Scope.Slots;
+            _ = Scope;
             if (_error != null) throw new RuleExpressionException(_error.Expression, _error.InnerException!);
-            _assign = _params.Length == 0
-                ? _ => { }
-                : FrameLambda.CompileAssignments(_assignments!, slots, _builder.Options.ExpressionCompiler);
+            lock (_bindLock)
+            {
+                _assign ??= _params.Length == 0
+                    ? _ => { }
+                    : FrameLambda.CompileAssignments(_assignments!, _allSlots!, _builder.Options.ExpressionCompiler);
+            }
         }
 
         public void Run(object?[] frame)
@@ -213,9 +234,10 @@ namespace BetterRulesEngine
             lock (_bindLock)
             {
                 if (_scope != null) return;
-                var slots = _outer().ToList();
+                var outer = _outer();
+                var slots = outer.Slots.ToList();
                 var assignments = new List<(Slot, System.Linq.Expressions.Expression)>();
-                var scope = CreateScope(slots);
+                var scope = CreateScope(slots, outer.Conditions);
                 for (var i = 0; i < _params.Length; i++)
                 {
                     try
@@ -238,12 +260,13 @@ namespace BetterRulesEngine
                 }
 
                 _assignments = assignments;
+                if (assignments.Count > 0) _allSlots = outer.Slots.Concat(assignments.Select(a => a.Item1)).ToList();
                 _scope = scope;
             }
         }
 
-        private ExpressionScope CreateScope(IReadOnlyList<Slot> slots) =>
-            new ExpressionScope(_builder.Options, _language, _builder.Types, slots);
+        private ExpressionScope CreateScope(IReadOnlyList<Slot> slots, ConditionCache? conditions = null) =>
+            new ExpressionScope(_builder.Options, _language, _builder.Types, slots, conditions);
     }
 
     /// <summary>A rule bound to its plan.</summary>
@@ -255,14 +278,14 @@ namespace BetterRulesEngine
         private readonly LazyCondition? _guard;
         private readonly LazyCondition _condition;
 
-        public RuleProgram(PlanBuilder builder, RuleNode node, Func<IReadOnlyList<Slot>> outer)
+        public RuleProgram(PlanBuilder builder, RuleNode node, Func<ExpressionScope> outer)
         {
             _options = builder.Options;
             Node = node;
             _locals = new ParamsProgram(builder, node.Language, node.LocalParams, outer);
             _guard = string.IsNullOrWhiteSpace(node.Rule.Guard) ? null : new LazyCondition(_locals, node.Rule.Guard);
             _condition = new LazyCondition(_locals, node.Rule.Expression);
-            _children = node.Children.Select(c => new RuleProgram(builder, c, () => _locals.Scope.Slots)).ToArray();
+            _children = node.Children.Select(c => new RuleProgram(builder, c, () => _locals.Scope)).ToArray();
         }
 
         public RuleNode Node { get; }
@@ -451,13 +474,12 @@ namespace BetterRulesEngine
         private RuleResult Result(RuleStatus status, object?[] frame, Exception? exception = null, List<RuleResult>? children = null) =>
             new RuleResult(Node, status, frame, _locals.Scope, exception, children);
 
-        /// <summary>Compiles on first use, and remembers a failure instead of parsing again.</summary>
+        /// <summary>Compiles on first use.</summary>
         private sealed class LazyCondition
         {
             private readonly ParamsProgram _params;
             private readonly string? _text;
             private Func<object?[], bool>? _compiled;
-            private RuleExpressionException? _error;
 
             public LazyCondition(ParamsProgram parameters, string? text)
             {
@@ -465,20 +487,7 @@ namespace BetterRulesEngine
                 _text = text;
             }
 
-            public Func<object?[], bool> Get()
-            {
-                if (_compiled != null) return _compiled;
-                if (_error != null) throw new RuleExpressionException(_error.Expression, _error.InnerException!);
-                try
-                {
-                    return _compiled = _params.Scope.Compile<bool>(_text);
-                }
-                catch (RuleExpressionException ex)
-                {
-                    _error = ex;
-                    throw;
-                }
-            }
+            public Func<object?[], bool> Get() => _compiled ??= _params.Scope.Conditions.Get(_params.Scope, _text ?? "");
         }
     }
 }

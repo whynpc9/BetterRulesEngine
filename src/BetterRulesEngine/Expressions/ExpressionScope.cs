@@ -22,8 +22,10 @@ namespace BetterRulesEngine
         private readonly ConcurrentDictionary<InputShape, ExpressionScope> _runtimeScopes =
             new ConcurrentDictionary<InputShape, ExpressionScope>();
 
-        public ExpressionScope(RuleEngineOptions options, IExpressionLanguage language, TypeSet types, IReadOnlyList<Slot> slots)
+        public ExpressionScope(RuleEngineOptions options, IExpressionLanguage language, TypeSet types, IReadOnlyList<Slot> slots,
+            ConditionCache? conditions = null)
         {
+            Conditions = conditions ?? new ConditionCache();
             _options = options;
             _language = language;
             _types = types;
@@ -33,6 +35,11 @@ namespace BetterRulesEngine
         }
 
         public IReadOnlyList<Slot> Slots { get; }
+        public IExpressionLanguage Language => _language;
+        public TypeSet Types => _types;
+
+        /// <summary>Shared by all scopes that see the same names.</summary>
+        public ConditionCache Conditions { get; }
 
         /// <summary>True if a value's static type is just object, so only an execution can tell what it offers.</summary>
         public bool HasUntypedSlots { get; }

@@ -55,6 +55,24 @@ result.ThrowIfErrors();
 An input is typed by its value. If the value may be null, or its concrete type varies (list, array, LINQ query),
 fix the type with `RuleInput.Of<Order>("order", order)`.
 
+### Rows
+
+Describe rows from a `DataTable` or a dictionary with a schema, once. Rules can then use the columns as typed members,
+and are not compiled again when other columns are null, as they are for an `ExpandoObject`.
+
+```csharp
+var schema = new RowSchema(("Number", typeof(string)), ("Total", typeof(decimal?)));   // or RowSchema.FromTable(table)
+
+rules.Validate(schema.InputType("order"));
+rules.Evaluate(schema.Input("order", row));
+```
+
+### Warm-up
+
+The first run for new input types compiles the rules. To do that at startup, call `Validate`: it reports broken rules
+and uses several threads (one if you replace `ExpressionCompiler`). For 2,000 different rules it took about 0.35 s
+instead of 1.5 s.
+
 ## Building a rule editor
 
 An error says where it is and what was probably meant, both in its message and as properties:
@@ -83,9 +101,9 @@ shown here, although the engine itself ignores case.
 | Comparisons | 13.6 µs, 42 KB | 1.6 µs, 8 KB |
 | Nested lambdas, `Any(i => ...)` | 51 µs, 69 KB | 7.7 µs, 25 KB |
 | Rules with an output expression | 45 µs, 108 KB | 3.6 µs, 11 KB |
-| New engine and first run | 23 ms | 21 ms |
+| New engine and first run | 23 ms | 17 ms |
 
-The first run is dominated by parsing and compiling expressions, which costs both engines about the same. RulesEngine
+The first run is dominated by parsing and compiling expressions, which both engines have to do. RulesEngine
 versions from 5.0.1 to 6.0.0 also recompile action expressions on every execution, which takes milliseconds per run.
 
 ## Migrating from RulesEngine

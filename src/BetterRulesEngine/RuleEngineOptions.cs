@@ -19,6 +19,8 @@ namespace BetterRulesEngine
     /// </summary>
     public sealed class RuleEngineOptions
     {
+        internal static readonly Func<LambdaExpression, Delegate> DefaultCompiler = lambda => lambda.Compile();
+
         public RuleEngineOptions()
         {
             Types = new List<Type>();
@@ -70,8 +72,9 @@ namespace BetterRulesEngine
         /// </summary>
         public bool ThrowOnError { get; set; }
 
-        /// <summary>Turns expression trees into delegates. Replace it to use e.g. FastExpressionCompiler.</summary>
-        public Func<LambdaExpression, Delegate> ExpressionCompiler { get; set; } = lambda => lambda.Compile();
+        /// <summary>Turns expression trees into delegates. Replace it to use e.g. FastExpressionCompiler. Threads that run
+        /// different rules for the first time call it at the same time, but <see cref="RuleEngine.Validate"/> then uses one thread.</summary>
+        public Func<LambdaExpression, Delegate> ExpressionCompiler { get; set; } = DefaultCompiler;
 
         /// <summary>
         /// Bound applied to each cache fed by callers (ad-hoc expressions, input shapes), so that generated

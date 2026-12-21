@@ -108,7 +108,8 @@ namespace BetterRulesEngine
         /// <summary>
         /// Compiles a workflow for the given inputs and returns everything that is invalid, action expressions included.
         /// Values are not needed: <c>engine.Validate("Discount", RuleInput.OfType("customer", typeof(Customer)))</c>.
-        /// What was compiled is kept, so this also warms up the engine for inputs of these types.
+        /// What was compiled is kept, so this also warms up the engine for inputs of these types. It uses several threads
+        /// for large workflows, unless <see cref="RuleEngineOptions.ExpressionCompiler"/> is replaced.
         /// </summary>
         public IReadOnlyList<RuleException> Validate(string workflowName, params RuleInput[] inputs) =>
             GetPlan(workflowName, inputs, out _).Validate();

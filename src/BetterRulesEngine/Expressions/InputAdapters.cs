@@ -24,7 +24,7 @@ namespace BetterRulesEngine
     {
         public static readonly ExpandoAdapter Instance = new ExpandoAdapter();
 
-        private readonly ConcurrentDictionary<Type, Binder> _binders = new ConcurrentDictionary<Type, Binder>();
+        private readonly ConcurrentDictionary<Type, DynamicObjectBinder> _binders = new ConcurrentDictionary<Type, DynamicObjectBinder>();
 
         public bool TryAdapt(object value, [NotNullWhen(true)] out object? adapted)
         {
@@ -53,7 +53,7 @@ namespace BetterRulesEngine
                 case DBNull _:
                     return null;
                 case ExpandoObject expando:
-                    var binder = _binders.GetOrAdd(type, t => new Binder(t));
+                    var binder = _binders.GetOrAdd(type, t => new DynamicObjectBinder(t));
                     var result = binder.Create();
                     foreach (var pair in expando)
                     {
@@ -77,28 +77,31 @@ namespace BetterRulesEngine
             foreach (var item in source) result.Add(Convert(item, itemType));
             return result;
         }
+    }
 
-        private sealed class Binder
+    /// <summary>Creates instances of a type from <see cref="DynamicClassFactory"/> and sets their properties.</summary>
+    internal sealed class DynamicObjectBinder
+    {
+        public DynamicObjectBinder(Type type)
         {
-            public Binder(Type type)
+            Type = type;
+            Create = Expression.Lambda<Func<object>>(Expression.New(type)).Compile();
+            foreach (var property in type.GetProperties().Where(p => p.CanWrite && p.GetIndexParameters().Length == 0))
             {
-                Create = Expression.Lambda<Func<object>>(Expression.New(type)).Compile();
-                foreach (var property in type.GetProperties().Where(p => p.CanWrite && p.GetIndexParameters().Length == 0))
-                {
-                    var target = Expression.Parameter(typeof(object));
-                    var value = Expression.Parameter(typeof(object));
-                    var assign = Expression.Assign(
-                        Expression.Property(Expression.Convert(target, type), property),
-                        Expression.Convert(value, property.PropertyType));
-                    Setters[property.Name] = (property.PropertyType,
-                        Expression.Lambda<Action<object, object>>(Expression.Block(typeof(void), assign), target, value).Compile());
-                }
+                var target = Expression.Parameter(typeof(object));
+                var value = Expression.Parameter(typeof(object));
+                var assign = Expression.Assign(
+                    Expression.Property(Expression.Convert(target, type), property),
+                    Expression.Convert(value, property.PropertyType));
+                Setters[property.Name] = (property.PropertyType,
+                    Expression.Lambda<Action<object, object>>(Expression.Block(typeof(void), assign), target, value).Compile());
             }
-
-            public Func<object> Create { get; }
-
-            public Dictionary<string, (Type Type, Action<object, object> Set)> Setters { get; } =
-                new Dictionary<string, (Type, Action<object, object>)>();
         }
+
+        public Type Type { get; }
+        public Func<object> Create { get; }
+
+        public Dictionary<string, (Type Type, Action<object, object> Set)> Setters { get; } =
+            new Dictionary<string, (Type, Action<object, object>)>();
     }
 }

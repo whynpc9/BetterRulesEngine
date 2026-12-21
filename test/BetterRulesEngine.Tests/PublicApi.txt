@@ -72,6 +72,16 @@ namespace BetterRulesEngine
         All = 0,
         Performance = 1,
     }
+    public sealed class RowSchema
+    {
+        public RowSchema([System.Runtime.CompilerServices.TupleElementNames(new string[] {
+                "Name",
+                "Type"})] params System.ValueTuple<string, System.Type>[] columns) { }
+        public BetterRulesEngine.RuleInput Input(string name, System.Collections.Generic.IEnumerable<System.Collections.Generic.KeyValuePair<string, object?>> row) { }
+        public BetterRulesEngine.RuleInput Input(string name, System.Data.DataRow row) { }
+        public BetterRulesEngine.RuleInput InputType(string name) { }
+        public static BetterRulesEngine.RowSchema FromTable(System.Data.DataTable table) { }
+    }
     public class Rule
     {
         public Rule() { }
