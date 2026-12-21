@@ -5,3 +5,4 @@ obj/
 .idea/
 TestResults/
 BenchmarkDotNet.Artifacts/
+artifacts/

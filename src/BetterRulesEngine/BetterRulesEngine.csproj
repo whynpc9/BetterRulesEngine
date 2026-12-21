@@ -3,11 +3,21 @@
     <TargetFramework>netstandard2.1</TargetFramework>
     <Version>0.1.0</Version>
     <Description>A fast, developer-friendly rules engine that runs existing microsoft/RulesEngine workflow configurations.</Description>
+    <Authors>BetterRulesEngine contributors</Authors>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageTags>rules;rules-engine;business-rules;expressions;dynamic-linq</PackageTags>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);CS1591</NoWarn>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="System.Linq.Dynamic.Core" Version="1.6.7" />
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <None Include="../../LICENSE" Pack="true" PackagePath="/" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="System.Linq.Dynamic.Core" Version="1.8.1" />
     <PackageReference Include="System.Text.Json" Version="6.0.11" />
   </ItemGroup>
 </Project>

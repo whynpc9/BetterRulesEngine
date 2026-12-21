@@ -1,0 +1,238 @@
+namespace BetterRulesEngine
+{
+    public sealed class ActionArguments
+    {
+        public string ActionName { get; }
+        public T Get<T>(string name) { }
+        public bool TryGet<T>(string name, [System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out T value) { }
+    }
+    public sealed class ActionContext
+    {
+        public BetterRulesEngine.ActionArguments Arguments { get; }
+        public System.Threading.CancellationToken CancellationToken { get; }
+        public BetterRulesEngine.RuleEngine Engine { get; }
+        public BetterRulesEngine.RuleResult Result { get; }
+        public T Evaluate<T>(string expression) { }
+        public string Format(string template) { }
+    }
+    public class ActionInfo
+    {
+        public ActionInfo() { }
+        public System.Collections.Generic.Dictionary<string, object>? Context { get; set; }
+        public string Name { get; set; }
+    }
+    public sealed class ActionValidationContext
+    {
+        public BetterRulesEngine.ActionArguments Arguments { get; }
+        public void CheckExpression<T>(string expression) { }
+        public void CheckTemplate(string template) { }
+    }
+    public sealed class DynamicLinqLanguage : BetterRulesEngine.IExpressionLanguage
+    {
+        public static readonly BetterRulesEngine.DynamicLinqLanguage Instance;
+        public System.Linq.Expressions.Expression Parse(BetterRulesEngine.ExpressionSource source) { }
+    }
+    public sealed class ExpressionSource
+    {
+        public System.Collections.Generic.IReadOnlyList<System.Linq.Expressions.ParameterExpression> Parameters { get; }
+        public System.Type? ResultType { get; }
+        public string Text { get; }
+        public BetterRulesEngine.TypeSet Types { get; }
+    }
+    public static class ExpressionUtils
+    {
+        public static bool CheckContains(string? check, string? valList) { }
+    }
+    public interface IExpressionLanguage
+    {
+        System.Linq.Expressions.Expression Parse(BetterRulesEngine.ExpressionSource source);
+    }
+    public interface IInputAdapter
+    {
+        bool TryAdapt(object value, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out object? adapted);
+    }
+    public interface IRuleAction
+    {
+        System.Threading.Tasks.ValueTask<object?> ExecuteAsync(BetterRulesEngine.ActionContext context);
+        void Validate(BetterRulesEngine.ActionValidationContext context);
+    }
+    public enum NestedRuleExecutionMode
+    {
+        All = 0,
+        Performance = 1,
+    }
+    public class Rule
+    {
+        public Rule() { }
+        public Rule(string name, string expression) { }
+        public BetterRulesEngine.RuleActions? Actions { get; set; }
+        public bool Enabled { get; set; }
+        public string? ErrorMessage { get; set; }
+        public string? Expression { get; set; }
+        public string? Guard { get; set; }
+        public System.Collections.Generic.IEnumerable<BetterRulesEngine.ScopedParam>? LocalParams { get; set; }
+        public string? Message { get; set; }
+        public string? Operator { get; set; }
+        public string? Output { get; set; }
+        public System.Collections.Generic.Dictionary<string, object>? Properties { get; set; }
+        [System.Text.Json.Serialization.JsonConverter(typeof(BetterRulesEngine.ExpressionTypeConverter?))]
+        public string RuleExpressionType { get; set; }
+        public string RuleName { get; set; }
+        public System.Collections.Generic.IEnumerable<BetterRulesEngine.Rule>? Rules { get; set; }
+        public string? SuccessEvent { get; set; }
+        public System.Collections.Generic.IEnumerable<string>? WorkflowsToInject { get; set; }
+    }
+    public class RuleActions
+    {
+        public RuleActions() { }
+        public BetterRulesEngine.ActionInfo? OnFailure { get; set; }
+        public BetterRulesEngine.ActionInfo? OnSuccess { get; set; }
+    }
+    public sealed class RuleEngine
+    {
+        public RuleEngine(BetterRulesEngine.RuleEngineOptions? options = null) { }
+        public RuleEngine(System.Collections.Generic.IEnumerable<BetterRulesEngine.Workflow> workflows, BetterRulesEngine.RuleEngineOptions? options = null) { }
+        public System.Collections.Generic.IReadOnlyCollection<string> WorkflowNames { get; }
+        public void AddOrUpdateWorkflow(params BetterRulesEngine.Workflow[] workflows) { }
+        public void AddWorkflow(params BetterRulesEngine.Workflow[] workflows) { }
+        public BetterRulesEngine.RuleExpressionException? CheckExpression<T>(string expression, params BetterRulesEngine.RuleInput[] inputs) { }
+        public void ClearWorkflows() { }
+        public bool ContainsWorkflow(string workflowName) { }
+        public BetterRulesEngine.WorkflowResult Evaluate(string workflowName, params BetterRulesEngine.RuleInput[] inputs) { }
+        public T EvaluateExpression<T>(string expression, params BetterRulesEngine.RuleInput[] inputs) { }
+        public System.Threading.Tasks.ValueTask<BetterRulesEngine.WorkflowResult> ExecuteAsync(string workflowName, params BetterRulesEngine.RuleInput[] inputs) { }
+        public System.Threading.Tasks.ValueTask<BetterRulesEngine.WorkflowResult> ExecuteAsync(string workflowName, BetterRulesEngine.RuleInput[] inputs, System.Threading.CancellationToken cancellationToken) { }
+        public System.Threading.Tasks.ValueTask<BetterRulesEngine.RuleResult> ExecuteRuleAsync(string workflowName, string ruleName, params BetterRulesEngine.RuleInput[] inputs) { }
+        public string Format(string template, params BetterRulesEngine.RuleInput[] inputs) { }
+        public bool RemoveWorkflow(string workflowName) { }
+        public System.Collections.Generic.IReadOnlyList<BetterRulesEngine.RuleException> Validate(string workflowName, params BetterRulesEngine.RuleInput[] inputs) { }
+        public static BetterRulesEngine.RuleEngine FromJson(string json, BetterRulesEngine.RuleEngineOptions? options = null) { }
+    }
+    public sealed class RuleEngineOptions
+    {
+        public RuleEngineOptions() { }
+        public bool AutoRegisterInputTypes { get; set; }
+        public bool CaseSensitive { get; set; }
+        public System.Func<System.Linq.Expressions.LambdaExpression, System.Delegate> ExpressionCompiler { get; set; }
+        public int MaxCachedExpressions { get; set; }
+        public BetterRulesEngine.NestedRuleExecutionMode NestedRuleExecutionMode { get; set; }
+        public bool ThrowOnError { get; set; }
+        public BetterRulesEngine.RuleEngineOptions AddAction(string name, BetterRulesEngine.IRuleAction action) { }
+        public BetterRulesEngine.RuleEngineOptions AddAction(string name, System.Func<BetterRulesEngine.ActionContext, object?> action) { }
+        public BetterRulesEngine.RuleEngineOptions AddAsyncAction(string name, System.Func<BetterRulesEngine.ActionContext, System.Threading.Tasks.ValueTask<object?>> action) { }
+        public BetterRulesEngine.RuleEngineOptions AddInputAdapter(BetterRulesEngine.IInputAdapter adapter) { }
+        public BetterRulesEngine.RuleEngineOptions AddLanguage(string ruleExpressionType, BetterRulesEngine.IExpressionLanguage language) { }
+        public BetterRulesEngine.RuleEngineOptions AddTypes(params System.Type[] types) { }
+    }
+    public sealed class RuleError
+    {
+        public System.Exception Exception { get; }
+        public bool IsOutputError { get; }
+        public BetterRulesEngine.RuleResult Result { get; }
+        public override string ToString() { }
+    }
+    public class RuleException : System.Exception
+    {
+        public RuleException(string message, string? ruleName, string? expression, System.Exception? inner = null) { }
+        public string? Expression { get; }
+        public string? RuleName { get; }
+    }
+    public class RuleExpressionException : System.Exception
+    {
+        public RuleExpressionException(string expression, System.Exception inner) { }
+        public string Expression { get; }
+    }
+    public static class RuleExpressionType
+    {
+        public const string LambdaExpression = "LambdaExpression";
+    }
+    public readonly struct RuleInput
+    {
+        public RuleInput(string name, object? value) { }
+        public System.Type? DeclaredType { get; }
+        public string Name { get; }
+        public object? Value { get; }
+        public static BetterRulesEngine.RuleInput[] From(System.Collections.Generic.IEnumerable<System.Collections.Generic.KeyValuePair<string, object?>> values) { }
+        public static BetterRulesEngine.RuleInput Of<T>(string name, T value) { }
+        public static BetterRulesEngine.RuleInput OfType(string name, System.Type type) { }
+        public static BetterRulesEngine.RuleInput[] Positional(params object?[] values) { }
+        public static BetterRulesEngine.RuleInput op_Implicit([System.Runtime.CompilerServices.TupleElementNames(new string[] {
+                "Name",
+                "Value"})] System.ValueTuple<string, object?> input) { }
+    }
+    public sealed class RuleResult
+    {
+        public System.Collections.Generic.IReadOnlyList<BetterRulesEngine.RuleResult> Children { get; }
+        public string? ErrorMessage { get; }
+        public System.Collections.Generic.IEnumerable<BetterRulesEngine.RuleError> Errors { get; }
+        public System.Exception? Exception { get; }
+        public System.Collections.Generic.IReadOnlyDictionary<string, object?> Inputs { get; }
+        public bool IsSuccess { get; }
+        public string? Message { get; }
+        public object? Output { get; }
+        public System.Exception? OutputException { get; }
+        public BetterRulesEngine.Rule Rule { get; }
+        public string RuleName { get; }
+        public BetterRulesEngine.RuleStatus Status { get; }
+    }
+    public sealed class RuleSet
+    {
+        public RuleSet(System.Collections.Generic.IEnumerable<BetterRulesEngine.Rule> rules, BetterRulesEngine.RuleEngineOptions? options = null) { }
+        public BetterRulesEngine.RuleEngine Engine { get; }
+        public bool IsEmpty { get; }
+        public BetterRulesEngine.WorkflowResult Evaluate(params BetterRulesEngine.RuleInput[] inputs) { }
+        public System.Threading.Tasks.ValueTask<BetterRulesEngine.WorkflowResult> ExecuteAsync(params BetterRulesEngine.RuleInput[] inputs) { }
+        public System.Collections.Generic.IReadOnlyList<BetterRulesEngine.RuleException> Validate(params BetterRulesEngine.RuleInput[] inputs) { }
+    }
+    public enum RuleStatus
+    {
+        Passed = 0,
+        Failed = 1,
+        Skipped = 2,
+        Faulted = 3,
+    }
+    public class ScopedParam
+    {
+        public ScopedParam() { }
+        public ScopedParam(string name, string? expression) { }
+        public string? Expression { get; set; }
+        public string Name { get; set; }
+    }
+    public sealed class TypeSet
+    {
+        public bool CaseSensitive { get; }
+        public System.Collections.Generic.IReadOnlyCollection<System.Type> Types { get; }
+    }
+    public class Workflow
+    {
+        public Workflow() { }
+        public System.Collections.Generic.IEnumerable<BetterRulesEngine.ScopedParam>? GlobalParams { get; set; }
+        [System.Text.Json.Serialization.JsonConverter(typeof(BetterRulesEngine.ExpressionTypeConverter))]
+        public string RuleExpressionType { get; set; }
+        public System.Collections.Generic.IEnumerable<BetterRulesEngine.Rule>? Rules { get; set; }
+        public string WorkflowName { get; set; }
+        public System.Collections.Generic.IEnumerable<string>? WorkflowRulesToInject { set; }
+        public System.Collections.Generic.IEnumerable<string>? WorkflowsToInject { get; set; }
+        public static BetterRulesEngine.Workflow[] ParseJson(string json) { }
+    }
+    public sealed class WorkflowResult : System.Collections.Generic.IEnumerable<BetterRulesEngine.RuleResult>, System.Collections.Generic.IReadOnlyCollection<BetterRulesEngine.RuleResult>, System.Collections.Generic.IReadOnlyList<BetterRulesEngine.RuleResult>, System.Collections.IEnumerable
+    {
+        public bool AllPassed { get; }
+        public bool AnyPassed { get; }
+        public int Count { get; }
+        public System.Collections.Generic.IEnumerable<BetterRulesEngine.RuleError> Errors { get; }
+        public System.Collections.Generic.IEnumerable<BetterRulesEngine.RuleResult> Failed { get; }
+        public BetterRulesEngine.RuleResult? FirstPassed { get; }
+        public BetterRulesEngine.RuleResult this[int index] { get; }
+        public BetterRulesEngine.RuleResult this[string ruleName] { get; }
+        public System.Collections.Generic.IEnumerable<BetterRulesEngine.RuleResult> Passed { get; }
+        public string WorkflowName { get; }
+        public System.Collections.Generic.IEnumerator<BetterRulesEngine.RuleResult> GetEnumerator() { }
+        public BetterRulesEngine.WorkflowResult ThrowIfErrors() { }
+    }
+    public class WorkflowValidationException : System.Exception
+    {
+        public WorkflowValidationException(string? workflowName, System.Collections.Generic.IReadOnlyList<string> errors) { }
+        public System.Collections.Generic.IReadOnlyList<string> Errors { get; }
+    }
+}

@@ -26,6 +26,33 @@ public class RuleEngineTests
         Assert.Throws<KeyNotFoundException>(() => result["Nope"]);
     }
 
+    /// <summary>CVE-2026-144615: before System.Linq.Dynamic.Core 1.8.0, these ran and changed the caller's data.</summary>
+    [Theory]
+    [InlineData("tags.TryAdd(\"b\", 1)")]
+    [InlineData("tags.Remove(\"a\")")]
+    [InlineData("tags.EnsureCapacity(100) > 0")]
+    public void Expressions_cannot_change_a_dictionary(string expression)
+    {
+        var tags = new Dictionary<string, int> { ["a"] = 1 };
+        var engine = new RuleEngine();
+
+        var error = Assert.Throws<RuleExpressionException>(() => engine.EvaluateExpression<bool>(expression, ("tags", tags)));
+
+        Assert.Contains("not accessible", error.Message);
+        Assert.Equal(["a"], tags.Keys);
+        Assert.True(engine.EvaluateExpression<bool>("tags.ContainsKey(\"a\") && tags[\"a\"] == 1", ("tags", tags)));
+    }
+
+    [Fact]
+    public void Deep_nesting_is_an_error_but_long_conditions_are_fine()
+    {
+        var engine = new RuleEngine();
+        var nested = new string('(', 200) + "x > 1" + new string(')', 200);
+
+        Assert.True(engine.EvaluateExpression<bool>(string.Join(" && ", Enumerable.Repeat("x > 1", 1000)), ("x", 5)));
+        Assert.Throws<RuleExpressionException>(() => engine.EvaluateExpression<bool>(nested, ("x", 5)));
+    }
+
     [Fact]
     public async Task Errors_are_separate_from_failures_and_collected_at_any_depth()
     {

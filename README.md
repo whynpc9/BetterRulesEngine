@@ -59,14 +59,15 @@ fix the type with `RuleInput.Of<Order>("order", order)`.
 20 rules, each a guard and a condition, on .NET 8. Reproduce with
 `dotnet run -c Release --project benchmark/BetterRulesEngine.Benchmarks -- --filter '*'`.
 
-| | RulesEngine 6.0.0 | BetterRulesEngine |
+| | RulesEngine 6.0.1 | BetterRulesEngine |
 |---|---:|---:|
-| Comparisons | 12.7 µs, 40 KB | 1.6 µs, 8 KB |
-| Nested lambdas, `Any(i => ...)` | 52 µs, 67 KB | 7.5 µs, 25 KB |
-| Rules with an output expression | 50,000 µs, 3,508 KB | 3.7 µs, 11 KB |
-| New engine and first run | 109 ms | 24 ms |
+| Comparisons | 13.6 µs, 42 KB | 1.6 µs, 8 KB |
+| Nested lambdas, `Any(i => ...)` | 51 µs, 69 KB | 7.7 µs, 25 KB |
+| Rules with an output expression | 45 µs, 108 KB | 3.6 µs, 11 KB |
+| New engine and first run | 23 ms | 21 ms |
 
-RulesEngine parses and compiles an action's expression on every execution; here everything is compiled once.
+The first run is dominated by parsing and compiling expressions, which costs both engines about the same. RulesEngine
+versions from 5.0.1 to 6.0.0 also recompile action expressions on every execution, which takes milliseconds per run.
 
 ## Migrating from RulesEngine
 
@@ -102,7 +103,10 @@ Deliberate differences:
   a derived type need `new RuleInput(...)` or a more specific `T`.
 - Unknown actions, repeated rule names and similar mistakes are reported when a workflow is added, all at once.
 - Global params are computed once per execution, not once per rule.
-- `$(input.Property)` with a null or unknown member is left as is; RulesEngine drops the `$`.
+- `$(input.Property)` with a null or unknown member is left as is; RulesEngine before 6.0.1 dropped the `$`.
+- Expressions can read a dictionary but not change it: calls such as `Remove` or `TryAdd` are rejected.
+- Expressions nested more than 128 levels deep are rejected, as they could overflow the stack and end the process.
+  Long flat conditions are not affected.
 - `EvaluateRule` reports a failure of the chained rule instead of ignoring it, and stops rules that trigger each other.
 - An invalid local param of a child rule faults that child, not the whole top-level rule.
 - Lower-case operators (`and`, `or`) work.
@@ -122,3 +126,7 @@ var options = new RuleEngineOptions()
 - `IExpressionLanguage`: text to expression tree. Compilation, caching and params come from the engine.
 - `IInputAdapter`: input conversion. `ExpandoObject` is supported out of the box.
 - `ExpressionCompiler`: expression tree to delegate.
+
+## License
+
+MIT; see the LICENSE file.

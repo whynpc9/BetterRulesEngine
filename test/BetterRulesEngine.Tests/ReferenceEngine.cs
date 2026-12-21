@@ -61,7 +61,7 @@ internal static class ReferenceEngine
 
             // RulesEngine reports errors and business messages through the same property.
             if (a.Status == RuleStatus.Faulted) Assert.False(string.IsNullOrEmpty(e.ExceptionMessage), context);
-            else if (topLevel && a.ErrorMessage != null) Assert.Equal(e.ExceptionMessage, a.ErrorMessage.Replace("$(input1.", "(input1.")); // it drops the $ when a member is null
+            else if (topLevel && a.ErrorMessage != null) Assert.Equal(e.ExceptionMessage, a.ErrorMessage);
             else Assert.True(string.IsNullOrEmpty(e.ExceptionMessage), context);
             Compare(e.ChildResults, a.Children, false);
         }

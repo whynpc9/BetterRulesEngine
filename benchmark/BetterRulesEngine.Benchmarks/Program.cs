@@ -25,7 +25,7 @@ public class Order
     public List<Item> Shipments { get; set; }
 }
 
-/// <summary>microsoft/RulesEngine 6.0.0 and BetterRulesEngine running the same JSON on the same input.</summary>
+/// <summary>microsoft/RulesEngine 6.0.1 and BetterRulesEngine running the same JSON on the same input.</summary>
 [MemoryDiagnoser, CategoriesColumn, HideColumns("Error", "StdDev", "Median", "RatioSD", "Gen0", "Gen1", "Gen2")]
 [GroupBenchmarksBy(BenchmarkLogicalGroupRule.ByCategory)]
 [Config(typeof(Quick))]

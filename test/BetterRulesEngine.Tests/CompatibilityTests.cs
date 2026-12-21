@@ -85,7 +85,7 @@ public class CompatibilityTests
         await ReferenceEngine.AssertSame("""
         [{ "WorkflowName": "Discount", "Rules": [
           { "RuleName": "GiveDiscount10", "SuccessEvent": "10", "ErrorType": "Error", "RuleExpressionType": "LambdaExpression",
-            "ErrorMessage": "country $(input1.country), factor $(input1.loyaltyFactor), all $(input2), missing $(input9)",
+            "ErrorMessage": "country $(input1.country), factor $(input1.loyaltyFactor), all $(input2), missing $(input9), unknown $(input1.nope)",
             "Expression": "input1.country == \"india\" AND input1.loyaltyFactor <= 2 AND input1.totalPurchasesToDate >= 5000 AND input2.totalOrders > 2" },
           { "RuleName": "Nested", "Operator": "OrElse", "ErrorMessage": "nested failed", "Rules": [
             { "RuleName": "Loyal", "RuleExpressionType": "LambdaExpression", "Expression": "input1.loyaltyFactor > 3 AND input1.totalPurchasesToDate <= 100000" },
