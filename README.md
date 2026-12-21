@@ -164,6 +164,27 @@ var options = new RuleEngineOptions()
 - `IInputAdapter`: input conversion. `ExpandoObject` is supported out of the box.
 - `ExpressionCompiler`: expression tree to delegate.
 
+## In production
+
+An observer is told about every evaluated top-level rule and executed action, with the time taken and any error. Without one, nothing is measured.
+
+```csharp
+class Metrics : IRuleObserver
+{
+    public void OnRuleEvaluated(RuleEvent e) => histogram.Record(e.Duration.TotalMilliseconds,
+        new("workflow", e.WorkflowName), new("rule", e.Result.RuleName), new("status", e.Result.Status));
+}
+
+new RuleEngineOptions().AddObserver(new Metrics());
+```
+
+`Evaluate` and `ExecuteAsync` accept a `CancellationToken`, which is checked before every rule. A running expression
+cannot be interrupted.
+
+**Rule authors must be trusted.** Expressions can call methods of the inputs, of the types you register or mark
+`[DynamicLinqType]`, and of a few basic ones such as `Math`, including methods with side effects. Nothing limits the
+time or memory an expression takes. Do not run rules written by the public.
+
 ## License
 
 MIT; see the LICENSE file.

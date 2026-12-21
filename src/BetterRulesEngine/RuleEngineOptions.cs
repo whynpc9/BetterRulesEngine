@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Linq.Expressions;
 using System.Threading.Tasks;
 
@@ -34,6 +35,7 @@ namespace BetterRulesEngine
                 [RuleExpressionType.LambdaExpression] = DynamicLinqLanguage.Instance,
             };
             InputAdapters = new List<IInputAdapter>();
+            Observers = Array.Empty<IRuleObserver>();
         }
 
         private RuleEngineOptions(RuleEngineOptions other)
@@ -42,6 +44,7 @@ namespace BetterRulesEngine
             Actions = new Dictionary<string, IRuleAction>(other.Actions, StringComparer.OrdinalIgnoreCase);
             Languages = new Dictionary<string, IExpressionLanguage>(other.Languages, StringComparer.OrdinalIgnoreCase);
             InputAdapters = new List<IInputAdapter>(other.InputAdapters);
+            Observers = other.Observers;
             NestedRuleExecutionMode = other.NestedRuleExecutionMode;
             CaseSensitive = other.CaseSensitive;
             AutoRegisterInputTypes = other.AutoRegisterInputTypes;
@@ -54,6 +57,7 @@ namespace BetterRulesEngine
         internal Dictionary<string, IRuleAction> Actions { get; }
         internal Dictionary<string, IExpressionLanguage> Languages { get; }
         internal List<IInputAdapter> InputAdapters { get; }
+        internal IRuleObserver[] Observers { get; private set; }
 
         public NestedRuleExecutionMode NestedRuleExecutionMode { get; set; }
 
@@ -116,6 +120,13 @@ namespace BetterRulesEngine
         public RuleEngineOptions AddInputAdapter(IInputAdapter adapter)
         {
             InputAdapters.Add(adapter ?? throw new ArgumentNullException(nameof(adapter)));
+            return this;
+        }
+
+        /// <summary>Adds an observer that is told about evaluated rules and executed actions.</summary>
+        public RuleEngineOptions AddObserver(IRuleObserver observer)
+        {
+            Observers = Observers.Append(observer ?? throw new ArgumentNullException(nameof(observer))).ToArray();
             return this;
         }
 

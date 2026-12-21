@@ -55,7 +55,7 @@ namespace BetterRulesEngine
             if (!_plans.TryGetValue(shape, out var plan))
             {
                 RuleEngine.CheckNames(inputs);
-                plan = new WorkflowPlan(options, _globalsLanguage, _globals, CollectRules(workflows), inputs, types);
+                plan = new WorkflowPlan(Name, options, _globalsLanguage, _globals, CollectRules(workflows), inputs, types);
                 if (_plans.Count >= options.MaxCachedExpressions) _plans.Clear();
                 plan = _plans.GetOrAdd(shape, plan);
             }

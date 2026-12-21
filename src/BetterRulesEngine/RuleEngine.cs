@@ -64,28 +64,40 @@ namespace BetterRulesEngine
 
         /// <summary>Evaluates the rules of a workflow without running their actions.</summary>
         /// <exception cref="ArgumentException">The workflow does not exist, or an input name is repeated.</exception>
-        public WorkflowResult Evaluate(string workflowName, params RuleInput[] inputs)
+        public WorkflowResult Evaluate(string workflowName, params RuleInput[] inputs) =>
+            Evaluate(workflowName, inputs, CancellationToken.None);
+
+        /// <inheritdoc cref="Evaluate(string, RuleInput[])"/>
+        /// <param name="workflowName">The workflow to run.</param>
+        /// <param name="inputs">The values rules can use.</param>
+        /// <param name="cancellationToken">Checked before every rule. A running expression cannot be interrupted.</param>
+        /// <exception cref="OperationCanceledException">Cancellation was requested.</exception>
+        public WorkflowResult Evaluate(string workflowName, RuleInput[] inputs, CancellationToken cancellationToken)
         {
             var plan = GetPlan(workflowName, inputs, out var values);
-            return new WorkflowResult(workflowName, plan.Evaluate(values));
+            return new WorkflowResult(workflowName, plan.Evaluate(values, cancellationToken));
         }
 
         /// <summary>Evaluates the rules of a workflow, then runs the action of each result, children first.</summary>
-        /// <inheritdoc cref="Evaluate" path="/exception"/>
+        /// <inheritdoc cref="Evaluate(string, RuleInput[])" path="/exception"/>
         public ValueTask<WorkflowResult> ExecuteAsync(string workflowName, params RuleInput[] inputs) =>
             ExecuteAsync(workflowName, inputs, CancellationToken.None);
 
         /// <inheritdoc cref="ExecuteAsync(string, RuleInput[])"/>
+        /// <param name="workflowName">The workflow to run.</param>
+        /// <param name="inputs">The values rules can use.</param>
+        /// <param name="cancellationToken">Checked before every rule and action, and passed to actions.</param>
+        /// <exception cref="OperationCanceledException">Cancellation was requested.</exception>
         public ValueTask<WorkflowResult> ExecuteAsync(string workflowName, RuleInput[] inputs, CancellationToken cancellationToken)
         {
             var plan = GetPlan(workflowName, inputs, out var values);
-            var results = plan.Evaluate(values);
+            var results = plan.Evaluate(values, cancellationToken);
             var result = new WorkflowResult(workflowName, results);
             return plan.HasActions ? RunActions() : new ValueTask<WorkflowResult>(result);
 
             async ValueTask<WorkflowResult> RunActions()
             {
-                foreach (var rule in results) await RunActionsAsync(rule, cancellationToken).ConfigureAwait(false);
+                foreach (var rule in results) await RunActionsAsync(workflowName, rule, cancellationToken).ConfigureAwait(false);
                 return result;
             }
         }
@@ -95,13 +107,17 @@ namespace BetterRulesEngine
         public ValueTask<RuleResult> ExecuteRuleAsync(string workflowName, string ruleName, params RuleInput[] inputs) =>
             ExecuteRuleAsync(workflowName, ruleName, inputs, 0, CancellationToken.None);
 
+        /// <inheritdoc cref="ExecuteRuleAsync(string, string, RuleInput[])"/>
+        public ValueTask<RuleResult> ExecuteRuleAsync(string workflowName, string ruleName, RuleInput[] inputs, CancellationToken cancellationToken) =>
+            ExecuteRuleAsync(workflowName, ruleName, inputs, 0, cancellationToken);
+
         internal async ValueTask<RuleResult> ExecuteRuleAsync(string workflowName, string ruleName, RuleInput[] inputs,
             int depth, CancellationToken cancellationToken)
         {
             var plan = GetPlan(workflowName, inputs, out var values);
-            var result = plan.EvaluateRule(ruleName, values) ??
+            var result = plan.EvaluateRule(ruleName, values, cancellationToken) ??
                 throw new ArgumentException($"Workflow `{workflowName}` does not contain an enabled rule named `{ruleName}`.");
-            await RunActionAsync(result, depth, cancellationToken).ConfigureAwait(false);
+            await RunActionAsync(workflowName, result, depth, cancellationToken).ConfigureAwait(false);
             return result;
         }
 
@@ -153,18 +169,20 @@ namespace BetterRulesEngine
             return scope.Format(template, values);
         }
 
-        private async ValueTask RunActionsAsync(RuleResult result, CancellationToken cancellationToken)
+        private async ValueTask RunActionsAsync(string workflowName, RuleResult result, CancellationToken cancellationToken)
         {
             if (!result.Node.HasActions) return;
-            foreach (var child in result.Children) await RunActionsAsync(child, cancellationToken).ConfigureAwait(false);
-            await RunActionAsync(result, 0, cancellationToken).ConfigureAwait(false);
+            foreach (var child in result.Children) await RunActionsAsync(workflowName, child, cancellationToken).ConfigureAwait(false);
+            await RunActionAsync(workflowName, result, 0, cancellationToken).ConfigureAwait(false);
         }
 
-        private async ValueTask RunActionAsync(RuleResult result, int depth, CancellationToken cancellationToken)
+        private async ValueTask RunActionAsync(string workflowName, RuleResult result, int depth, CancellationToken cancellationToken)
         {
             var action = result.IsSuccess ? result.Node.OnSuccess : result.Node.OnFailure;
             if (action == null) return;
             cancellationToken.ThrowIfCancellationRequested();
+            var started = Observers.GetTimestamp(_options.Observers);
+            Exception? error = null;
             try
             {
                 var context = new ActionContext(this, result, action.Arguments, depth, cancellationToken);
@@ -176,10 +194,12 @@ namespace BetterRulesEngine
             }
             catch (Exception ex)
             {
-                result.OutputException = new RuleException(
+                result.OutputException = error = new RuleException(
                     $"Error while executing action `{action.Arguments.ActionName}` of rule `{result.RuleName}` - {ex.Message}",
                     result.RuleName, (ex as RuleExpressionException)?.Expression, ex);
             }
+
+            Observers.ActionExecuted(_options.Observers, workflowName, result, error, started);
         }
 
         private void Update(IEnumerable<Workflow> workflows, bool replace)

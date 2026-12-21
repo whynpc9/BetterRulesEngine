@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace BetterRulesEngine
@@ -31,13 +32,19 @@ namespace BetterRulesEngine
         /// <summary>True if there are no rules. Evaluating an empty set is fine and gives no results.</summary>
         public bool IsEmpty { get; }
 
-        /// <inheritdoc cref="RuleEngine.Evaluate"/>
-        public WorkflowResult Evaluate(params RuleInput[] inputs) =>
-            IsEmpty ? new WorkflowResult(Name, Array.Empty<RuleResult>()) : Engine.Evaluate(Name, inputs);
+        /// <inheritdoc cref="RuleEngine.Evaluate(string, RuleInput[])"/>
+        public WorkflowResult Evaluate(params RuleInput[] inputs) => Evaluate(inputs, CancellationToken.None);
+
+        /// <inheritdoc cref="RuleEngine.Evaluate(string, RuleInput[], CancellationToken)"/>
+        public WorkflowResult Evaluate(RuleInput[] inputs, CancellationToken cancellationToken) =>
+            IsEmpty ? new WorkflowResult(Name, Array.Empty<RuleResult>()) : Engine.Evaluate(Name, inputs, cancellationToken);
 
         /// <inheritdoc cref="RuleEngine.ExecuteAsync(string, RuleInput[])"/>
-        public ValueTask<WorkflowResult> ExecuteAsync(params RuleInput[] inputs) =>
-            IsEmpty ? new ValueTask<WorkflowResult>(Evaluate(inputs)) : Engine.ExecuteAsync(Name, inputs);
+        public ValueTask<WorkflowResult> ExecuteAsync(params RuleInput[] inputs) => ExecuteAsync(inputs, CancellationToken.None);
+
+        /// <inheritdoc cref="RuleEngine.ExecuteAsync(string, RuleInput[], CancellationToken)"/>
+        public ValueTask<WorkflowResult> ExecuteAsync(RuleInput[] inputs, CancellationToken cancellationToken) =>
+            IsEmpty ? new ValueTask<WorkflowResult>(Evaluate(inputs)) : Engine.ExecuteAsync(Name, inputs, cancellationToken);
 
         /// <inheritdoc cref="RuleEngine.Validate"/>
         public IReadOnlyList<RuleException> Validate(params RuleInput[] inputs) =>

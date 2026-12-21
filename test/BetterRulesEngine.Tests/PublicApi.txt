@@ -67,6 +67,11 @@ namespace BetterRulesEngine
         System.Threading.Tasks.ValueTask<object?> ExecuteAsync(BetterRulesEngine.ActionContext context);
         void Validate(BetterRulesEngine.ActionValidationContext context);
     }
+    public interface IRuleObserver
+    {
+        void OnActionExecuted(BetterRulesEngine.RuleEvent executed);
+        void OnRuleEvaluated(BetterRulesEngine.RuleEvent evaluated);
+    }
     public enum NestedRuleExecutionMode
     {
         All = 0,
@@ -120,10 +125,12 @@ namespace BetterRulesEngine
         public void ClearWorkflows() { }
         public bool ContainsWorkflow(string workflowName) { }
         public BetterRulesEngine.WorkflowResult Evaluate(string workflowName, params BetterRulesEngine.RuleInput[] inputs) { }
+        public BetterRulesEngine.WorkflowResult Evaluate(string workflowName, BetterRulesEngine.RuleInput[] inputs, System.Threading.CancellationToken cancellationToken) { }
         public T EvaluateExpression<T>(string expression, params BetterRulesEngine.RuleInput[] inputs) { }
         public System.Threading.Tasks.ValueTask<BetterRulesEngine.WorkflowResult> ExecuteAsync(string workflowName, params BetterRulesEngine.RuleInput[] inputs) { }
         public System.Threading.Tasks.ValueTask<BetterRulesEngine.WorkflowResult> ExecuteAsync(string workflowName, BetterRulesEngine.RuleInput[] inputs, System.Threading.CancellationToken cancellationToken) { }
         public System.Threading.Tasks.ValueTask<BetterRulesEngine.RuleResult> ExecuteRuleAsync(string workflowName, string ruleName, params BetterRulesEngine.RuleInput[] inputs) { }
+        public System.Threading.Tasks.ValueTask<BetterRulesEngine.RuleResult> ExecuteRuleAsync(string workflowName, string ruleName, BetterRulesEngine.RuleInput[] inputs, System.Threading.CancellationToken cancellationToken) { }
         public string Format(string template, params BetterRulesEngine.RuleInput[] inputs) { }
         public BetterRulesEngine.ExpressionReferences GetExpressionReferences(string expression, params BetterRulesEngine.RuleInput[] inputs) { }
         public System.Collections.Generic.IReadOnlyList<BetterRulesEngine.RuleReferences> GetRuleReferences(string workflowName, params BetterRulesEngine.RuleInput[] inputs) { }
@@ -145,6 +152,7 @@ namespace BetterRulesEngine
         public BetterRulesEngine.RuleEngineOptions AddAsyncAction(string name, System.Func<BetterRulesEngine.ActionContext, System.Threading.Tasks.ValueTask<object?>> action) { }
         public BetterRulesEngine.RuleEngineOptions AddInputAdapter(BetterRulesEngine.IInputAdapter adapter) { }
         public BetterRulesEngine.RuleEngineOptions AddLanguage(string ruleExpressionType, BetterRulesEngine.IExpressionLanguage language) { }
+        public BetterRulesEngine.RuleEngineOptions AddObserver(BetterRulesEngine.IRuleObserver observer) { }
         public BetterRulesEngine.RuleEngineOptions AddTypes(params System.Type[] types) { }
     }
     public sealed class RuleError
@@ -153,6 +161,13 @@ namespace BetterRulesEngine
         public bool IsOutputError { get; }
         public BetterRulesEngine.RuleResult Result { get; }
         public override string ToString() { }
+    }
+    public readonly struct RuleEvent
+    {
+        public System.TimeSpan Duration { get; }
+        public System.Exception? Exception { get; }
+        public BetterRulesEngine.RuleResult Result { get; }
+        public string WorkflowName { get; }
     }
     public class RuleException : System.Exception
     {
@@ -211,7 +226,9 @@ namespace BetterRulesEngine
         public BetterRulesEngine.RuleEngine Engine { get; }
         public bool IsEmpty { get; }
         public BetterRulesEngine.WorkflowResult Evaluate(params BetterRulesEngine.RuleInput[] inputs) { }
+        public BetterRulesEngine.WorkflowResult Evaluate(BetterRulesEngine.RuleInput[] inputs, System.Threading.CancellationToken cancellationToken) { }
         public System.Threading.Tasks.ValueTask<BetterRulesEngine.WorkflowResult> ExecuteAsync(params BetterRulesEngine.RuleInput[] inputs) { }
+        public System.Threading.Tasks.ValueTask<BetterRulesEngine.WorkflowResult> ExecuteAsync(BetterRulesEngine.RuleInput[] inputs, System.Threading.CancellationToken cancellationToken) { }
         public System.Collections.Generic.IReadOnlyList<BetterRulesEngine.RuleReferences> GetRuleReferences(params BetterRulesEngine.RuleInput[] inputs) { }
         public System.Collections.Generic.IReadOnlyList<BetterRulesEngine.RuleException> Validate(params BetterRulesEngine.RuleInput[] inputs) { }
     }

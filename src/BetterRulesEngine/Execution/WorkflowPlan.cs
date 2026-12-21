@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace BetterRulesEngine
@@ -14,6 +15,7 @@ namespace BetterRulesEngine
         private const int MinRulesPerThread = 8;
         private const int MaxThreads = 8; // more hardly helps, as compiling has a shared part
 
+        private readonly string _workflowName;
         private readonly RuleEngineOptions _options;
         private readonly ParamsProgram _globals;
         private readonly RuleProgram[] _rules;
@@ -23,9 +25,10 @@ namespace BetterRulesEngine
         private readonly Slot[] _inputs;
         private readonly ExpressionScope _outerScope;
 
-        public WorkflowPlan(RuleEngineOptions options, string globalsLanguage, ScopedParam[] globals, RuleNode[] rules,
+        public WorkflowPlan(string workflowName, RuleEngineOptions options, string globalsLanguage, ScopedParam[] globals, RuleNode[] rules,
             RuleInput[] inputs, Type[] types)
         {
+            _workflowName = workflowName;
             _options = options;
             _names = inputs.Select(i => i.Name).ToArray();
             _types = types;
@@ -52,26 +55,37 @@ namespace BetterRulesEngine
             return true;
         }
 
-        public RuleResult[] Evaluate(object?[] inputs)
+        public RuleResult[] Evaluate(object?[] inputs, CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var frame = CreateFrame(inputs);
             var fault = RunGlobals(frame);
             var results = new RuleResult[_rules.Length];
             for (var i = 0; i < results.Length; i++)
             {
-                results[i] = fault == null ? _rules[i].Evaluate(frame) : _rules[i].Fault(frame, fault);
+                results[i] = Evaluate(_rules[i], frame, fault, cancellationToken);
             }
 
             return results;
         }
 
-        public RuleResult? EvaluateRule(string ruleName, object?[] inputs)
+        public RuleResult? EvaluateRule(string ruleName, object?[] inputs, CancellationToken cancellationToken)
         {
             var rule = Array.Find(_rules, r => r.Node.Rule.RuleName == ruleName);
             if (rule == null) return null;
+            cancellationToken.ThrowIfCancellationRequested();
             var frame = CreateFrame(inputs);
             var fault = RunGlobals(frame);
-            return fault == null ? rule.Evaluate(frame) : rule.Fault(frame, fault);
+            return Evaluate(rule, frame, fault, cancellationToken);
+        }
+
+        private RuleResult Evaluate(RuleProgram rule, object?[] frame, Exception? globalsFault, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var started = Observers.GetTimestamp(_options.Observers);
+            var result = globalsFault == null ? rule.Evaluate(frame, cancellationToken) : rule.Fault(frame, globalsFault);
+            Observers.RuleEvaluated(_options.Observers, _workflowName, result, started);
+            return result;
         }
 
         /// <summary>Compiles everything and reports what is invalid, without evaluating.</summary>
@@ -290,7 +304,7 @@ namespace BetterRulesEngine
 
         public RuleNode Node { get; }
 
-        public RuleResult Evaluate(object?[] frame)
+        public RuleResult Evaluate(object?[] frame, CancellationToken cancellationToken)
         {
             try
             {
@@ -310,12 +324,16 @@ namespace BetterRulesEngine
             {
                 if (_guard != null && !_guard.Get()(frame)) return Result(RuleStatus.Skipped, frame);
                 result = Node.Operator != RuleOperator.None
-                    ? EvaluateChildren(frame)
+                    ? EvaluateChildren(frame, cancellationToken)
                     : Result(_condition.Get()(frame) ? RuleStatus.Passed : RuleStatus.Failed, frame);
             }
             catch (RuleExpressionException ex)
             {
                 return CompileFault(frame, ex);
+            }
+            catch (OperationCanceledException) when (Node.Operator != RuleOperator.None && cancellationToken.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception ex) when (Node.Operator == RuleOperator.None || !(ex is RuleException))
             {
@@ -441,14 +459,15 @@ namespace BetterRulesEngine
             }
         }
 
-        private RuleResult EvaluateChildren(object?[] frame)
+        private RuleResult EvaluateChildren(object?[] frame, CancellationToken cancellationToken)
         {
             var isAnd = Node.Operator == RuleOperator.And;
             var passed = isAnd && _children.Length > 0;
             var results = new List<RuleResult>(_children.Length);
             foreach (var child in _children)
             {
-                var result = child.Evaluate(frame);
+                cancellationToken.ThrowIfCancellationRequested();
+                var result = child.Evaluate(frame, cancellationToken);
                 results.Add(result);
                 passed = isAnd ? passed && result.IsSuccess : passed || result.IsSuccess;
                 if (passed != isAnd && _options.NestedRuleExecutionMode == NestedRuleExecutionMode.Performance) break;
