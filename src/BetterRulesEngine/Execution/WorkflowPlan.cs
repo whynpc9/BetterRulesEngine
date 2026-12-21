@@ -1,0 +1,394 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace BetterRulesEngine
+{
+    /// <summary>
+    /// A workflow bound to one set of input names and types. The frame layout is fixed up front, giving every param
+    /// its own slot; expressions are compiled the first time they are needed.
+    /// </summary>
+    internal sealed class WorkflowPlan
+    {
+        private readonly RuleEngineOptions _options;
+        private readonly ParamsProgram _globals;
+        private readonly RuleProgram[] _rules;
+        private readonly string[] _names;
+        private readonly Type[] _types;
+        private readonly int _frameSize;
+
+        public WorkflowPlan(RuleEngineOptions options, string globalsLanguage, ScopedParam[] globals, RuleNode[] rules,
+            RuleInput[] inputs, Type[] types)
+        {
+            _options = options;
+            _names = inputs.Select(i => i.Name).ToArray();
+            _types = types;
+            var slots = inputs.Select((input, i) => new Slot(input.Name, types[i], i)).ToArray();
+            var builder = new PlanBuilder(options, TypeSet.Create(options, types), slots.Length);
+            _globals = new ParamsProgram(builder, globalsLanguage, globals, () => slots);
+            _rules = rules.Select(r => new RuleProgram(builder, r, () => _globals.Scope.Slots)).ToArray();
+            _frameSize = builder.FrameSize;
+            HasActions = rules.Any(r => r.HasActions);
+        }
+
+        public bool HasActions { get; }
+
+        public bool Matches(RuleInput[] inputs, Type[] types)
+        {
+            if (inputs.Length != _names.Length) return false;
+            for (var i = 0; i < inputs.Length; i++)
+            {
+                if (types[i] != _types[i] || inputs[i].Name != _names[i]) return false;
+            }
+
+            return true;
+        }
+
+        public RuleResult[] Evaluate(object?[] inputs)
+        {
+            var frame = CreateFrame(inputs);
+            var fault = RunGlobals(frame);
+            var results = new RuleResult[_rules.Length];
+            for (var i = 0; i < results.Length; i++)
+            {
+                results[i] = fault == null ? _rules[i].Evaluate(frame) : _rules[i].Fault(frame, fault);
+            }
+
+            return results;
+        }
+
+        public RuleResult? EvaluateRule(string ruleName, object?[] inputs)
+        {
+            var rule = Array.Find(_rules, r => r.Node.Rule.RuleName == ruleName);
+            if (rule == null) return null;
+            var frame = CreateFrame(inputs);
+            var fault = RunGlobals(frame);
+            return fault == null ? rule.Evaluate(frame) : rule.Fault(frame, fault);
+        }
+
+        /// <summary>Compiles everything and reports what is invalid, without evaluating.</summary>
+        public List<RuleException> Validate()
+        {
+            var errors = new List<RuleException>();
+            try
+            {
+                _globals.Compile();
+            }
+            catch (RuleExpressionException ex)
+            {
+                errors.Add(new RuleException($"Error in global params - {ex.Message}", null, ex.Expression, ex));
+                return errors; // every rule depends on them
+            }
+
+            foreach (var rule in _rules) rule.Validate(errors);
+            return errors;
+        }
+
+        private object?[] CreateFrame(object?[] inputs)
+        {
+            var frame = new object?[_frameSize];
+            Array.Copy(inputs, frame, inputs.Length);
+            return frame;
+        }
+
+        private Exception? RunGlobals(object?[] frame)
+        {
+            try
+            {
+                _globals.Run(frame);
+                return null;
+            }
+            catch (Exception ex)
+            {
+                return ex;
+            }
+        }
+    }
+
+    internal sealed class PlanBuilder
+    {
+        public PlanBuilder(RuleEngineOptions options, TypeSet types, int frameSize)
+        {
+            Options = options;
+            Types = types;
+            FrameSize = frameSize;
+        }
+
+        public RuleEngineOptions Options { get; }
+        public TypeSet Types { get; }
+        public int FrameSize { get; private set; }
+
+        public int Reserve(int count)
+        {
+            var first = FrameSize;
+            FrameSize += count;
+            return first;
+        }
+    }
+
+    /// <summary>Global or local params, and the scope that results from adding them to the outer one.</summary>
+    internal sealed class ParamsProgram
+    {
+        private readonly PlanBuilder _builder;
+        private readonly IExpressionLanguage _language;
+        private readonly ScopedParam[] _params;
+        private readonly Func<IReadOnlyList<Slot>> _outer;
+        private readonly int _firstSlot;
+        private readonly object _bindLock = new object();
+        private volatile ExpressionScope? _scope;
+        private List<(Slot, System.Linq.Expressions.Expression)>? _assignments;
+        private RuleExpressionException? _error;
+        private Action<object?[]>? _assign;
+
+        public ParamsProgram(PlanBuilder builder, string language, ScopedParam[] parameters, Func<IReadOnlyList<Slot>> outer)
+        {
+            _builder = builder;
+            _language = builder.Options.Languages[language];
+            _params = parameters;
+            _outer = outer;
+            _firstSlot = builder.Reserve(parameters.Length);
+        }
+
+        /// <summary>The outer names plus these params. If a param is invalid, just the names before it.</summary>
+        public ExpressionScope Scope
+        {
+            get
+            {
+                if (_scope == null) Bind();
+                return _scope!;
+            }
+        }
+
+        public void Compile()
+        {
+            if (_assign != null) return;
+            var slots = Scope.Slots;
+            if (_error != null) throw new RuleExpressionException(_error.Expression, _error.InnerException!);
+            _assign = _params.Length == 0
+                ? _ => { }
+                : FrameLambda.CompileAssignments(_assignments!, slots, _builder.Options.ExpressionCompiler);
+        }
+
+        public void Run(object?[] frame)
+        {
+            if (_params.Length == 0 && _scope != null) return;
+            Compile();
+            _assign!(frame);
+        }
+
+        private void Bind()
+        {
+            lock (_bindLock)
+            {
+                if (_scope != null) return;
+                var slots = _outer().ToList();
+                var assignments = new List<(Slot, System.Linq.Expressions.Expression)>();
+                var scope = CreateScope(slots);
+                for (var i = 0; i < _params.Length; i++)
+                {
+                    try
+                    {
+                        var value = scope.Parse(_params[i].Expression, null);
+                        var slot = new Slot(_params[i].Name, value.Type, _firstSlot + i);
+                        assignments.Add((slot, value));
+                        // An inner param hides an outer one of the same name.
+                        slots = slots.Where(s => !string.Equals(s.Name, slot.Name, _builder.Options.CaseSensitive
+                            ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase)).Append(slot).ToList();
+                        scope = CreateScope(slots);
+                    }
+                    catch (Exception ex)
+                    {
+                        var cause = ex is RuleExpressionException ? ex.InnerException! : ex;
+                        _error = new RuleExpressionException(_params[i].Expression ?? "",
+                            new Exception($"{cause.Message}, in ScopedParam: {_params[i].Name}", cause));
+                        break;
+                    }
+                }
+
+                _assignments = assignments;
+                _scope = scope;
+            }
+        }
+
+        private ExpressionScope CreateScope(IReadOnlyList<Slot> slots) =>
+            new ExpressionScope(_builder.Options, _language, _builder.Types, slots);
+    }
+
+    /// <summary>A rule bound to its plan.</summary>
+    internal sealed class RuleProgram
+    {
+        private readonly RuleEngineOptions _options;
+        private readonly ParamsProgram _locals;
+        private readonly RuleProgram[] _children;
+        private readonly LazyCondition? _guard;
+        private readonly LazyCondition _condition;
+
+        public RuleProgram(PlanBuilder builder, RuleNode node, Func<IReadOnlyList<Slot>> outer)
+        {
+            _options = builder.Options;
+            Node = node;
+            _locals = new ParamsProgram(builder, node.Language, node.LocalParams, outer);
+            _guard = string.IsNullOrWhiteSpace(node.Rule.Guard) ? null : new LazyCondition(_locals, node.Rule.Guard);
+            _condition = new LazyCondition(_locals, node.Rule.Expression);
+            _children = node.Children.Select(c => new RuleProgram(builder, c, () => _locals.Scope.Slots)).ToArray();
+        }
+
+        public RuleNode Node { get; }
+
+        public RuleResult Evaluate(object?[] frame)
+        {
+            try
+            {
+                _locals.Run(frame);
+            }
+            catch (RuleExpressionException ex)
+            {
+                return CompileFault(frame, ex);
+            }
+            catch (Exception ex)
+            {
+                return Fault(frame, $"Error while executing scoped params for rule `{Node.Rule.RuleName}` - {ex.Message}", ex);
+            }
+
+            RuleResult result;
+            try
+            {
+                if (_guard != null && !_guard.Get()(frame)) return Result(RuleStatus.Skipped, frame);
+                result = Node.Operator != RuleOperator.None
+                    ? EvaluateChildren(frame)
+                    : Result(_condition.Get()(frame) ? RuleStatus.Passed : RuleStatus.Failed, frame);
+            }
+            catch (RuleExpressionException ex)
+            {
+                return CompileFault(frame, ex);
+            }
+            catch (Exception ex) when (Node.Operator == RuleOperator.None || !(ex is RuleException))
+            {
+                return Fault(frame, $"Error while executing rule : {Node.Rule.RuleName} - {ex.Message}", ex);
+            }
+
+            if (result.IsSuccess) AddMessageAndOutput(result);
+            return result;
+        }
+
+        private void AddMessageAndOutput(RuleResult result)
+        {
+            try
+            {
+                if (Node.Rule.Message != null) result.Message = result.Scope.Format(Node.Rule.Message, result.Frame);
+                if (!string.IsNullOrWhiteSpace(Node.Rule.Output)) result.Output = result.Scope.Evaluate<object?>(Node.Rule.Output!, result.Frame);
+            }
+            catch (Exception ex)
+            {
+                result.OutputException = new RuleException(
+                    $"Error in the message or output of rule `{Node.Rule.RuleName}` - {ex.Message}",
+                    Node.Rule.RuleName, (ex as RuleExpressionException)?.Expression, ex);
+            }
+        }
+
+        /// <summary>The result for a rule whose global params failed.</summary>
+        public RuleResult Fault(object?[] frame, Exception globalsError) => Fault(frame,
+            $"Error in global params for rule `{Node.Rule.RuleName}` - {globalsError.Message}", globalsError);
+
+        public void Validate(List<RuleException> errors)
+        {
+            void Add(RuleExpressionException ex) => errors.Add(CompileError(ex));
+
+            try
+            {
+                _locals.Compile();
+                _guard?.Get();
+                if (Node.Operator == RuleOperator.None) _condition.Get();
+            }
+            catch (RuleExpressionException ex)
+            {
+                Add(ex);
+                return;
+            }
+
+            foreach (var child in _children) child.Validate(errors);
+
+            var scope = _locals.Scope;
+            if (scope.HasUntypedSlots) return; // only an execution can tell the types action expressions will see
+            if (Node.Rule.Message != null)
+            {
+                foreach (var expression in scope.GetTemplate(Node.Rule.Message).Expressions) Check(expression);
+            }
+
+            if (!string.IsNullOrWhiteSpace(Node.Rule.Output)) Check(Node.Rule.Output!);
+            foreach (var action in new[] { Node.OnSuccess, Node.OnFailure })
+            {
+                action?.Action.Validate(new ActionValidationContext(action.Arguments, scope, Add));
+            }
+
+            void Check(string expression)
+            {
+                var error = scope.Check<object?>(expression);
+                if (error != null) Add(error);
+            }
+        }
+
+        private RuleResult EvaluateChildren(object?[] frame)
+        {
+            var isAnd = Node.Operator == RuleOperator.And;
+            var passed = isAnd && _children.Length > 0;
+            var results = new List<RuleResult>(_children.Length);
+            foreach (var child in _children)
+            {
+                var result = child.Evaluate(frame);
+                results.Add(result);
+                passed = isAnd ? passed && result.IsSuccess : passed || result.IsSuccess;
+                if (passed != isAnd && _options.NestedRuleExecutionMode == NestedRuleExecutionMode.Performance) break;
+            }
+
+            return Result(passed ? RuleStatus.Passed : RuleStatus.Failed, frame, null, results);
+        }
+
+        private RuleException CompileError(RuleExpressionException ex) =>
+            new RuleException($"Error while compiling rule `{Node.Rule.RuleName}`: {ex.Message}", Node.Rule.RuleName, ex.Expression, ex);
+
+        private RuleResult CompileFault(object?[] frame, RuleExpressionException ex) => Fault(frame, CompileError(ex));
+
+        private RuleResult Fault(object?[] frame, string message, Exception inner) =>
+            Fault(frame, new RuleException(message, Node.Rule.RuleName, Node.Rule.Expression, inner));
+
+        private RuleResult Fault(object?[] frame, RuleException exception)
+        {
+            if (_options.ThrowOnError) throw exception;
+            return Result(RuleStatus.Faulted, frame, exception);
+        }
+
+        private RuleResult Result(RuleStatus status, object?[] frame, Exception? exception = null, List<RuleResult>? children = null) =>
+            new RuleResult(Node, status, frame, _locals.Scope, exception, children);
+
+        /// <summary>Compiles on first use, and remembers a failure instead of parsing again.</summary>
+        private sealed class LazyCondition
+        {
+            private readonly ParamsProgram _params;
+            private readonly string? _text;
+            private Func<object?[], bool>? _compiled;
+            private RuleExpressionException? _error;
+
+            public LazyCondition(ParamsProgram parameters, string? text)
+            {
+                _params = parameters;
+                _text = text;
+            }
+
+            public Func<object?[], bool> Get()
+            {
+                if (_compiled != null) return _compiled;
+                if (_error != null) throw new RuleExpressionException(_error.Expression, _error.InnerException!);
+                try
+                {
+                    return _compiled = _params.Scope.Compile<bool>(_text);
+                }
+                catch (RuleExpressionException ex)
+                {
+                    _error = ex;
+                    throw;
+                }
+            }
+        }
+    }
+}

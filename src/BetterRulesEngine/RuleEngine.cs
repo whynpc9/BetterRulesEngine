@@ -1,0 +1,243 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace BetterRulesEngine
+{
+    /// <summary>
+    /// Evaluates workflows, and single expressions, against named inputs. Thread-safe. Compiled code is kept per
+    /// engine, so create one and reuse it.
+    /// </summary>
+    public sealed class RuleEngine
+    {
+        private readonly RuleEngineOptions _options;
+        private readonly object _writeLock = new object();
+        private readonly ConcurrentDictionary<InputShape, ExpressionScope> _adHocScopes =
+            new ConcurrentDictionary<InputShape, ExpressionScope>();
+
+        // Replaced as a whole on every change, so executions always see a consistent set of workflows.
+        private volatile Dictionary<string, WorkflowEntry> _workflows = new Dictionary<string, WorkflowEntry>();
+
+        public RuleEngine(RuleEngineOptions? options = null)
+        {
+            _options = (options ?? new RuleEngineOptions()).Clone();
+            _options.InputAdapters.Add(ExpandoAdapter.Instance);
+        }
+
+        public RuleEngine(IEnumerable<Workflow> workflows, RuleEngineOptions? options = null) : this(options) =>
+            Update(workflows, false);
+
+        /// <summary>Creates an engine from RulesEngine JSON; see <see cref="Workflow.ParseJson"/>.</summary>
+        public static RuleEngine FromJson(string json, RuleEngineOptions? options = null) =>
+            new RuleEngine(Workflow.ParseJson(json), options);
+
+        public IReadOnlyCollection<string> WorkflowNames => _workflows.Keys;
+
+        public bool ContainsWorkflow(string workflowName) => _workflows.ContainsKey(workflowName);
+
+        /// <summary>Adds workflows. Either all of them are added, or none.</summary>
+        /// <exception cref="WorkflowValidationException">A definition is invalid, or its name is taken.</exception>
+        public void AddWorkflow(params Workflow[] workflows) => Update(workflows, false);
+
+        /// <summary>Adds workflows, replacing those of the same name. Executions in progress are not affected.</summary>
+        /// <exception cref="WorkflowValidationException">A definition is invalid.</exception>
+        public void AddOrUpdateWorkflow(params Workflow[] workflows) => Update(workflows, true);
+
+        public bool RemoveWorkflow(string workflowName)
+        {
+            lock (_writeLock)
+            {
+                var next = CopyWorkflows();
+                if (!next.Remove(workflowName)) return false;
+                _workflows = next;
+                return true;
+            }
+        }
+
+        public void ClearWorkflows()
+        {
+            lock (_writeLock) _workflows = new Dictionary<string, WorkflowEntry>();
+        }
+
+        /// <summary>Evaluates the rules of a workflow without running their actions.</summary>
+        /// <exception cref="ArgumentException">The workflow does not exist, or an input name is repeated.</exception>
+        public WorkflowResult Evaluate(string workflowName, params RuleInput[] inputs)
+        {
+            var plan = GetPlan(workflowName, inputs, out var values);
+            return new WorkflowResult(workflowName, plan.Evaluate(values));
+        }
+
+        /// <summary>Evaluates the rules of a workflow, then runs the action of each result, children first.</summary>
+        /// <inheritdoc cref="Evaluate" path="/exception"/>
+        public ValueTask<WorkflowResult> ExecuteAsync(string workflowName, params RuleInput[] inputs) =>
+            ExecuteAsync(workflowName, inputs, CancellationToken.None);
+
+        /// <inheritdoc cref="ExecuteAsync(string, RuleInput[])"/>
+        public ValueTask<WorkflowResult> ExecuteAsync(string workflowName, RuleInput[] inputs, CancellationToken cancellationToken)
+        {
+            var plan = GetPlan(workflowName, inputs, out var values);
+            var results = plan.Evaluate(values);
+            var result = new WorkflowResult(workflowName, results);
+            return plan.HasActions ? RunActions() : new ValueTask<WorkflowResult>(result);
+
+            async ValueTask<WorkflowResult> RunActions()
+            {
+                foreach (var rule in results) await RunActionsAsync(rule, cancellationToken).ConfigureAwait(false);
+                return result;
+            }
+        }
+
+        /// <summary>Evaluates a single top-level rule and runs its own action (not those of its children).</summary>
+        /// <exception cref="ArgumentException">The workflow or an enabled rule of that name does not exist.</exception>
+        public ValueTask<RuleResult> ExecuteRuleAsync(string workflowName, string ruleName, params RuleInput[] inputs) =>
+            ExecuteRuleAsync(workflowName, ruleName, inputs, 0, CancellationToken.None);
+
+        internal async ValueTask<RuleResult> ExecuteRuleAsync(string workflowName, string ruleName, RuleInput[] inputs,
+            int depth, CancellationToken cancellationToken)
+        {
+            var plan = GetPlan(workflowName, inputs, out var values);
+            var result = plan.EvaluateRule(ruleName, values) ??
+                throw new ArgumentException($"Workflow `{workflowName}` does not contain an enabled rule named `{ruleName}`.");
+            await RunActionAsync(result, depth, cancellationToken).ConfigureAwait(false);
+            return result;
+        }
+
+        /// <summary>
+        /// Compiles a workflow for the given inputs and returns everything that is invalid, action expressions included.
+        /// Values are not needed: <c>engine.Validate("Discount", RuleInput.OfType("customer", typeof(Customer)))</c>.
+        /// What was compiled is kept, so this also warms up the engine for inputs of these types.
+        /// </summary>
+        public IReadOnlyList<RuleException> Validate(string workflowName, params RuleInput[] inputs) =>
+            GetPlan(workflowName, inputs, out _).Validate();
+
+        /// <summary>Evaluates a single expression. It is compiled only once per set of input types.</summary>
+        /// <exception cref="RuleExpressionException">The expression is invalid.</exception>
+        public T EvaluateExpression<T>(string expression, params RuleInput[] inputs)
+        {
+            var scope = GetAdHocScope(inputs, out var values);
+            return scope.Evaluate<T>(expression, values);
+        }
+
+        /// <summary>Checks an expression without evaluating it. Returns null if it is valid.</summary>
+        public RuleExpressionException? CheckExpression<T>(string expression, params RuleInput[] inputs) =>
+            GetAdHocScope(inputs, out _).Check<T>(expression);
+
+        /// <summary>Fills in a template: <c>engine.Format("Shipped {order.ShippedAt:yyyy-MM-dd}", ("order", order))</c>.</summary>
+        /// <exception cref="RuleExpressionException">An expression in the template is invalid.</exception>
+        public string Format(string template, params RuleInput[] inputs)
+        {
+            var scope = GetAdHocScope(inputs, out var values);
+            return scope.Format(template, values);
+        }
+
+        private async ValueTask RunActionsAsync(RuleResult result, CancellationToken cancellationToken)
+        {
+            if (!result.Node.HasActions) return;
+            foreach (var child in result.Children) await RunActionsAsync(child, cancellationToken).ConfigureAwait(false);
+            await RunActionAsync(result, 0, cancellationToken).ConfigureAwait(false);
+        }
+
+        private async ValueTask RunActionAsync(RuleResult result, int depth, CancellationToken cancellationToken)
+        {
+            var action = result.IsSuccess ? result.Node.OnSuccess : result.Node.OnFailure;
+            if (action == null) return;
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                var context = new ActionContext(this, result, action.Arguments, depth, cancellationToken);
+                result.Output = await action.Action.ExecuteAsync(context).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                result.OutputException = new RuleException(
+                    $"Error while executing action `{action.Arguments.ActionName}` of rule `{result.RuleName}` - {ex.Message}",
+                    result.RuleName, (ex as RuleExpressionException)?.Expression, ex);
+            }
+        }
+
+        private void Update(IEnumerable<Workflow> workflows, bool replace)
+        {
+            if (workflows == null) throw new ArgumentNullException(nameof(workflows));
+            lock (_writeLock)
+            {
+                var next = CopyWorkflows();
+                foreach (var workflow in workflows)
+                {
+                    var entry = WorkflowEntry.Create(workflow, _options);
+                    if (!replace && next.ContainsKey(entry.Name))
+                    {
+                        throw new WorkflowValidationException(entry.Name,
+                            new[] { "A workflow of this name already exists. Use AddOrUpdateWorkflow to replace it." });
+                    }
+
+                    next[entry.Name] = entry;
+                }
+
+                _workflows = next;
+            }
+        }
+
+        // Plans of workflows that inject others may be outdated after any change.
+        private Dictionary<string, WorkflowEntry> CopyWorkflows() =>
+            _workflows.ToDictionary(p => p.Key, p => p.Value.Injected.Length == 0 ? p.Value : p.Value.WithoutPlans());
+
+        private WorkflowPlan GetPlan(string workflowName, RuleInput[] inputs, out object?[] values)
+        {
+            var workflows = _workflows;
+            if (!workflows.TryGetValue(workflowName, out var entry)) throw new ArgumentException($"Workflow `{workflowName}` does not exist.");
+            Bind(inputs, out values, out var types);
+            return entry.GetPlan(workflows, _options, inputs, types);
+        }
+
+        private ExpressionScope GetAdHocScope(RuleInput[] inputs, out object?[] values)
+        {
+            Bind(inputs, out values, out var types);
+            var shape = new InputShape(inputs.Select(i => i.Name).ToArray(), types);
+            if (_adHocScopes.TryGetValue(shape, out var scope)) return scope;
+
+            CheckNames(inputs);
+            var slots = inputs.Select((input, i) => new Slot(input.Name, types[i], i)).ToArray();
+            scope = new ExpressionScope(_options, _options.Languages[RuleExpressionType.LambdaExpression], TypeSet.Create(_options, types), slots);
+            if (_adHocScopes.Count >= _options.MaxCachedExpressions) _adHocScopes.Clear();
+            return _adHocScopes[shape] = scope;
+        }
+
+        private void Bind(RuleInput[] inputs, out object?[] values, out Type[] types)
+        {
+            values = new object?[inputs.Length];
+            types = new Type[inputs.Length];
+            for (var i = 0; i < inputs.Length; i++)
+            {
+                var value = inputs[i].Value;
+                var declaredType = inputs[i].DeclaredType;
+                if (value != null)
+                {
+                    foreach (var adapter in _options.InputAdapters)
+                    {
+                        if (!adapter.TryAdapt(value, out var adapted)) continue;
+                        value = adapted;
+                        declaredType = null;
+                        break;
+                    }
+                }
+
+                values[i] = value;
+                types[i] = declaredType ?? value?.GetType() ?? typeof(object);
+            }
+        }
+
+        internal static void CheckNames(RuleInput[] inputs)
+        {
+            if (inputs.Any(i => i.Name == null)) throw new ArgumentException("An input needs a name.");
+            var repeated = inputs.GroupBy(i => i.Name).FirstOrDefault(g => g.Count() > 1);
+            if (repeated != null) throw new ArgumentException($"Input `{repeated.Key}` is given more than once.");
+        }
+    }
+}

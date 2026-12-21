@@ -1,0 +1,99 @@
+using System.Text.Json;
+using BenchmarkDotNet.Attributes;
+using BenchmarkDotNet.Configs;
+using BenchmarkDotNet.Jobs;
+using BenchmarkDotNet.Running;
+using BetterRulesEngine;
+using RulesEngine.Models;
+using ReWorkflow = RulesEngine.Models.Workflow;
+
+BenchmarkSwitcher.FromAssembly(typeof(Benchmarks).Assembly).Run(args);
+
+public class Item
+{
+    public string Sku { get; set; }
+    public string Id { get; set; }
+    public bool IsGift { get; set; }
+}
+
+public class Order
+{
+    public int Quantity { get; set; }
+    public decimal Total { get; set; }
+    public DateTime Date { get; set; }
+    public List<Item> Items { get; set; }
+    public List<Item> Shipments { get; set; }
+}
+
+/// <summary>microsoft/RulesEngine 6.0.0 and BetterRulesEngine running the same JSON on the same input.</summary>
+[MemoryDiagnoser, CategoriesColumn, HideColumns("Error", "StdDev", "Median", "RatioSD", "Gen0", "Gen1", "Gen2")]
+[GroupBenchmarksBy(BenchmarkLogicalGroupRule.ByCategory)]
+[Config(typeof(Quick))]
+public class Benchmarks
+{
+    private class Quick : ManualConfig
+    {
+        public Quick() => AddJob(Job.Default.WithLaunchCount(1).WithWarmupCount(3).WithIterationCount(6)
+            .WithIterationTime(Perfolizer.Horology.TimeInterval.FromMilliseconds(150)));
+    }
+
+    private const int RuleCount = 20;
+
+    private readonly Order _order = new()
+    {
+        Quantity = 40, Total = 1234.5m, Date = new DateTime(2024, 3, 9),
+        Items = Enumerable.Range(0, 10).Select(i => new Item { Sku = (i % 2 == 0 ? "C" : "D") + i, Id = "" + i, IsGift = i == 0 }).ToList(),
+        Shipments = Enumerable.Range(0, 5).Select(i => new Item { Sku = "M", Id = "" + i }).ToList(),
+    };
+
+    private readonly string _simple = Build(i => $"order.Quantity > {i} AND order.Total >= 1000 AND limit < 5", null);
+    private readonly string _lambdas = Build(i => $"order.Items.Any(i => !i.IsGift && !order.Shipments.Any(l => l.Id == i.Id) && i.Sku != \"{i}\")", null);
+    private readonly string _output = Build(_ => "order.Quantity > 1", new { Name = "OutputExpression", Context = new { Expression = "order.Total * limit" } });
+
+    private RulesEngine.RulesEngine _reSimple, _reLambdas, _reOutput;
+    private RuleEngine _simpleEngine, _lambdasEngine, _outputEngine;
+
+    // Each rule is a guard and a condition under And.
+    private static string Build(Func<int, string> expression, object onSuccess) => JsonSerializer.Serialize(new
+    {
+        WorkflowName = "W",
+        Rules = Enumerable.Range(0, RuleCount).Select(i => new
+        {
+            RuleName = "R" + i, Operator = "And",
+            Rules = new[]
+            {
+                new { RuleName = "Guard", Expression = "order.Items != null && order.Items.Count > 0" },
+                new { RuleName = "Condition", Expression = expression(i) },
+            },
+            Actions = onSuccess == null ? null : new { OnSuccess = onSuccess },
+        }),
+    });
+
+    private static RulesEngine.RulesEngine Reference(string json) => new(new[] { JsonSerializer.Deserialize<ReWorkflow>(json) });
+
+    [GlobalSetup]
+    public void Setup()
+    {
+        (_reSimple, _reLambdas, _reOutput) = (Reference(_simple), Reference(_lambdas), Reference(_output));
+        (_simpleEngine, _lambdasEngine, _outputEngine) = (RuleEngine.FromJson(_simple), RuleEngine.FromJson(_lambdas), RuleEngine.FromJson(_output));
+        foreach (var run in new[] { RulesEngine_Simple(), RulesEngine_Lambdas(), RulesEngine_Output(), Better_Simple(), Better_Lambdas(), Better_Output() })
+        {
+            if (run != RuleCount) throw new InvalidOperationException("Not every rule passed.");
+        }
+    }
+
+    private int Run(RulesEngine.RulesEngine engine) => engine.ExecuteAllRulesAsync("W", new RuleParameter("order", _order), new RuleParameter("limit", 2))
+        .AsTask().GetAwaiter().GetResult().Count(r => r.IsSuccess && r.ActionResult.Exception == null);
+
+    private int Run(RuleEngine engine) => engine.ExecuteAsync("W", ("order", _order), ("limit", 2))
+        .AsTask().GetAwaiter().GetResult().Count(r => r.IsSuccess && r.OutputException == null);
+
+    [Benchmark(Baseline = true), BenchmarkCategory("1 Comparisons")] public int RulesEngine_Simple() => Run(_reSimple);
+    [Benchmark, BenchmarkCategory("1 Comparisons")] public int Better_Simple() => Run(_simpleEngine);
+    [Benchmark(Baseline = true), BenchmarkCategory("2 Nested lambdas")] public int RulesEngine_Lambdas() => Run(_reLambdas);
+    [Benchmark, BenchmarkCategory("2 Nested lambdas")] public int Better_Lambdas() => Run(_lambdasEngine);
+    [Benchmark(Baseline = true), BenchmarkCategory("3 Output expressions")] public int RulesEngine_Output() => Run(_reOutput);
+    [Benchmark, BenchmarkCategory("3 Output expressions")] public int Better_Output() => Run(_outputEngine);
+    [Benchmark(Baseline = true), BenchmarkCategory("4 New engine + first run")] public int RulesEngine_Cold() => Run(Reference(_lambdas));
+    [Benchmark, BenchmarkCategory("4 New engine + first run")] public int Better_Cold() => Run(RuleEngine.FromJson(_lambdas));
+}

@@ -1,0 +1,121 @@
+using System;
+using System.Collections.Generic;
+using System.Linq.Expressions;
+using System.Threading.Tasks;
+
+namespace BetterRulesEngine
+{
+    public enum NestedRuleExecutionMode
+    {
+        /// <summary>Evaluate every child rule (RulesEngine's default).</summary>
+        All,
+
+        /// <summary>Stop at the first child that decides the outcome, so earlier children can guard later ones.</summary>
+        Performance,
+    }
+
+    /// <summary>
+    /// Configures a <see cref="RuleEngine"/>. The engine copies the options, so later changes do not affect it.
+    /// </summary>
+    public sealed class RuleEngineOptions
+    {
+        public RuleEngineOptions()
+        {
+            Types = new List<Type>();
+            Actions = new Dictionary<string, IRuleAction>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["OutputExpression"] = new OutputExpressionAction(),
+                ["EvaluateRule"] = new EvaluateRuleAction(),
+            };
+            Languages = new Dictionary<string, IExpressionLanguage>(StringComparer.OrdinalIgnoreCase)
+            {
+                [RuleExpressionType.LambdaExpression] = DynamicLinqLanguage.Instance,
+            };
+            InputAdapters = new List<IInputAdapter>();
+        }
+
+        private RuleEngineOptions(RuleEngineOptions other)
+        {
+            Types = new List<Type>(other.Types);
+            Actions = new Dictionary<string, IRuleAction>(other.Actions, StringComparer.OrdinalIgnoreCase);
+            Languages = new Dictionary<string, IExpressionLanguage>(other.Languages, StringComparer.OrdinalIgnoreCase);
+            InputAdapters = new List<IInputAdapter>(other.InputAdapters);
+            NestedRuleExecutionMode = other.NestedRuleExecutionMode;
+            CaseSensitive = other.CaseSensitive;
+            AutoRegisterInputTypes = other.AutoRegisterInputTypes;
+            ThrowOnError = other.ThrowOnError;
+            ExpressionCompiler = other.ExpressionCompiler;
+            MaxCachedExpressions = other.MaxCachedExpressions;
+        }
+
+        internal List<Type> Types { get; }
+        internal Dictionary<string, IRuleAction> Actions { get; }
+        internal Dictionary<string, IExpressionLanguage> Languages { get; }
+        internal List<IInputAdapter> InputAdapters { get; }
+
+        public NestedRuleExecutionMode NestedRuleExecutionMode { get; set; }
+
+        /// <summary>Whether member and parameter names in expressions are case-sensitive. Default false.</summary>
+        public bool CaseSensitive { get; set; }
+
+        /// <summary>
+        /// Lets expressions call methods on the input types and their generic arguments. Default true.
+        /// When false, only types added with <see cref="AddTypes"/> are callable.
+        /// </summary>
+        public bool AutoRegisterInputTypes { get; set; } = true;
+
+        /// <summary>
+        /// Throw when a rule cannot be compiled or evaluated, instead of returning a
+        /// <see cref="RuleStatus.Faulted"/> result. Default false. Action errors are always reported on the result.
+        /// </summary>
+        public bool ThrowOnError { get; set; }
+
+        /// <summary>Turns expression trees into delegates. Replace it to use e.g. FastExpressionCompiler.</summary>
+        public Func<LambdaExpression, Delegate> ExpressionCompiler { get; set; } = lambda => lambda.Compile();
+
+        /// <summary>
+        /// Bound applied to each cache fed by callers (ad-hoc expressions, input shapes), so that generated
+        /// expressions cannot exhaust memory. A full cache is cleared.
+        /// </summary>
+        public int MaxCachedExpressions { get; set; } = 4096;
+
+        /// <summary>Makes types usable by name in expressions: static methods, constructors, enum members.</summary>
+        public RuleEngineOptions AddTypes(params Type[] types)
+        {
+            Types.AddRange(types);
+            return this;
+        }
+
+        /// <summary>Adds or replaces an action. One instance serves all executions, so it must be thread-safe.</summary>
+        public RuleEngineOptions AddAction(string name, IRuleAction action)
+        {
+            Actions[name] = action ?? throw new ArgumentNullException(nameof(action));
+            return this;
+        }
+
+        public RuleEngineOptions AddAction(string name, Func<ActionContext, object?> action)
+        {
+            if (action == null) throw new ArgumentNullException(nameof(action));
+            return AddAction(name, new DelegateAction(c => new ValueTask<object?>(action(c))));
+        }
+
+        public RuleEngineOptions AddAsyncAction(string name, Func<ActionContext, ValueTask<object?>> action) =>
+            AddAction(name, new DelegateAction(action ?? throw new ArgumentNullException(nameof(action))));
+
+        /// <summary>Adds or replaces an expression language, selected by a rule's RuleExpressionType.</summary>
+        public RuleEngineOptions AddLanguage(string ruleExpressionType, IExpressionLanguage language)
+        {
+            Languages[ruleExpressionType] = language ?? throw new ArgumentNullException(nameof(language));
+            return this;
+        }
+
+        /// <summary>Adds a conversion applied to inputs before evaluation. Custom adapters run before the built-in one.</summary>
+        public RuleEngineOptions AddInputAdapter(IInputAdapter adapter)
+        {
+            InputAdapters.Add(adapter ?? throw new ArgumentNullException(nameof(adapter)));
+            return this;
+        }
+
+        internal RuleEngineOptions Clone() => new RuleEngineOptions(this);
+    }
+}

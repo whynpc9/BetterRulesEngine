@@ -1,0 +1,171 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Linq;
+using System.Linq.Expressions;
+
+namespace BetterRulesEngine
+{
+    /// <summary>
+    /// The names visible at one point (in a rule, or for ad-hoc expressions), plus a cache of everything compiled there.
+    /// </summary>
+    internal sealed class ExpressionScope
+    {
+        private readonly RuleEngineOptions _options;
+        private readonly IExpressionLanguage _language;
+        private readonly TypeSet _types;
+        private readonly ParameterExpression[] _parameters;
+        private readonly ConcurrentDictionary<(string Text, Type Result), Compiled> _compiled =
+            new ConcurrentDictionary<(string, Type), Compiled>();
+        private readonly ConcurrentDictionary<string, Template> _templates = new ConcurrentDictionary<string, Template>();
+        private readonly ConcurrentDictionary<InputShape, ExpressionScope> _runtimeScopes =
+            new ConcurrentDictionary<InputShape, ExpressionScope>();
+
+        public ExpressionScope(RuleEngineOptions options, IExpressionLanguage language, TypeSet types, IReadOnlyList<Slot> slots)
+        {
+            _options = options;
+            _language = language;
+            _types = types;
+            _parameters = slots.Select(s => s.Parameter).ToArray();
+            Slots = slots;
+            HasUntypedSlots = slots.Any(s => s.Type == typeof(object));
+        }
+
+        public IReadOnlyList<Slot> Slots { get; }
+
+        /// <summary>True if a value's static type is just object, so only an execution can tell what it offers.</summary>
+        public bool HasUntypedSlots { get; }
+
+        public Expression Parse(string? text, Type? resultType)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(text)) throw new ArgumentException("The expression is empty.");
+                return _language.Parse(new ExpressionSource(text!, _parameters, resultType, _types));
+            }
+            catch (Exception ex)
+            {
+                throw new RuleExpressionException(text ?? "", ex);
+            }
+        }
+
+        /// <summary>Compiles without caching, for callers that keep the delegate themselves.</summary>
+        public Func<object?[], T> Compile<T>(string? text)
+        {
+            var body = Parse(text, typeof(T) == typeof(object) ? null : typeof(T));
+            return FrameLambda.Compile<T>(body, Slots, _options.ExpressionCompiler);
+        }
+
+        public T Evaluate<T>(string text, object?[] frame) => Resolve<T>(text, frame)(frame);
+
+        public string Format(string template, object?[] frame) =>
+            GetTemplate(template).Format(expression => Evaluate<object?>(expression, frame));
+
+        /// <summary>Returns the reason the expression is invalid, or null.</summary>
+        public RuleExpressionException? Check<T>(string text) => Lookup<T>(text).Error;
+
+        public Template GetTemplate(string text)
+        {
+            if (_templates.TryGetValue(text, out var template)) return template;
+            Trim(_templates);
+            return _templates[text] = Template.Parse(text);
+        }
+
+        /// <summary>
+        /// RulesEngine typed action expressions by the runtime type of each value. Static types are preferred here, as
+        /// they are known up front and survive nulls, but where they are too weak the values decide, as they used to.
+        /// </summary>
+        private Func<object?[], T> Resolve<T>(string text, object?[] frame)
+        {
+            var compiled = HasUntypedSlots ? null : Lookup<T>(text);
+            if (compiled?.Delegate != null) return (Func<object?[], T>)compiled.Delegate;
+
+            var runtime = GetRuntimeScope(frame)?.Lookup<T>(text);
+            if (runtime?.Delegate != null) return (Func<object?[], T>)runtime.Delegate;
+
+            compiled ??= Lookup<T>(text);
+            if (compiled.Delegate != null) return (Func<object?[], T>)compiled.Delegate;
+            throw new RuleExpressionException(text, (runtime ?? compiled).Error!.InnerException!);
+        }
+
+        /// <summary>Compiles once. A failure is remembered too, so a broken expression is not parsed over and over.</summary>
+        private Compiled Lookup<T>(string text)
+        {
+            var key = (text, typeof(T));
+            if (_compiled.TryGetValue(key, out var compiled)) return compiled;
+            try
+            {
+                compiled = new Compiled(Compile<T>(text), null);
+            }
+            catch (RuleExpressionException ex)
+            {
+                compiled = new Compiled(null, ex);
+            }
+
+            Trim(_compiled);
+            return _compiled[key] = compiled;
+        }
+
+        /// <summary>This scope with every slot retyped to its current value, or null if nothing would change.</summary>
+        private ExpressionScope? GetRuntimeScope(object?[] frame)
+        {
+            var types = new Type[Slots.Count];
+            var changed = false;
+            for (var i = 0; i < types.Length; i++)
+            {
+                types[i] = frame[Slots[i].Index]?.GetType() ?? Slots[i].Type;
+                changed |= types[i] != Slots[i].Type;
+            }
+
+            if (!changed) return null;
+            var shape = new InputShape(Slots.Select(s => s.Name).ToArray(), types);
+            if (_runtimeScopes.TryGetValue(shape, out var scope)) return scope;
+
+            var slots = Slots.Select((s, i) => new Slot(s.Name, types[i], s.Index)).ToArray();
+            scope = new ExpressionScope(_options, _language, TypeSet.Create(_options, types.Concat(_types.Types)), slots);
+            Trim(_runtimeScopes);
+            return _runtimeScopes[shape] = scope;
+        }
+
+        private void Trim<TKey, TValue>(ConcurrentDictionary<TKey, TValue> cache) where TKey : notnull
+        {
+            if (cache.Count >= _options.MaxCachedExpressions) cache.Clear();
+        }
+
+        private sealed class Compiled
+        {
+            public Compiled(Delegate? compiled, RuleExpressionException? error)
+            {
+                Delegate = compiled;
+                Error = error;
+            }
+
+            public Delegate? Delegate { get; }
+            public RuleExpressionException? Error { get; }
+        }
+    }
+
+    /// <summary>Names and types of a set of inputs: what compiled code depends on.</summary>
+    internal sealed class InputShape : IEquatable<InputShape>
+    {
+        private readonly string[] _names;
+        private readonly Type[] _types;
+        private readonly int _hashCode;
+
+        public InputShape(string[] names, Type[] types)
+        {
+            _names = names;
+            _types = types;
+            var hash = new HashCode();
+            foreach (var name in names) hash.Add(name);
+            foreach (var type in types) hash.Add(type);
+            _hashCode = hash.ToHashCode();
+        }
+
+        public bool Equals(InputShape? other) =>
+            other != null && _hashCode == other._hashCode && _names.SequenceEqual(other._names) && _types.SequenceEqual(other._types);
+
+        public override bool Equals(object? obj) => Equals(obj as InputShape);
+        public override int GetHashCode() => _hashCode;
+    }
+}

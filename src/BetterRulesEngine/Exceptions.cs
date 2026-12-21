@@ -1,0 +1,38 @@
+using System;
+using System.Collections.Generic;
+
+namespace BetterRulesEngine
+{
+    /// <summary>A rule (or one of its params) could not be compiled or evaluated.</summary>
+    public class RuleException : Exception
+    {
+        public RuleException(string message, string? ruleName, string? expression, Exception? inner = null)
+            : base(message, inner)
+        {
+            RuleName = ruleName;
+            Expression = expression;
+        }
+
+        public string? RuleName { get; }
+        public string? Expression { get; }
+    }
+
+    /// <summary>An expression is not valid for the given inputs.</summary>
+    public class RuleExpressionException : Exception
+    {
+        public RuleExpressionException(string expression, Exception inner)
+            : base($"Exception while parsing expression `{expression}` - {inner.Message}", inner) => Expression = expression;
+
+        public string Expression { get; }
+    }
+
+    /// <summary>A workflow definition is structurally invalid. Lists every problem found.</summary>
+    public class WorkflowValidationException : Exception
+    {
+        public WorkflowValidationException(string? workflowName, IReadOnlyList<string> errors)
+            : base($"Workflow `{workflowName}` is invalid:{Environment.NewLine} - " +
+                   string.Join(Environment.NewLine + " - ", errors)) => Errors = errors;
+
+        public IReadOnlyList<string> Errors { get; }
+    }
+}
