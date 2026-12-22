@@ -328,28 +328,9 @@ namespace BetterRulesEngine
 
         private bool EmitParameter(ParameterExpression node)
         {
-            if (_locals.TryGetValue(node, out var local))
-            {
-                _il.Emit(OpCodes.Ldloc, local);
-                return true;
-            }
-
-            // Non-nullable value-type slots used only inside an inlined loop are loaded on demand so an empty list never unboxes null.
-            for (var i = 0; i < _slots.Count; i++)
-            {
-                var slot = _slots[i];
-                if (ReferenceEquals(slot.Parameter, node))
-                {
-                    EmitLoadFrame();
-                    EmitInt(slot.Index);
-                    _il.Emit(OpCodes.Ldelem_Ref);
-                    if (slot.Type.IsValueType) _il.Emit(OpCodes.Unbox_Any, slot.Type);
-                    else if (slot.Type != typeof(object)) _il.Emit(OpCodes.Castclass, slot.Type);
-                    return true;
-                }
-            }
-
-            return false;
+            if (!_locals.TryGetValue(node, out var local)) return false;
+            _il.Emit(OpCodes.Ldloc, local);
+            return true;
         }
 
         private bool EmitAddress(Expression node)
@@ -847,8 +828,14 @@ namespace BetterRulesEngine
             var hadPrevious = _locals.TryGetValue(itemParam, out var previousLocal);
             _locals[itemParam] = itemLocal;
             _outerLocalParams.Add(itemParam);
+            List<Slot>? loopSlots = null;
             try
             {
+                // Unpack any non-nullable value-type slots used directly in this predicate once per invocation,
+                // preserving both empty-list non-unboxing and shared struct local mutations within the predicate.
+                loopSlots = FindUnloadedDirectSlots(predicateBody);
+                if (loopSlots != null) UnpackSlots(loopSlots);
+
                 if (isAny)
                 {
                     if (!EmitBranchIfFalse(predicateBody, nextLabel)) return false;
@@ -876,9 +863,68 @@ namespace BetterRulesEngine
             }
             finally
             {
+                if (loopSlots != null)
+                {
+                    for (var i = 0; i < loopSlots.Count; i++) _locals.Remove(loopSlots[i].Parameter);
+                }
+
                 _outerLocalParams.RemoveAt(_outerLocalParams.Count - 1);
                 if (hadPrevious) _locals[itemParam] = previousLocal!;
                 else _locals.Remove(itemParam);
+            }
+        }
+
+        private List<Slot>? FindUnloadedDirectSlots(Expression root)
+        {
+            // Fast check: are there any non-nullable value-type slots not yet in _locals?
+            var hasCandidates = false;
+            for (var i = 0; i < _slots.Count; i++)
+            {
+                var s = _slots[i];
+                if (!_locals.ContainsKey(s.Parameter) && s.Type.IsValueType && Nullable.GetUnderlyingType(s.Type) == null)
+                {
+                    hasCandidates = true;
+                    break;
+                }
+            }
+
+            if (!hasCandidates) return null;
+
+            var collector = new DirectParameterCollector();
+            collector.Visit(root);
+            List<Slot>? found = null;
+            for (var i = 0; i < _slots.Count; i++)
+            {
+                var s = _slots[i];
+                if (!_locals.ContainsKey(s.Parameter) && collector.Used.Contains(s.Parameter))
+                {
+                    (found ??= new List<Slot>()).Add(s);
+                }
+            }
+
+            return found;
+        }
+
+        private sealed class DirectParameterCollector : ExpressionVisitor
+        {
+            public HashSet<ParameterExpression> Used { get; } = new HashSet<ParameterExpression>();
+
+            protected override Expression VisitParameter(ParameterExpression node)
+            {
+                Used.Add(node);
+                return node;
+            }
+
+            protected override Expression VisitMethodCall(MethodCallExpression node)
+            {
+                if (IsInlinableLinq(node))
+                {
+                    // Only visit source; nested predicate body unpacks its own loop-only slots if entered.
+                    Visit(node.Arguments[0]);
+                    return node;
+                }
+
+                return base.VisitMethodCall(node);
             }
         }
 

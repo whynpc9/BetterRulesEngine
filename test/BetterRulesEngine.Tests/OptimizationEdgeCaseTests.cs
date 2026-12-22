@@ -530,5 +530,8 @@ public class OptimizationEdgeCaseTests
         Assert.True(engine.EvaluateExpression<bool>("h.Counters[0].Increment() && h.Counters[0].Value == 1", ("h", holder)));
         // Readonly struct field must operate on a defensive copy and not mutate the stored field.
         Assert.True(engine.EvaluateExpression<bool>("h.ReadonlyCounter.Increment() && h.ReadonlyCounter.Value == 0", ("h", holder)));
+        // Mutable struct input used only inside an inlined predicate must share a local per predicate invocation.
+        Assert.True(engine.EvaluateExpression<bool>("numbers.Any(n => e.MoveNext() && e.Current == n)",
+            ("numbers", new[] { 1 }), ("e", new List<int> { 1 }.GetEnumerator())));
     }
 }
