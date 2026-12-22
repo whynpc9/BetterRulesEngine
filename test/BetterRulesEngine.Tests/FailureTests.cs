@@ -10,6 +10,7 @@ public class FailureTests
         [ThreadStatic] public static int Calls;
         public static bool FailOnce() => ++Calls == 1 ? throw new InvalidOperationException("boom") : true;
         public static bool FailDifferently() => throw new InvalidOperationException("boom " + ++Calls);
+        public static string NullThenFail() => ++Calls == 1 ? null : throw new NullReferenceException();
         public static bool Cancel() => throw new OperationCanceledException("gave up " + ++Calls);
         public static bool OnOtherThread(IEnumerable<OrderLine> lines, Func<OrderLine, bool> test)
         {
@@ -151,6 +152,20 @@ public class FailureTests
                 Assert.Equal(rule == "Param" ? null : expression, error.Expression); // which of several params it was takes a second run
             }
         }
+    }
+
+    [Fact]
+    public void Params_that_were_null_are_not_run_again()
+    {
+        Probe.Calls = 0;
+        var workflow = new Workflow
+        {
+            WorkflowName = "W",
+            Rules = [new Rule("R", "true") { LocalParams = [new() { Name = "a", Expression = "Probe.NullThenFail()" }, new() { Name = "b", Expression = "order.Number.Length" }] }],
+        };
+        var error = Engine(true, workflow).Evaluate("W", ("order", Broken()))["R"].Exception;
+        Assert.Equal("Error while executing scoped params for rule `R` - param `b`: `order.Number` is null, so `.Length` cannot be read.", error.Message);
+        Assert.Equal(1, Probe.Calls);
     }
 
     [Fact]

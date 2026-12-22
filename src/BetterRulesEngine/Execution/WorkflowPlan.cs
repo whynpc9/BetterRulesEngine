@@ -226,6 +226,7 @@ namespace BetterRulesEngine
         private readonly ScopedParam[] _params;
         private readonly Func<ExpressionScope> _outer;
         private readonly int _firstSlot;
+        private readonly int _progressSlot; // how many params have been computed, so that one that was null is not run again
         private readonly object _bindLock = new object();
         private volatile ExpressionScope? _scope;
         private List<(Slot, System.Linq.Expressions.Expression)>? _assignments;
@@ -241,6 +242,7 @@ namespace BetterRulesEngine
             _params = parameters;
             _outer = outer;
             _firstSlot = builder.Reserve(parameters.Length);
+            _progressSlot = builder.Options.ExplainErrors && parameters.Length > 1 ? builder.Reserve(1) : -1;
         }
 
         /// <summary>The outer names plus these params. If a param is invalid, just the names before it.</summary>
@@ -270,7 +272,7 @@ namespace BetterRulesEngine
             {
                 _assign ??= _params.Length == 0
                     ? _ => { }
-                    : FrameLambda.CompileAssignments(_assignments!, _allSlots!, _builder.Options.ExpressionCompiler);
+                    : FrameLambda.CompileAssignments(_assignments!, _allSlots!, _builder.Options.ExpressionCompiler, _progressSlot);
             }
         }
 
@@ -289,11 +291,12 @@ namespace BetterRulesEngine
             if (_builder.Options.ExplainErrors && TracedExpression.IsWorthRepeating(error))
             {
                 var traced = _traced ??= assignments.Select((a, i) => TracedExpression.Create(_params[i].Expression ?? "", a.Item2, a.Item1.Type, _allSlots!)).ToArray();
+                var computed = _progressSlot < 0 ? (int?)null : frame[_progressSlot] as int? ?? 0;
                 frame = (object?[])frame.Clone();
                 for (var i = 0; i < traced.Length; i++)
                 {
                     var index = assignments[i].Item1.Index;
-                    if (frame[index] != null) continue; // it had been computed before the error
+                    if (computed is int count ? i < count : frame[index] != null) continue; // it had been computed before the error
                     var run = traced[i]?.Run(frame);
                     if (run == null || run.Error != null && !run.Repeats(error)) break;
                     if (run.Error != null) return new ErrorCause(error, _params[i].Expression, run.Failure, _params[i].Name);
