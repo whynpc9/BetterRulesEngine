@@ -14,6 +14,8 @@ namespace BetterRulesEngine
     public sealed class RuleEngine
     {
         private readonly RuleEngineOptions _options;
+        private readonly IInputAdapter[] _adapters;
+        private readonly bool _hasCustomAdapters;
         private readonly object _writeLock = new object();
         private readonly ConcurrentDictionary<InputShape, ExpressionScope> _adHocScopes =
             new ConcurrentDictionary<InputShape, ExpressionScope>();
@@ -26,6 +28,8 @@ namespace BetterRulesEngine
         {
             _options = (options ?? new RuleEngineOptions()).Clone();
             _options.InputAdapters.Add(ExpandoAdapter.Instance);
+            _adapters = _options.InputAdapters.ToArray();
+            _hasCustomAdapters = _adapters.Length > 1;
         }
 
         public RuleEngine(IEnumerable<Workflow> workflows, RuleEngineOptions? options = null) : this(options) =>
@@ -87,8 +91,8 @@ namespace BetterRulesEngine
         /// <exception cref="OperationCanceledException">Cancellation was requested.</exception>
         public WorkflowResult Evaluate(string workflowName, RuleInput[] inputs, CancellationToken cancellationToken)
         {
-            var plan = GetPlan(workflowName, inputs, out var values);
-            return new WorkflowResult(workflowName, plan.Evaluate(values, cancellationToken));
+            var plan = GetPlanAndFrame(workflowName, inputs, out var frame);
+            return new WorkflowResult(workflowName, plan.EvaluateFrame(frame, cancellationToken));
         }
 
         /// <summary>
@@ -108,16 +112,48 @@ namespace BetterRulesEngine
         /// <exception cref="OperationCanceledException">Cancellation was requested.</exception>
         public DecisionResult EvaluateTable(string workflowName, RuleInput[] inputs, CancellationToken cancellationToken)
         {
-            var plan = GetPlan(workflowName, inputs, out var values);
+            var plan = GetPlanAndFrame(workflowName, inputs, out var frame);
             var table = plan.Table ?? throw new ArgumentException($"Workflow `{workflowName}` has no DecisionTable.");
-            var results = new WorkflowResult(workflowName, plan.Evaluate(values, cancellationToken)).ThrowIfErrors();
-            var hits = new List<DecisionHit>();
-            foreach (var result in results)
+            var evaluated = plan.EvaluateFrame(frame, cancellationToken);
+            var results = new WorkflowResult(workflowName, evaluated).ThrowIfErrors();
+            DecisionHit[] hits;
+            if (table.HitPolicy == HitPolicy.First)
             {
-                if (result.IsSuccess) hits.Add(new DecisionHit(result, result.Node.Row!.Number, table.Outputs));
+                if (evaluated.Length > 0 && evaluated[evaluated.Length - 1].IsSuccess)
+                {
+                    var last = evaluated[evaluated.Length - 1];
+                    hits = new[] { new DecisionHit(last, last.Node.Row!.Number, table) };
+                }
+                else
+                {
+                    hits = Array.Empty<DecisionHit>();
+                }
+            }
+            else
+            {
+                var count = 0;
+                for (var i = 0; i < evaluated.Length; i++)
+                {
+                    if (evaluated[i].IsSuccess) count++;
+                }
+
+                if (count == 0)
+                {
+                    hits = Array.Empty<DecisionHit>();
+                }
+                else
+                {
+                    hits = new DecisionHit[count];
+                    var pos = 0;
+                    for (var i = 0; i < evaluated.Length; i++)
+                    {
+                        var r = evaluated[i];
+                        if (r.IsSuccess) hits[pos++] = new DecisionHit(r, r.Node.Row!.Number, table);
+                    }
+                }
             }
 
-            return new DecisionResult(results, hits.ToArray());
+            return new DecisionResult(results, hits);
         }
 
         /// <summary>Evaluates the rules of a workflow, then runs the action of each result, children first.</summary>
@@ -132,17 +168,37 @@ namespace BetterRulesEngine
         /// <exception cref="OperationCanceledException">Cancellation was requested.</exception>
         public ValueTask<WorkflowResult> ExecuteAsync(string workflowName, RuleInput[] inputs, CancellationToken cancellationToken)
         {
-            var plan = GetPlan(workflowName, inputs, out var values);
-            var results = plan.Evaluate(values, cancellationToken);
+            var plan = GetPlanAndFrame(workflowName, inputs, out var frame);
+            var results = plan.EvaluateFrame(frame, cancellationToken);
             var result = new WorkflowResult(workflowName, results);
-            return plan.HasActions ? RunActionsAsync(result, results, cancellationToken) : new ValueTask<WorkflowResult>(result);
+            return plan.HasActions ? RunActions(result, results, cancellationToken) : new ValueTask<WorkflowResult>(result);
         }
 
-        private async ValueTask<WorkflowResult> RunActionsAsync(WorkflowResult result, RuleResult[] rules, CancellationToken cancellationToken)
+        private ValueTask<WorkflowResult> RunActions(WorkflowResult result, RuleResult[] rules, CancellationToken cancellationToken)
         {
-            foreach (var rule in rules)
+            var workflowName = result.WorkflowName;
+            for (var i = 0; i < rules.Length; i++)
             {
-                if (rule.Node.HasActions) await RunActionsAsync(result.WorkflowName, rule, cancellationToken).ConfigureAwait(false);
+                var rule = rules[i];
+                if (!rule.Node.HasActions) continue;
+                var task = rule.Node.HasChildActions
+                    ? RunRuleActions(workflowName, rule, cancellationToken)
+                    : RunOwnAction(workflowName, rule, 0, cancellationToken);
+                if (!task.IsCompletedSuccessfully) return ContinueRunActionsAsync(task, result, rules, i + 1, cancellationToken);
+            }
+
+            return new ValueTask<WorkflowResult>(result);
+        }
+
+        private async ValueTask<WorkflowResult> ContinueRunActionsAsync(ValueTask pending, WorkflowResult result, RuleResult[] rules,
+            int nextIndex, CancellationToken cancellationToken)
+        {
+            await pending.ConfigureAwait(false);
+            var workflowName = result.WorkflowName;
+            for (var i = nextIndex; i < rules.Length; i++)
+            {
+                var rule = rules[i];
+                if (rule.Node.HasActions) await RunRuleActions(workflowName, rule, cancellationToken).ConfigureAwait(false);
             }
 
             return result;
@@ -157,13 +213,43 @@ namespace BetterRulesEngine
         public ValueTask<RuleResult> ExecuteRuleAsync(string workflowName, string ruleName, RuleInput[] inputs, CancellationToken cancellationToken) =>
             ExecuteRuleAsync(workflowName, ruleName, inputs, 0, cancellationToken);
 
-        internal async ValueTask<RuleResult> ExecuteRuleAsync(string workflowName, string ruleName, RuleInput[] inputs,
+        internal ValueTask<RuleResult> ExecuteRuleAsync(string workflowName, string ruleName, RuleInput[] inputs,
             int depth, CancellationToken cancellationToken)
         {
-            var plan = GetPlan(workflowName, inputs, out var values);
-            var result = plan.EvaluateRule(ruleName, values, cancellationToken) ??
-                throw new ArgumentException($"Workflow `{workflowName}` does not contain an enabled rule named `{ruleName}`.");
-            await RunActionAsync(workflowName, result, depth, cancellationToken).ConfigureAwait(false);
+            RuleResult result;
+            try
+            {
+                var plan = GetPlanAndFrame(workflowName, inputs, out var frame);
+                result = plan.EvaluateRuleFrame(ruleName, frame, cancellationToken) ??
+                    throw new ArgumentException($"Workflow `{workflowName}` does not contain an enabled rule named `{ruleName}`.");
+            }
+            catch (Exception ex)
+            {
+                return FaultedResultAsync(ex);
+            }
+
+            var task = RunOwnAction(workflowName, result, depth, cancellationToken);
+            return task.IsCompletedSuccessfully
+                ? new ValueTask<RuleResult>(result)
+                : ContinueExecuteRuleAsync(task, result);
+        }
+
+        private static async ValueTask<RuleResult> FaultedResultAsync(Exception ex)
+        {
+            await default(ValueTask);
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex).Throw();
+            return null!;
+        }
+
+        private static async ValueTask FaultedAsync(Exception ex)
+        {
+            await default(ValueTask);
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex).Throw();
+        }
+
+        private static async ValueTask<RuleResult> ContinueExecuteRuleAsync(ValueTask pending, RuleResult result)
+        {
+            await pending.ConfigureAwait(false);
             return result;
         }
 
@@ -217,28 +303,123 @@ namespace BetterRulesEngine
             return scope.Format(template, values);
         }
 
-        private async ValueTask RunActionsAsync(string workflowName, RuleResult result, CancellationToken cancellationToken)
+        private ValueTask RunRuleActions(string workflowName, RuleResult result, CancellationToken cancellationToken)
         {
-            for (var i = 0; i < result.Children.Count; i++)
+            if (result.Node.HasChildActions)
             {
-                var child = result.Children[i];
-                if (child.Node.HasActions) await RunActionsAsync(workflowName, child, cancellationToken).ConfigureAwait(false);
+                var children = result.Children;
+                for (var i = 0; i < children.Count; i++)
+                {
+                    var child = children[i];
+                    if (!child.Node.HasActions) continue;
+                    var task = RunRuleActions(workflowName, child, cancellationToken);
+                    if (!task.IsCompletedSuccessfully) return ContinueRunRuleActionsAsync(task, workflowName, result, i + 1, cancellationToken);
+                }
             }
 
-            await RunActionAsync(workflowName, result, 0, cancellationToken).ConfigureAwait(false);
+            return RunOwnAction(workflowName, result, 0, cancellationToken);
         }
 
-        private async ValueTask RunActionAsync(string workflowName, RuleResult result, int depth, CancellationToken cancellationToken)
+        private async ValueTask ContinueRunRuleActionsAsync(ValueTask pending, string workflowName, RuleResult result,
+            int nextChild, CancellationToken cancellationToken)
         {
-            var action = result.IsSuccess ? result.Node.OnSuccess : result.Node.OnFailure;
-            if (action == null) return;
-            cancellationToken.ThrowIfCancellationRequested();
-            var started = Observers.GetTimestamp(_options.Observers);
+            await pending.ConfigureAwait(false);
+            var children = result.Children;
+            for (var i = nextChild; i < children.Count; i++)
+            {
+                var child = children[i];
+                if (child.Node.HasActions) await RunRuleActions(workflowName, child, cancellationToken).ConfigureAwait(false);
+            }
+
+            await RunOwnAction(workflowName, result, 0, cancellationToken).ConfigureAwait(false);
+        }
+
+        private ValueTask RunOwnAction(string workflowName, RuleResult result, int depth, CancellationToken cancellationToken)
+        {
+            var isSuccess = result.IsSuccess;
+            var action = isSuccess ? result.Node.OnSuccess : result.Node.OnFailure;
+            if (action == null) return default;
+            if (cancellationToken.IsCancellationRequested) return ThrowCanceled(cancellationToken);
+            var observers = _options.Observers;
+            var started = Observers.GetTimestamp(observers);
+            Exception? error = null;
+
+            // Fast synchronous path for the built-in OutputExpressionAction: avoids ActionContext allocation and dictionary lookups.
+            if (action.OutputExpression != null)
+            {
+                try
+                {
+                    result.Output = result.EvaluateActionExpression(isSuccess, action.OutputExpression);
+                }
+                catch (OperationCanceledException ex) when (cancellationToken.IsCancellationRequested)
+                {
+                    return FaultedAsync(ex);
+                }
+                catch (Exception ex)
+                {
+                    result.OutputException = error = ErrorCause.Of(ex).ToException(
+                        $"Error while executing action `{action.Arguments.ActionName}` of rule `{result.RuleName}`", result.RuleName);
+                }
+            }
+            else
+            {
+                try
+                {
+                    var context = new ActionContext(this, result, action.Arguments, depth, cancellationToken);
+                    var task = action.Action.ExecuteAsync(context);
+                    if (!task.IsCompletedSuccessfully)
+                    {
+                        return CompleteActionAsync(task, workflowName, result, action, started, cancellationToken);
+                    }
+
+                    result.Output = task.Result;
+                }
+                catch (OperationCanceledException ex) when (cancellationToken.IsCancellationRequested)
+                {
+                    return FaultedAsync(ex);
+                }
+                catch (Exception ex)
+                {
+                    result.OutputException = error = ErrorCause.Of(ex).ToException(
+                        $"Error while executing action `{action.Arguments.ActionName}` of rule `{result.RuleName}`", result.RuleName);
+                }
+            }
+
+            if (observers.Length > 0)
+            {
+                try
+                {
+                    Observers.ActionExecuted(observers, workflowName, result, error, started);
+                }
+                catch (Exception ex)
+                {
+                    return FaultedAsync(ex);
+                }
+            }
+
+            return default;
+        }
+
+        private static ValueTask ThrowCanceled(CancellationToken cancellationToken)
+        {
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return default;
+            }
+            catch (OperationCanceledException ex)
+            {
+                return FaultedAsync(ex);
+            }
+        }
+
+        private async ValueTask CompleteActionAsync(ValueTask<object?> task, string workflowName, RuleResult result,
+            ActionNode action, long started, CancellationToken cancellationToken)
+        {
             Exception? error = null;
             try
             {
-                var context = new ActionContext(this, result, action.Arguments, depth, cancellationToken);
-                result.Output = await action.Action.ExecuteAsync(context).ConfigureAwait(false);
+                result.Output = await task.ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -290,13 +471,149 @@ namespace BetterRulesEngine
             return entry.GetPlan(workflows, _options, inputs, types);
         }
 
+        private WorkflowPlan GetPlanAndFrame(string workflowName, RuleInput[] inputs, out object?[] frame)
+        {
+            var workflows = _workflows;
+            var entry = GetEntry(workflows, workflowName);
+            var last = entry.LastPlan;
+            if (last != null && last.InputCount == inputs.Length)
+            {
+                var candidate = last.FrameSize == 0 ? Array.Empty<object?>() : new object?[last.FrameSize];
+                var expectedNames = last.InputNames;
+                var expectedTypes = last.InputTypes;
+                var matched = true;
+                var mismatchIndex = 0;
+                Type? mismatchType = null;
+                for (var i = 0; i < inputs.Length; i++)
+                {
+                    var input = inputs[i];
+                    var value = input.Value;
+                    var declaredType = input.DeclaredType;
+                    if (value != null) Adapt(ref value, ref declaredType);
+                    candidate[i] = value;
+                    var type = declaredType ?? (value != null ? value.GetType() : typeof(object));
+                    if (type != expectedTypes[i] ||
+                        (!ReferenceEquals(input.Name, expectedNames[i]) && !string.Equals(input.Name, expectedNames[i], StringComparison.Ordinal)))
+                    {
+                        matched = false;
+                        mismatchIndex = i;
+                        mismatchType = type;
+                        break;
+                    }
+                }
+
+                if (matched)
+                {
+                    frame = candidate;
+                    return last;
+                }
+
+                return GetPlanSlow(workflows, entry, inputs, last, candidate, mismatchIndex, mismatchType!, out frame);
+            }
+
+            Bind(inputs, out var values, out var types);
+            var plan = entry.GetPlan(workflows, _options, inputs, types);
+            frame = plan.FrameSize == values.Length ? values : plan.CreateFrame(values);
+            return plan;
+        }
+
+        private WorkflowPlan GetPlanSlow(Dictionary<string, WorkflowEntry> workflows, WorkflowEntry entry, RuleInput[] inputs,
+            WorkflowPlan previous, object?[] partialValues, int mismatchIndex, Type mismatchType, out object?[] frame)
+        {
+            var types = new Type[inputs.Length];
+            var prevTypes = previous.InputTypes;
+            for (var i = 0; i < mismatchIndex; i++) types[i] = prevTypes[i];
+            types[mismatchIndex] = mismatchType;
+            for (var i = mismatchIndex + 1; i < inputs.Length; i++)
+            {
+                var value = inputs[i].Value;
+                var declaredType = inputs[i].DeclaredType;
+                if (value != null) Adapt(ref value, ref declaredType);
+                partialValues[i] = value;
+                types[i] = declaredType ?? (value != null ? value.GetType() : typeof(object));
+            }
+
+            var plan = entry.GetPlan(workflows, _options, inputs, types);
+            if (partialValues.Length == plan.FrameSize)
+            {
+                frame = partialValues;
+            }
+            else
+            {
+                frame = plan.FrameSize == 0 ? Array.Empty<object?>() : new object?[plan.FrameSize];
+                if (inputs.Length > 0) Array.Copy(partialValues, frame, inputs.Length);
+            }
+
+            return plan;
+        }
+
         private ExpressionScope GetAdHocScope(RuleInput[] inputs, out object?[] values)
         {
-            Bind(inputs, out values, out var types);
             var last = _lastAdHocScope;
-            if (last != null && last.Item1.Matches(inputs, types)) return last.Item2;
+            if (last != null && last.Item1.Length == inputs.Length)
+            {
+                var candidate = inputs.Length == 0 ? Array.Empty<object?>() : new object?[inputs.Length];
+                var expectedNames = last.Item1.Names;
+                var expectedTypes = last.Item1.Types;
+                var matched = true;
+                var mismatchIndex = 0;
+                Type? mismatchType = null;
+                for (var i = 0; i < inputs.Length; i++)
+                {
+                    var input = inputs[i];
+                    var value = input.Value;
+                    var declaredType = input.DeclaredType;
+                    if (value != null) Adapt(ref value, ref declaredType);
+                    candidate[i] = value;
+                    var type = declaredType ?? (value != null ? value.GetType() : typeof(object));
+                    if (type != expectedTypes[i] ||
+                        (!ReferenceEquals(input.Name, expectedNames[i]) && !string.Equals(input.Name, expectedNames[i], StringComparison.Ordinal)))
+                    {
+                        matched = false;
+                        mismatchIndex = i;
+                        mismatchType = type;
+                        break;
+                    }
+                }
 
-            var shape = new InputShape(inputs.Select(i => i.Name).ToArray(), types);
+                if (matched)
+                {
+                    values = candidate;
+                    return last.Item2;
+                }
+
+                return GetAdHocScopeSlow(inputs, last.Item1, candidate, mismatchIndex, mismatchType!, out values);
+            }
+
+            Bind(inputs, out values, out var types);
+            return ResolveAdHocScope(inputs, types);
+        }
+
+        private ExpressionScope GetAdHocScopeSlow(RuleInput[] inputs, InputShape previous, object?[] partialValues,
+            int mismatchIndex, Type mismatchType, out object?[] values)
+        {
+            var types = new Type[inputs.Length];
+            var prevTypes = previous.Types;
+            for (var i = 0; i < mismatchIndex; i++) types[i] = prevTypes[i];
+            types[mismatchIndex] = mismatchType;
+            for (var i = mismatchIndex + 1; i < inputs.Length; i++)
+            {
+                var value = inputs[i].Value;
+                var declaredType = inputs[i].DeclaredType;
+                if (value != null) Adapt(ref value, ref declaredType);
+                partialValues[i] = value;
+                types[i] = declaredType ?? (value != null ? value.GetType() : typeof(object));
+            }
+
+            values = partialValues;
+            return ResolveAdHocScope(inputs, types);
+        }
+
+        private ExpressionScope ResolveAdHocScope(RuleInput[] inputs, Type[] types)
+        {
+            var names = new string[inputs.Length];
+            for (var i = 0; i < inputs.Length; i++) names[i] = inputs[i].Name;
+            var shape = new InputShape(names, types);
             if (_adHocScopes.TryGetValue(shape, out var scope))
             {
                 _lastAdHocScope = Tuple.Create(shape, scope);
@@ -304,7 +621,8 @@ namespace BetterRulesEngine
             }
 
             CheckNames(inputs);
-            var slots = inputs.Select((input, i) => new Slot(input.Name, types[i], i)).ToArray();
+            var slots = new Slot[inputs.Length];
+            for (var i = 0; i < inputs.Length; i++) slots[i] = new Slot(inputs[i].Name, types[i], i);
             scope = new ExpressionScope(_options, _options.Languages[RuleExpressionType.LambdaExpression], TypeSet.Create(_options, types), slots);
             if (_adHocScopes.Count >= _options.MaxCachedExpressions) _adHocScopes.Clear();
             _adHocScopes[shape] = scope;
@@ -312,25 +630,38 @@ namespace BetterRulesEngine
             return scope;
         }
 
+        private void Adapt(ref object? value, ref Type? declaredType)
+        {
+            if (!_hasCustomAdapters)
+            {
+                if (value is System.Dynamic.ExpandoObject && ExpandoAdapter.Instance.TryAdapt(value, out var adapted))
+                {
+                    value = adapted;
+                    declaredType = null;
+                }
+
+                return;
+            }
+
+            var adapters = _adapters;
+            for (var j = 0; j < adapters.Length; j++)
+            {
+                if (!adapters[j].TryAdapt(value!, out var adapted)) continue;
+                value = adapted;
+                declaredType = null;
+                return;
+            }
+        }
+
         private void Bind(RuleInput[] inputs, out object?[] values, out Type[] types)
         {
-            values = new object?[inputs.Length];
-            types = new Type[inputs.Length];
+            values = inputs.Length == 0 ? Array.Empty<object?>() : new object?[inputs.Length];
+            types = inputs.Length == 0 ? Array.Empty<Type>() : new Type[inputs.Length];
             for (var i = 0; i < inputs.Length; i++)
             {
                 var value = inputs[i].Value;
                 var declaredType = inputs[i].DeclaredType;
-                if (value != null)
-                {
-                    foreach (var adapter in _options.InputAdapters)
-                    {
-                        if (!adapter.TryAdapt(value, out var adapted)) continue;
-                        value = adapted;
-                        declaredType = null;
-                        break;
-                    }
-                }
-
+                if (value != null) Adapt(ref value, ref declaredType);
                 values[i] = value;
                 types[i] = declaredType ?? value?.GetType() ?? typeof(object);
             }

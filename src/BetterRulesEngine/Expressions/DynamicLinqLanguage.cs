@@ -28,15 +28,17 @@ namespace BetterRulesEngine
             var config = _configs.GetValue(source.Types, CreateConfig);
             try
             {
-                return Parse(source.Text, source.Parameters, source.ResultType);
+                var parameters = source.Parameters as ParameterExpression[] ?? source.Parameters.ToArray();
+                return Parse(source.Text, parameters, source.ResultType);
             }
             catch (Exception ex)
             {
-                throw ParseErrorAnalyzer.Analyze(ex, source, (text, parameters) => Parse(text, parameters, null));
+                throw ParseErrorAnalyzer.Analyze(ex, source, (text, parameters) =>
+                    Parse(text, parameters as ParameterExpression[] ?? parameters.ToArray(), null));
             }
 
-            Expression Parse(string text, IEnumerable<ParameterExpression> parameters, Type? resultType) =>
-                new ExpressionParser(parameters.ToArray(), text, Array.Empty<object>(), config).Parse(resultType);
+            Expression Parse(string text, ParameterExpression[] parameters, Type? resultType) =>
+                new ExpressionParser(parameters, text, Array.Empty<object>(), config).Parse(resultType);
         }
 
         private static ParsingConfig CreateConfig(TypeSet types) => new ParsingConfig

@@ -63,7 +63,11 @@ namespace BetterRulesEngine
         public Func<object?[], T> Compile<T>(string? text)
         {
             var body = Parse(text, typeof(T) == typeof(object) ? null : typeof(T));
+#if !NETSTANDARD2_0
+            return FrameLambda.Compile<T>(body, Slots, _options.ExpressionCompiler, Conditions.Shapes);
+#else
             return FrameLambda.Compile<T>(body, Slots, _options.ExpressionCompiler);
+#endif
         }
 
         /// <exception cref="RuleExpressionException">The expression is invalid.</exception>
@@ -300,12 +304,17 @@ namespace BetterRulesEngine
         }
 
         /// <summary>Compares without the need to create a shape first.</summary>
+        public int Length => _names.Length;
+        public string[] Names => _names;
+        public Type[] Types => _types;
+
         public bool Matches(RuleInput[] inputs, Type[] types)
         {
             if (inputs.Length != _names.Length) return false;
             for (var i = 0; i < inputs.Length; i++)
             {
-                if (types[i] != _types[i] || inputs[i].Name != _names[i]) return false;
+                if (types[i] != _types[i] ||
+                    (!ReferenceEquals(inputs[i].Name, _names[i]) && !string.Equals(inputs[i].Name, _names[i], StringComparison.Ordinal))) return false;
             }
 
             return true;

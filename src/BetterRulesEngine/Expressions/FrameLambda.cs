@@ -32,6 +32,7 @@ namespace BetterRulesEngine
     internal sealed class FrameLambda : ExpressionVisitor
     {
         private static readonly MethodInfo Bind1 = GetMethod(nameof(BindFrame));
+        private static readonly MethodInfo BindOuterMethod = GetMethod(nameof(BindOuter));
         private static readonly MethodInfo Bind2 = GetMethod(nameof(BindFrameAndOuter));
 
         private readonly ParameterExpression _frame = Expression.Parameter(typeof(object[]), "frame");
@@ -44,6 +45,21 @@ namespace BetterRulesEngine
             _compiler = compiler;
         }
 
+#if !NETSTANDARD2_0
+        public static Func<object?[], T> Compile<T>(Expression body, IReadOnlyList<Slot> slots, Func<LambdaExpression, Delegate> compiler,
+            FastCompiler.ShapeCache? shapes = null)
+        {
+            if (body.Type != typeof(T)) body = Expression.Convert(body, typeof(T));
+            if (ReferenceEquals(compiler, RuleEngineOptions.DefaultCompiler) &&
+                FastCompiler.TryCompile<T>(body, slots, shapes) is { } fast)
+            {
+                return fast;
+            }
+            var builder = new FrameLambda(slots, compiler);
+            var lambda = Expression.Lambda<Func<object?[], T>>(builder.Rewrite(body), builder._frame);
+            return (Func<object?[], T>)compiler(lambda);
+        }
+#else
         public static Func<object?[], T> Compile<T>(Expression body, IReadOnlyList<Slot> slots, Func<LambdaExpression, Delegate> compiler)
         {
             if (body.Type != typeof(T)) body = Expression.Convert(body, typeof(T));
@@ -51,12 +67,20 @@ namespace BetterRulesEngine
             var lambda = Expression.Lambda<Func<object?[], T>>(builder.Rewrite(body), builder._frame);
             return (Func<object?[], T>)compiler(lambda);
         }
+#endif
 
         /// <summary>Compiles params that may refer to earlier ones, storing each value in its slot in order.</summary>
         public static Action<object?[]> CompileAssignments(
             IReadOnlyList<(Slot Slot, Expression Value)> assignments, IReadOnlyList<Slot> slots, Func<LambdaExpression, Delegate> compiler,
             int progressIndex = -1, int madeBefore = 0)
         {
+#if !NETSTANDARD2_0
+            if (ReferenceEquals(compiler, RuleEngineOptions.DefaultCompiler) &&
+                FastCompiler.TryCompileAssignments(assignments, slots, progressIndex, madeBefore) is { } fast)
+            {
+                return fast;
+            }
+#endif
             // If progressIndex is not negative, that element of the frame counts the assignments made so far, madeBefore included.
             var builder = new FrameLambda(slots, compiler);
             var steps = assignments.SelectMany((a, i) =>
@@ -70,6 +94,24 @@ namespace BetterRulesEngine
             });
             var lambda = Expression.Lambda<Action<object?[]>>(Expression.Block(typeof(void), steps), builder._frame);
             return (Action<object?[]>)compiler(lambda);
+        }
+
+        internal static Delegate CompileHoistedPredicate(LambdaExpression node, IReadOnlyList<Slot> slots, ParameterExpression? outer)
+        {
+            var builder = new FrameLambda(slots, RuleEngineOptions.DefaultCompiler);
+            var item = node.Parameters[0];
+            if (outer == null)
+            {
+                var type = typeof(Func<,,>).MakeGenericType(typeof(object[]), item.Type, typeof(bool));
+                var body = builder.Rewrite(node.Body);
+                return Expression.Lambda(type, body, builder._frame, item).Compile();
+            }
+            else
+            {
+                var type = typeof(Func<,,,>).MakeGenericType(typeof(object[]), outer.Type, item.Type, typeof(bool));
+                var body = builder.Rewrite(node.Body);
+                return Expression.Lambda(type, body, builder._frame, outer, item).Compile();
+            }
         }
 
         /// <summary>Hoists nested lambdas, then loads the slots the remaining expression uses into typed variables.</summary>
@@ -98,7 +140,13 @@ namespace BetterRulesEngine
             var function = Expression.Constant(hoisted.Function, hoisted.Type);
             var item = node.Method.GetGenericArguments()[0];
             var name = node.Method.Name;
-            if (!hoisted.UsesFrame) return Expression.Call(FrameLinq.Get(name, 2).MakeGenericMethod(item), source, function);
+            if (!hoisted.UsesFrame)
+            {
+                return hoisted.Outer == null
+                    ? Expression.Call(FrameLinq.Get(name, 2).MakeGenericMethod(item), source, function)
+                    : Expression.Call(FrameLinq.GetOuterOnly(name).MakeGenericMethod(hoisted.Outer.Type, item), source, function, hoisted.Outer);
+            }
+
             return hoisted.Outer == null
                 ? Expression.Call(FrameLinq.Get(name, 3).MakeGenericMethod(item), source, function, _frame)
                 : Expression.Call(FrameLinq.Get(name, 4).MakeGenericMethod(hoisted.Outer.Type, item), source, function, _frame, hoisted.Outer);
@@ -108,8 +156,14 @@ namespace BetterRulesEngine
         {
             if (!(Hoist(node) is { } hoisted)) return base.VisitLambda(node);
             var function = Expression.Constant(hoisted.Function, hoisted.Type);
-            if (!hoisted.UsesFrame) return function;
             var item = node.Parameters[0].Type;
+            if (!hoisted.UsesFrame)
+            {
+                return hoisted.Outer == null
+                    ? (Expression)function
+                    : Expression.Call(BindOuterMethod.MakeGenericMethod(hoisted.Outer.Type, item, node.ReturnType), function, hoisted.Outer);
+            }
+
             return hoisted.Outer == null
                 ? Expression.Call(Bind1.MakeGenericMethod(item, node.ReturnType), function, _frame)
                 : Expression.Call(Bind2.MakeGenericMethod(hoisted.Outer.Type, item, node.ReturnType), function, _frame, hoisted.Outer);
@@ -117,7 +171,7 @@ namespace BetterRulesEngine
 
         /// <summary>
         /// Compiles a nested lambda to a function that takes the outer values it uses before its own parameter: nothing,
-        /// the frame, or the frame and one variable of an enclosing lambda. Returns null if it needs more than that.
+        /// the frame, one variable of an enclosing lambda, or the frame and one variable. Returns null if it needs more.
         /// </summary>
         private Hoisted? Hoist(LambdaExpression node)
         {
@@ -125,6 +179,7 @@ namespace BetterRulesEngine
 
             var free = FreeVariables.Of(node).Free;
             var outer = free.Where(p => _slots.All(s => s.Parameter != p)).ToList();
+            var usesFrame = free.Count > outer.Count;
             var item = node.Parameters[0];
             var result = node.ReturnType;
 
@@ -141,8 +196,14 @@ namespace BetterRulesEngine
 
             if (outer.Count == 1)
             {
-                var type = typeof(Func<,,,>).MakeGenericType(typeof(object[]), outer[0].Type, item.Type, result);
-                return new Hoisted(_compiler(Expression.Lambda(type, Rewrite(node.Body), _frame, outer[0], item)), type, true, outer[0]);
+                if (!usesFrame)
+                {
+                    var type = typeof(Func<,,>).MakeGenericType(outer[0].Type, item.Type, result);
+                    return new Hoisted(_compiler(Expression.Lambda(type, Visit(node.Body)!, outer[0], item)), type, false, outer[0]);
+                }
+
+                var frameType = typeof(Func<,,,>).MakeGenericType(typeof(object[]), outer[0].Type, item.Type, result);
+                return new Hoisted(_compiler(Expression.Lambda(frameType, Rewrite(node.Body), _frame, outer[0], item)), frameType, true, outer[0]);
             }
 
             return null;
@@ -170,6 +231,9 @@ namespace BetterRulesEngine
         private static Func<T, TResult> BindFrame<T, TResult>(Func<object?[], T, TResult> function, object?[] frame) =>
             item => function(frame, item);
 
+        private static Func<T, TResult> BindOuter<TOuter, T, TResult>(Func<TOuter, T, TResult> function, TOuter outer) =>
+            item => function(outer, item);
+
         private static Func<T, TResult> BindFrameAndOuter<TOuter, T, TResult>(
             Func<object?[], TOuter, T, TResult> function, object?[] frame, TOuter outer) =>
             item => function(frame, outer, item);
@@ -192,9 +256,37 @@ namespace BetterRulesEngine
 
             public override Expression? Visit(Expression? node)
             {
-                if (node != null && (node is BinaryExpression || node is UnaryExpression) &&
-                    node.NodeType.ToString().EndsWith("Assign", StringComparison.Ordinal)) HasAssignment = true;
+                if (node != null && IsAssignment(node.NodeType)) HasAssignment = true;
                 return base.Visit(node);
+            }
+
+            internal static bool IsAssignment(ExpressionType type)
+            {
+                switch (type)
+                {
+                    case ExpressionType.Assign:
+                    case ExpressionType.AddAssign:
+                    case ExpressionType.AndAssign:
+                    case ExpressionType.DivideAssign:
+                    case ExpressionType.ExclusiveOrAssign:
+                    case ExpressionType.LeftShiftAssign:
+                    case ExpressionType.ModuloAssign:
+                    case ExpressionType.MultiplyAssign:
+                    case ExpressionType.OrAssign:
+                    case ExpressionType.PowerAssign:
+                    case ExpressionType.RightShiftAssign:
+                    case ExpressionType.SubtractAssign:
+                    case ExpressionType.AddAssignChecked:
+                    case ExpressionType.MultiplyAssignChecked:
+                    case ExpressionType.SubtractAssignChecked:
+                    case ExpressionType.PreIncrementAssign:
+                    case ExpressionType.PreDecrementAssign:
+                    case ExpressionType.PostIncrementAssign:
+                    case ExpressionType.PostDecrementAssign:
+                        return true;
+                    default:
+                        return false;
+                }
             }
 
             protected override Expression VisitParameter(ParameterExpression node)

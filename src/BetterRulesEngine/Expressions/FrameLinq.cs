@@ -34,6 +34,20 @@ namespace BetterRulesEngine
         public bool Test(T item) => _function(_frame, item);
     }
 
+    internal readonly struct OuterPredicate<TOuter, T> : IPredicate<T>
+    {
+        private readonly Func<TOuter, T, bool> _function;
+        private readonly TOuter _outer;
+
+        public OuterPredicate(Func<TOuter, T, bool> function, TOuter outer)
+        {
+            _function = function;
+            _outer = outer;
+        }
+
+        public bool Test(T item) => _function(_outer, item);
+    }
+
     internal readonly struct FrameAndOuterPredicate<TOuter, T> : IPredicate<T>
     {
         private readonly Func<object?[], TOuter, T, bool> _function;
@@ -59,7 +73,13 @@ namespace BetterRulesEngine
         // The methods called by compiled expressions are not inlined, as that would make compiling each of them slower.
         private static readonly Dictionary<(string Name, int Parameters), MethodInfo> Methods =
             typeof(FrameLinq).GetMethods(BindingFlags.Public | BindingFlags.Static)
-                .Where(m => m.IsGenericMethodDefinition).ToDictionary(m => (m.Name, m.GetParameters().Length));
+                .Where(m => m.IsGenericMethodDefinition && !m.Name.EndsWith("Outer", StringComparison.Ordinal))
+                .ToDictionary(m => (m.Name, m.GetParameters().Length));
+
+        private static readonly Dictionary<string, MethodInfo> OuterOnlyMethods =
+            typeof(FrameLinq).GetMethods(BindingFlags.Public | BindingFlags.Static)
+                .Where(m => m.IsGenericMethodDefinition && m.Name.EndsWith("Outer", StringComparison.Ordinal))
+                .ToDictionary(m => m.Name.Substring(0, m.Name.Length - 5));
 
         /// <summary>Whether the call has the form <c>Enumerable.Any(source, item => ...)</c> and a method here can replace it.</summary>
         public static bool Replaces(MethodCallExpression call) => call.Method.DeclaringType == typeof(Enumerable) &&
@@ -68,6 +88,57 @@ namespace BetterRulesEngine
         /// <summary>The method that takes the source, the function and the outer values the function needs.</summary>
         public static MethodInfo Get(string name, int parameters) => Methods[(name, parameters)];
 
+        public static MethodInfo GetOuterOnly(string name) => OuterOnlyMethods[name];
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static void ThrowSourceNull() => throw new ArgumentNullException("source");
+
+        /// <summary>
+        /// Lazy fallback used when an inlined loop receives a non-List source
+        /// (e.g. a subclass of List&lt;T&gt; or another IEnumerable&lt;T&gt;). Never compiles unless actually hit at runtime.
+        /// </summary>
+        internal sealed class LazyFallback
+        {
+            private readonly LambdaExpression _predicate;
+            private readonly IReadOnlyList<Slot> _slots;
+            private readonly ParameterExpression? _outer;
+            private Delegate? _compiled;
+
+            public LazyFallback(LambdaExpression predicate, IReadOnlyList<Slot> slots, ParameterExpression? outer = null)
+            {
+                _predicate = predicate;
+                _slots = slots;
+                _outer = outer;
+            }
+
+            private Delegate GetCompiled() =>
+                _compiled ??= FrameLambda.CompileHoistedPredicate(_predicate, _slots, _outer);
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public bool Any<T>(IEnumerable<T> source, object?[] frame) =>
+                FrameLinq.Any(source, (Func<object?[], T, bool>)GetCompiled(), frame);
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public bool All<T>(IEnumerable<T> source, object?[] frame) =>
+                FrameLinq.All(source, (Func<object?[], T, bool>)GetCompiled(), frame);
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public int Count<T>(IEnumerable<T> source, object?[] frame) =>
+                FrameLinq.Count(source, (Func<object?[], T, bool>)GetCompiled(), frame);
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public bool AnyOuter<TOuter, T>(IEnumerable<T> source, object?[] frame, TOuter outer) =>
+                FrameLinq.Any(source, (Func<object?[], TOuter, T, bool>)GetCompiled(), frame, outer);
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public bool AllOuter<TOuter, T>(IEnumerable<T> source, object?[] frame, TOuter outer) =>
+                FrameLinq.All(source, (Func<object?[], TOuter, T, bool>)GetCompiled(), frame, outer);
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public int CountOuter<TOuter, T>(IEnumerable<T> source, object?[] frame, TOuter outer) =>
+                FrameLinq.Count(source, (Func<object?[], TOuter, T, bool>)GetCompiled(), frame, outer);
+        }
+
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static bool Any<T>(IEnumerable<T> source, Func<T, bool> function) =>
             RunAny(source, new PlainPredicate<T>(function));
@@ -75,6 +146,10 @@ namespace BetterRulesEngine
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static bool Any<T>(IEnumerable<T> source, Func<object?[], T, bool> function, object?[] frame) =>
             RunAny(source, new FramePredicate<T>(function, frame));
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static bool AnyOuter<TOuter, T>(IEnumerable<T> source, Func<TOuter, T, bool> function, TOuter outer) =>
+            RunAny(source, new OuterPredicate<TOuter, T>(function, outer));
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static bool Any<TOuter, T>(IEnumerable<T> source, Func<object?[], TOuter, T, bool> function, object?[] frame, TOuter outer) =>
@@ -89,6 +164,10 @@ namespace BetterRulesEngine
             RunAll(source, new FramePredicate<T>(function, frame));
 
         [MethodImpl(MethodImplOptions.NoInlining)]
+        public static bool AllOuter<TOuter, T>(IEnumerable<T> source, Func<TOuter, T, bool> function, TOuter outer) =>
+            RunAll(source, new OuterPredicate<TOuter, T>(function, outer));
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static bool All<TOuter, T>(IEnumerable<T> source, Func<object?[], TOuter, T, bool> function, object?[] frame, TOuter outer) =>
             RunAll(source, new FrameAndOuterPredicate<TOuter, T>(function, frame, outer));
 
@@ -99,6 +178,10 @@ namespace BetterRulesEngine
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static int Count<T>(IEnumerable<T> source, Func<object?[], T, bool> function, object?[] frame) =>
             RunCount(source, new FramePredicate<T>(function, frame));
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static int CountOuter<TOuter, T>(IEnumerable<T> source, Func<TOuter, T, bool> function, TOuter outer) =>
+            RunCount(source, new OuterPredicate<TOuter, T>(function, outer));
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static int Count<TOuter, T>(IEnumerable<T> source, Func<object?[], TOuter, T, bool> function, object?[] frame, TOuter outer) =>

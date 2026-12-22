@@ -147,17 +147,17 @@ namespace BetterRulesEngine
     /// <summary>A matching row and its output values.</summary>
     public sealed class DecisionHit
     {
-        private static readonly ConcurrentDictionary<Type, Dictionary<string, PropertyInfo>> Properties =
-            new ConcurrentDictionary<Type, Dictionary<string, PropertyInfo>>();
+        private static readonly ConcurrentDictionary<Type, Dictionary<string, Func<object, object?>>> Getters =
+            new ConcurrentDictionary<Type, Dictionary<string, Func<object, object?>>>();
 
-        private readonly IReadOnlyList<string> _outputs;
+        private readonly TableNode _table;
         private IReadOnlyDictionary<string, object?>? _values;
 
-        internal DecisionHit(RuleResult result, int rowNumber, IReadOnlyList<string> outputs)
+        internal DecisionHit(RuleResult result, int rowNumber, TableNode table)
         {
             Result = result;
             RowNumber = rowNumber;
-            _outputs = outputs;
+            _table = table;
         }
 
         /// <summary>The row's name.</summary>
@@ -174,8 +174,25 @@ namespace BetterRulesEngine
 
         /// <summary>An output value.</summary>
         /// <exception cref="KeyNotFoundException">The table has no such output.</exception>
-        public object? this[string output] => Values.TryGetValue(output, out var value) ? value :
-            throw new KeyNotFoundException($"The decision table has no output `{output}`. Outputs: {string.Join(", ", _outputs)}.");
+        public object? this[string output]
+        {
+            get
+            {
+                if (output == null) throw new ArgumentNullException(nameof(output));
+                if (_values != null)
+                {
+                    if (_values.TryGetValue(output, out var cached)) return cached;
+                    throw MissingOutput(output);
+                }
+
+                var index = _table.FindOutput(output);
+                if (index < 0) throw MissingOutput(output);
+                var raw = Result.Output;
+                if (raw == null) return null;
+                var getter = GetAccessor(raw.GetType()).Getters[index];
+                return getter != null ? getter(raw) : null;
+            }
+        }
 
         /// <summary>An output value converted to <typeparamref name="T"/>, so a <c>9.9m</c> cell may be read as a double.</summary>
         /// <exception cref="KeyNotFoundException">The table has no such output.</exception>
@@ -197,6 +214,9 @@ namespace BetterRulesEngine
             {
                 try
                 {
+                    if (target == typeof(int) && value is decimal dm) return (T)(object)Convert.ToInt32(dm);
+                    if (target == typeof(double) && value is decimal dm2) return (T)(object)Convert.ToDouble(dm2);
+                    if (target == typeof(decimal) && value is int i) return (T)(object)(decimal)i;
                     return (T)Convert.ChangeType(value, target, CultureInfo.InvariantCulture);
                 }
                 catch (Exception ex) when (ex is FormatException || ex is OverflowException || ex is InvalidCastException)
@@ -210,20 +230,73 @@ namespace BetterRulesEngine
 
         /// <summary>The row and its outputs, formatted with the invariant culture.</summary>
         public override string ToString() => FormattableString.Invariant(
-            $"{Row}: {string.Join(", ", _outputs.Select(o => FormattableString.Invariant($"{o} = {Values[o]}")))}");
+            $"{Row}: {string.Join(", ", _table.Outputs.Select(o => FormattableString.Invariant($"{o} = {Values[o]}")))}");
+
+        private KeyNotFoundException MissingOutput(string output) =>
+            new KeyNotFoundException($"The decision table has no output `{output}`. Outputs: {string.Join(", ", _table.Outputs)}.");
 
         private IReadOnlyDictionary<string, object?> ReadValues()
         {
-            var values = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+            var outputs = _table.Outputs;
+            var values = new Dictionary<string, object?>(outputs.Length, StringComparer.OrdinalIgnoreCase);
             var output = Result.Output;
-            var properties = output == null ? null : Properties.GetOrAdd(output.GetType(), type =>
-                type.GetProperties(BindingFlags.Public | BindingFlags.Instance).ToDictionary(p => p.Name, StringComparer.OrdinalIgnoreCase));
-            foreach (var name in _outputs)
+            var getters = output == null ? null : GetAccessor(output.GetType()).Getters;
+            for (var i = 0; i < outputs.Length; i++)
             {
-                values[name] = properties != null && properties.TryGetValue(name, out var property) ? property.GetValue(output) : null;
+                var getter = getters?[i];
+                values[outputs[i]] = getter != null ? getter(output!) : null;
             }
 
             return values;
+        }
+
+        private OutputAccessor GetAccessor(Type outputType)
+        {
+            var row = Result.Node.Row;
+            var cached = row?.LastOutputAccessor;
+            if (cached != null && cached.Type == outputType) return cached;
+
+            var byName = Getters.GetOrAdd(outputType, CompileGetters);
+            var outputs = _table.Outputs;
+            var getters = new Func<object, object?>?[outputs.Length];
+            for (var i = 0; i < outputs.Length; i++)
+            {
+                byName.TryGetValue(outputs[i], out getters[i]);
+            }
+
+            var accessor = new OutputAccessor(outputType, getters);
+            if (row != null) row.LastOutputAccessor = accessor;
+            return accessor;
+        }
+
+        private static Dictionary<string, Func<object, object?>> CompileGetters(Type type)
+        {
+            var props = type.GetProperties(BindingFlags.Public | BindingFlags.Instance);
+            var map = new Dictionary<string, Func<object, object?>>(props.Length, StringComparer.OrdinalIgnoreCase);
+            var objParam = System.Linq.Expressions.Expression.Parameter(typeof(object), "o");
+            var typed = System.Linq.Expressions.Expression.Convert(objParam, type);
+            for (var i = 0; i < props.Length; i++)
+            {
+                var prop = props[i];
+                if (!prop.CanRead || prop.GetIndexParameters().Length != 0) continue;
+                var body = System.Linq.Expressions.Expression.Convert(
+                    System.Linq.Expressions.Expression.Property(typed, prop), typeof(object));
+                map.Add(prop.Name, System.Linq.Expressions.Expression.Lambda<Func<object, object?>>(body, objParam).Compile());
+            }
+
+            return map;
+        }
+
+        internal sealed class OutputAccessor
+        {
+            public OutputAccessor(Type type, Func<object, object?>?[] getters)
+            {
+                Type = type;
+                Getters = getters;
+            }
+
+            public Type Type { get; }
+            public Func<object, object?>?[] Getters { get; }
         }
     }
 }

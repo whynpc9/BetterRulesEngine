@@ -39,6 +39,8 @@ namespace BetterRulesEngine
         internal RuleNode Node => _program.Node;
         internal object?[] Frame { get; }
         internal ExpressionScope Scope => _program.Scope;
+        internal object? EvaluateActionExpression(bool isSuccess, string expression) =>
+            _program.EvaluateActionExpression(isSuccess, expression, Frame);
 
         public Rule Rule => Node.Rule;
         public string RuleName => Node.Rule.RuleName;
@@ -235,7 +237,18 @@ namespace BetterRulesEngine
         /// <summary>Throws an <see cref="AggregateException"/> if there are <see cref="Errors"/>.</summary>
         public WorkflowResult ThrowIfErrors()
         {
-            if (!Array.Exists(_results, r => r.HasErrors)) return this;
+            var hasErrors = false;
+            var results = _results;
+            for (var i = 0; i < results.Length; i++)
+            {
+                if (results[i].HasErrors)
+                {
+                    hasErrors = true;
+                    break;
+                }
+            }
+
+            if (!hasErrors) return this;
             var errors = Errors.ToList();
             throw new AggregateException(
                 $"Workflow `{WorkflowName}`: {string.Join("; ", errors)}", errors.Select(e => e.Exception));

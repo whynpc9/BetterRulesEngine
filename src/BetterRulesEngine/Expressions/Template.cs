@@ -19,9 +19,9 @@ namespace BetterRulesEngine
         };
 
         // Each part is either literal text or an expression.
-        private readonly List<(string? Literal, LateExpression? Expression, string? Format)> _parts;
+        private readonly (string? Literal, LateExpression? Expression, string? Format)[] _parts;
 
-        private Template(string text, List<(string?, LateExpression?, string?)> parts)
+        private Template(string text, (string?, LateExpression?, string?)[] parts)
         {
             Text = text;
             _parts = parts;
@@ -35,12 +35,14 @@ namespace BetterRulesEngine
         /// <param name="frame">The current values.</param>
         public string Format(ExpressionScope scope, object?[] frame)
         {
-            if (_parts.Count == 0) return "";
-            if (_parts.Count == 1 && _parts[0].Literal != null) return _parts[0].Literal!;
+            var parts = _parts;
+            if (parts.Length == 0) return "";
+            if (parts.Length == 1 && parts[0].Literal != null) return parts[0].Literal!;
 
             var result = new StringBuilder(Text.Length + 16);
-            foreach (var (literal, expression, format) in _parts)
+            for (var i = 0; i < parts.Length; i++)
             {
+                var (literal, expression, format) = parts[i];
                 if (expression == null) result.Append(literal);
                 else if (format == null) result.Append(expression.Evaluate(scope, frame));
                 else result.AppendFormat(format, expression.Evaluate(scope, frame));
@@ -51,8 +53,8 @@ namespace BetterRulesEngine
 
         public static Template Parse(string text)
         {
+            if (string.IsNullOrWhiteSpace(text)) return new Template(text, Array.Empty<(string?, LateExpression?, string?)>());
             var parts = new List<(string?, LateExpression?, string?)>();
-            if (string.IsNullOrWhiteSpace(text)) return new Template(text, parts);
 
             var literalStart = 0;
             for (var i = 0; i < text.Length; i++)
@@ -70,7 +72,7 @@ namespace BetterRulesEngine
             }
 
             if (literalStart < text.Length) parts.Add((text.Substring(literalStart), null, null));
-            return new Template(text, parts);
+            return new Template(text, parts.ToArray());
         }
 
         /// <summary>Finds the closing brace on the same line, and the colon that starts the format, if any.</summary>

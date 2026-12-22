@@ -58,50 +58,67 @@ namespace BetterRulesEngine
 
         /// <summary>An input holding the row's values, converted to the column types. Other columns are ignored.</summary>
         /// <exception cref="ArgumentException">A required value is missing or null, or a value cannot be converted.</exception>
-        public RuleInput Input(string name, DataRow row) =>
-            Create(name, column => row.Table.Columns.Contains(column) ? row[column] : null);
-
-        /// <inheritdoc cref="Input(string, DataRow)"/>
-        public RuleInput Input(string name, IEnumerable<KeyValuePair<string, object?>> row)
-        {
-            var values = row as IReadOnlyDictionary<string, object?>;
-            if (values == null)
-            {
-                var known = new Dictionary<string, object?>();
-                foreach (var pair in row.Where(p => _names.Contains(p.Key))) known[pair.Key] = pair.Value;
-                values = known;
-            }
-
-            return Create(name, column => values.TryGetValue(column, out var value) ? value : null);
-        }
-
-        /// <summary>The input without values, for <see cref="RuleEngine.Validate"/>.</summary>
-        public RuleInput InputType(string name) => RuleInput.OfType(name, _binder.Type);
-
-        private RuleInput Create(string name, Func<string, object?> getValue)
+        public RuleInput Input(string name, DataRow row)
         {
             var result = _binder.Create();
-            for (var i = 0; i < _columns.Length; i++)
+            var tableColumns = row.Table.Columns;
+            var columns = _columns;
+            var setters = _setters;
+            for (var i = 0; i < columns.Length; i++)
             {
-                var column = _columns[i];
-                var value = getValue(column.Name);
-                if (value != null && !(value is DBNull)) _setters[i](result, Convert(column, value));
+                var column = columns[i];
+                var idx = tableColumns.IndexOf(column.Name);
+                var value = idx >= 0 ? row[idx] : null;
+                if (value != null && !(value is DBNull)) setters[i](result, Convert(column, value));
                 else if (column.Required) throw new ArgumentException($"Column `{column.Name}` has no value. Use a nullable type if it is optional.");
             }
 
             return new RuleInput(name, result);
         }
 
+        /// <inheritdoc cref="Input(string, DataRow)"/>
+        public RuleInput Input(string name, IEnumerable<KeyValuePair<string, object?>> row)
+        {
+            if (row == null) throw new ArgumentNullException(nameof(row));
+            var values = row as IReadOnlyDictionary<string, object?>;
+            if (values == null)
+            {
+                var known = new Dictionary<string, object?>(_columns.Length);
+                foreach (var pair in row)
+                {
+                    if (_names.Contains(pair.Key)) known[pair.Key] = pair.Value;
+                }
+
+                values = known;
+            }
+
+            var result = _binder.Create();
+            var columns = _columns;
+            var setters = _setters;
+            for (var i = 0; i < columns.Length; i++)
+            {
+                var column = columns[i];
+                var value = values.TryGetValue(column.Name, out var found) ? found : null;
+                if (value != null && !(value is DBNull)) setters[i](result, Convert(column, value));
+                else if (column.Required) throw new ArgumentException($"Column `{column.Name}` has no value. Use a nullable type if it is optional.");
+            }
+
+            return new RuleInput(name, result);
+        }
+
+        /// <summary>The input without values, for <see cref="RuleEngine.Validate"/>.</summary>
+        public RuleInput InputType(string name) => RuleInput.OfType(name, _binder.Type);
+
         private static object Convert(Column column, object value)
         {
-            var target = Nullable.GetUnderlyingType(column.Type) ?? column.Type;
+            var target = column.UnderlyingType;
             if (target.IsInstanceOfType(value)) return value;
             try
             {
-                if (!target.IsEnum) return System.Convert.ChangeType(value, target, CultureInfo.InvariantCulture);
+                if (!column.IsEnum) return System.Convert.ChangeType(value, target, CultureInfo.InvariantCulture);
                 return value is string text
                     ? Enum.Parse(target, text, true)
-                    : Enum.ToObject(target, System.Convert.ChangeType(value, Enum.GetUnderlyingType(target), CultureInfo.InvariantCulture));
+                    : Enum.ToObject(target, System.Convert.ChangeType(value, column.EnumUnderlyingType!, CultureInfo.InvariantCulture));
             }
             catch (Exception ex) when (ex is InvalidCastException || ex is FormatException || ex is OverflowException || ex is ArgumentException)
             {
@@ -118,11 +135,17 @@ namespace BetterRulesEngine
                 Name = string.IsNullOrWhiteSpace(name) ? throw new ArgumentException("A column needs a name.") : name;
                 Type = type ?? throw new ArgumentException($"Column `{name}` needs a type.");
                 Required = required;
+                UnderlyingType = Nullable.GetUnderlyingType(type) ?? type;
+                IsEnum = UnderlyingType.IsEnum;
+                if (IsEnum) EnumUnderlyingType = Enum.GetUnderlyingType(UnderlyingType);
             }
 
             public string Name { get; }
             public Type Type { get; }
             public bool Required { get; }
+            public Type UnderlyingType { get; }
+            public bool IsEnum { get; }
+            public Type? EnumUnderlyingType { get; }
         }
 
         /// <summary>
