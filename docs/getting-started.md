@@ -170,6 +170,21 @@ var rowResult = rules.Evaluate(tableSchema.Input("order", dataRow));
 
 `RowSchema` also converts compatible column values (such as string-to-enum or numeric conversions using `CultureInfo.InvariantCulture`), ignores extra columns not in the schema, and throws `ArgumentException` if a non-nullable column is missing or `DBNull`.
 
+If the columns are not known in advance (ad-hoc SQL, imports, pivoted tables), let the engine take them from each row's table instead:
+
+```csharp
+var options = new RuleEngineOptions().AddDataRowAdapter();
+var rules = new RuleSet(new[] { new Rule("Large", "order.Total > 100") }, options);
+
+var result = rules.Evaluate(("order", dataRow));
+var errors = rules.Validate(RowSchema.FromTable(dataTable, allColumnsNullable: true).InputType("order"));
+```
+
+- Tables with the same columns share the compiled rules. Different columns, or a different order, compile them again.
+- Every column can be `null`, whatever its `AllowDBNull` says. Write `order.OnHold == true` for a `bool` column.
+- `order["Total"]` no longer works for these rows; write `order.Total`.
+- Only a `DataRow` that is itself an input is converted, not a `DataTable` or a list of rows.
+
 ## Reading Results
 
 `Evaluate` and `ExecuteAsync` return a `WorkflowResult` (which implements `IReadOnlyList<RuleResult>` in rule definition order):

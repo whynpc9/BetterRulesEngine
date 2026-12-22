@@ -145,6 +145,15 @@ namespace BetterRulesEngine
             return this;
         }
 
+        /// <summary>
+        /// Lets a DataRow be passed as an input, <c>("order", dataRow)</c>, whose columns are then typed members:
+        /// <c>order.Total > 100</c>. Every column may be null, whatever its AllowDBNull says, and <c>order["Total"]</c> no
+        /// longer works. For <see cref="RuleEngine.Validate"/>, pass
+        /// <c>RowSchema.FromTable(table, true).InputType("order")</c>. Rows in a list, and tables, are not converted.
+        /// If the columns are known in advance, a <see cref="RowSchema"/> also checks that the required ones are there.
+        /// </summary>
+        public RuleEngineOptions AddDataRowAdapter() => AddInputAdapter(DataRowAdapter.Instance);
+
         /// <summary>Adds a conversion applied to inputs before evaluation. Custom adapters run before the built-in one.</summary>
         public RuleEngineOptions AddInputAdapter(IInputAdapter adapter)
         {

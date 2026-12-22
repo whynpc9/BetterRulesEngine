@@ -170,6 +170,21 @@ var rowResult = rules.Evaluate(tableSchema.Input("order", dataRow));
 
 `RowSchema` 会自动转换兼容的列值（例如按 `CultureInfo.InvariantCulture` 进行字符串到枚举或数值转换），忽略 Schema 之外的多余列；若非空列缺失或值为 `DBNull`，则会抛出 `ArgumentException`。
 
+如果无法预先得知有哪些列（临时 SQL、数据导入、透视表等），可以让引擎直接从每行所属的表中读取列信息：
+
+```csharp
+var options = new RuleEngineOptions().AddDataRowAdapter();
+var rules = new RuleSet(new[] { new Rule("Large", "order.Total > 100") }, options);
+
+var result = rules.Evaluate(("order", dataRow));
+var errors = rules.Validate(RowSchema.FromTable(dataTable, allColumnsNullable: true).InputType("order"));
+```
+
+- 列相同的表共用已编译的规则；列或列的顺序不同时会重新编译。
+- 无论 `AllowDBNull` 如何设置，所有列都可以为 `null`。对于 `bool` 列，请写成 `order.OnHold == true`。
+- 这些行不再支持 `order["Total"]`，请写成 `order.Total`。
+- 只转换直接作为输入传入的 `DataRow`，不转换 `DataTable` 或行的列表。
+
 ## 读取评估结果
 
 `Evaluate` 与 `ExecuteAsync` 返回 `WorkflowResult`（实现了 `IReadOnlyList<RuleResult>`，按规则定义顺序排列）：

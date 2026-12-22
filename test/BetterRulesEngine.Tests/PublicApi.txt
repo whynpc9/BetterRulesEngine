@@ -224,6 +224,7 @@ namespace BetterRulesEngine
         public BetterRulesEngine.RuleEngineOptions AddAction(string name, BetterRulesEngine.IRuleAction action) { }
         public BetterRulesEngine.RuleEngineOptions AddAction(string name, System.Func<BetterRulesEngine.ActionContext, object?> action) { }
         public BetterRulesEngine.RuleEngineOptions AddAsyncAction(string name, System.Func<BetterRulesEngine.ActionContext, System.Threading.Tasks.ValueTask<object?>> action) { }
+        public BetterRulesEngine.RuleEngineOptions AddDataRowAdapter() { }
         public BetterRulesEngine.RuleEngineOptions AddInputAdapter(BetterRulesEngine.IInputAdapter adapter) { }
         public BetterRulesEngine.RuleEngineOptions AddLanguage(string ruleExpressionType, BetterRulesEngine.IExpressionLanguage language) { }
         public BetterRulesEngine.RuleEngineOptions AddObserver(BetterRulesEngine.IRuleObserver observer) { }

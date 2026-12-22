@@ -2,11 +2,13 @@ using System;
 using System.Collections;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Data;
 using System.Diagnostics.CodeAnalysis;
 using System.Dynamic;
 using System.Linq;
 using System.Linq.Dynamic.Core;
 using System.Linq.Expressions;
+using System.Runtime.CompilerServices;
 
 namespace BetterRulesEngine
 {
@@ -76,6 +78,60 @@ namespace BetterRulesEngine
             var result = (IList)Activator.CreateInstance(listType)!;
             foreach (var item in source) result.Add(Convert(item, itemType));
             return result;
+        }
+    }
+
+    /// <summary>Gives a DataRow typed, nullable properties for the columns of its table.</summary>
+    internal sealed class DataRowAdapter : IInputAdapter
+    {
+        public static readonly DataRowAdapter Instance = new DataRowAdapter();
+
+        // Per table, as an execution may have rows of several. Tables with equal columns share the row type, and so the plans.
+        private readonly ConditionalWeakTable<DataTable, Holder> _schemas = new ConditionalWeakTable<DataTable, Holder>();
+
+        public bool TryAdapt(object value, [NotNullWhen(true)] out object? adapted)
+        {
+            adapted = value is DataRow row ? GetSchema(row.Table).Input("row", row).Value : null;
+            return adapted != null;
+        }
+
+        private RowSchema GetSchema(DataTable table)
+        {
+            var holder = _schemas.GetValue(table, _ => new Holder());
+            var current = holder.Current;
+            if (current == null || !current.Matches(table.Columns)) holder.Current = current = new TableSchema(table);
+            return current.Schema;
+        }
+
+        private sealed class Holder
+        {
+            public volatile TableSchema? Current;
+        }
+
+        private sealed class TableSchema
+        {
+            private readonly (string Name, Type Type)[] _columns;
+
+            public TableSchema(DataTable table)
+            {
+                _columns = table.Columns.Cast<DataColumn>().Select(c => (c.ColumnName, c.DataType)).ToArray();
+                Schema = RowSchema.FromTable(table, true);
+            }
+
+            public RowSchema Schema { get; }
+
+            /// <summary>False if columns were added, removed or renamed since.</summary>
+            public bool Matches(DataColumnCollection columns)
+            {
+                if (_columns.Length != columns.Count) return false;
+                for (var i = 0; i < _columns.Length; i++)
+                {
+                    var column = columns[i];
+                    if (_columns[i].Name != column.ColumnName || _columns[i].Type != column.DataType) return false;
+                }
+
+                return true;
+            }
         }
     }
 
