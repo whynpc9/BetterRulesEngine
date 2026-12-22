@@ -140,6 +140,20 @@ namespace BetterRulesEngine
             }
         }
 
+        /// <summary>
+        /// Whether the rule might have passed but for a fault, in itself or in a child. A group that fails whatever its
+        /// faulted children would have given is decided.
+        /// </summary>
+        internal bool IsUndecided
+        {
+            get
+            {
+                if (Status != RuleStatus.Failed) return Status == RuleStatus.Faulted;
+                return Array.Exists(_children, c => c.IsUndecided) &&
+                    (Node.Operator == RuleOperator.Or || Array.TrueForAll(_children, c => c.IsSuccess || c.IsUndecided));
+            }
+        }
+
         private void RequireParams()
         {
             if (Status == RuleStatus.Passed || Status == RuleStatus.Failed) return;
@@ -177,7 +191,10 @@ namespace BetterRulesEngine
         public override string ToString() => $"{Result.RuleName}: {Exception.Message}";
     }
 
-    /// <summary>The results of a workflow's rules, in definition order.</summary>
+    /// <summary>
+    /// The results of a workflow's rules, in definition order. If its <see cref="HitPolicy"/> made it stop early, the
+    /// rules after that are not included.
+    /// </summary>
     public sealed class WorkflowResult : IReadOnlyList<RuleResult>
     {
         private readonly RuleResult[] _results;

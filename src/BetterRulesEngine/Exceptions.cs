@@ -127,6 +127,24 @@ namespace BetterRulesEngine
         public string? Hint { get; }
     }
 
+    /// <summary>A rule that was loaded although its definition is invalid; see <see cref="RuleEngineOptions.InvalidRules"/>.</summary>
+    public sealed class RuleLoadError
+    {
+        internal RuleLoadError(Rule rule, IReadOnlyList<string> errors)
+        {
+            Rule = rule;
+            Errors = errors;
+        }
+
+        /// <summary>The rule as it was given, which may be a child of another one. Its name may be empty or repeated.</summary>
+        public Rule Rule { get; }
+
+        /// <summary>Everything that is wrong with it.</summary>
+        public IReadOnlyList<string> Errors { get; }
+
+        public override string ToString() => RuleNode.DescribeProblems(Rule, Errors);
+    }
+
     /// <summary>A workflow definition is structurally invalid. Lists every problem found.</summary>
     public class WorkflowValidationException : Exception
     {

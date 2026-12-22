@@ -12,14 +12,23 @@ using System.Threading;
 
 namespace BetterRulesEngine
 {
-    /// <summary>Which rows of a <see cref="DecisionTable"/> are returned.</summary>
+    /// <summary>Which rows of a <see cref="DecisionTable"/>, or rules of a <see cref="Workflow"/> or <see cref="RuleSet"/>, are evaluated.</summary>
     public enum HitPolicy
     {
-        /// <summary>The first matching row. Rows below it are not evaluated.</summary>
+        /// <summary>
+        /// Stop at the first that passes. Also stop at one that cannot be evaluated, as going on could pick one that it
+        /// should have preceded.
+        /// </summary>
         First,
 
-        /// <summary>Every matching row, in order.</summary>
+        /// <summary>Evaluate all, in order.</summary>
         Collect,
+
+        /// <summary>
+        /// Stop at the first that passes, going on after one that cannot be evaluated. That one's error is still in the
+        /// results. Not available for a <see cref="DecisionTable"/>.
+        /// </summary>
+        FirstPassed,
     }
 
     /// <summary>
@@ -47,6 +56,7 @@ namespace BetterRulesEngine
 
         private RuleEngine? _engine;
 
+        /// <summary><see cref="HitPolicy.First"/> or <see cref="HitPolicy.Collect"/>.</summary>
         [JsonConverter(typeof(JsonStringEnumConverter))]
         public HitPolicy HitPolicy { get; set; } = HitPolicy.First;
 

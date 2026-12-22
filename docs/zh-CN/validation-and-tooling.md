@@ -202,6 +202,27 @@ BetterRulesEngine 提供两种错误处理方式：
    - 当某条规则无法编译或评估异常时立即抛出 `RuleException`。
    - 注意：动作执行中的异常始终记录在 `RuleResult.OutputException`（以及 `result.Errors`）中。
 
+## 加载可能无效的规则
+
+默认情况下，只要有一条规则的定义无效（缺少表达式、名称重复，或使用了未知的操作符、动作或表达式语言），与它一起添加的所有内容都不会被加载。如果规则来自由用户编辑的数据库，您可能更希望加载其余规则：
+
+```csharp
+var options = new RuleEngineOptions { InvalidRules = InvalidRuleMode.Fault };
+var rules = new RuleSet(rows.Select(ToRule), options);
+
+foreach (RuleLoadError error in rules.LoadErrors) // 工作流请使用 engine.GetLoadErrors("Discount")
+{
+    logger.LogWarning("{Error}", error); // error.Rule 是传入的 Rule 对象，error.Errors 是问题列表
+}
+```
+
+- 无效规则不会被丢弃。与表达式无法编译的规则一样，它每次评估时都返回 `Faulted`。因此 `result.Passed` 只包含有效规则，[`HitPolicy.First`](workflows-and-rules.md#命中首条即停止hitpolicy) 也不会悄悄选中它下方的规则。
+- 因此，当评估到该规则时，`result.ThrowIfErrors()` 和 `ThrowOnError = true` 会抛出异常。
+- 名称相同的规则只保留第一条，后面的均视为无效，即使第一条本身存在其他问题。因注入工作流而重复的名称也是如此。
+- 无效的子规则只会使自身出错，不影响整个规则组。
+- `LoadErrors` 不包含表达式错误，因为检查表达式需要输入类型。`Validate` 会同时报告两者。
+- 工作流自身的问题、格式错误的 JSON，以及 `DecisionTable` 的所有问题仍会抛出异常。
+
 ## 定位表达式的失败原因
 
 当一个很长的条件中某处为 `null` 时，错误信息会指出具体是哪一部分为 null；如果发生在 Lambda 内部，还会指出是列表中的哪一项：

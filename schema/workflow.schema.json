@@ -19,7 +19,8 @@
       "allOf": [
         { "not": { "description": "A workflow with a DecisionTable gets its rules from the rows only.", "required": ["DecisionTable", "Rules"], "properties": { "DecisionTable": { "type": "object" }, "Rules": { "type": "array", "minItems": 1 } } } },
         { "not": { "description": "A workflow with a DecisionTable gets its rules from the rows only.", "required": ["DecisionTable", "WorkflowsToInject"], "properties": { "DecisionTable": { "type": "object" }, "WorkflowsToInject": { "type": "array", "minItems": 1 } } } },
-        { "not": { "description": "A workflow with a DecisionTable gets its rules from the rows only.", "required": ["DecisionTable", "WorkflowRulesToInject"], "properties": { "DecisionTable": { "type": "object" }, "WorkflowRulesToInject": { "type": "array", "minItems": 1 } } } }
+        { "not": { "description": "A workflow with a DecisionTable gets its rules from the rows only.", "required": ["DecisionTable", "WorkflowRulesToInject"], "properties": { "DecisionTable": { "type": "object" }, "WorkflowRulesToInject": { "type": "array", "minItems": 1 } } } },
+        { "not": { "description": "The HitPolicy of a DecisionTable is set on the table.", "required": ["DecisionTable", "HitPolicy"], "properties": { "DecisionTable": { "type": "object" }, "HitPolicy": { "type": ["string", "integer"] } } } }
       ],
       "properties": {
         "WorkflowName": { "type": "string", "pattern": "\\S" },
@@ -40,6 +41,13 @@
           "items": { "$ref": "#/definitions/ScopedParam" }
         },
         "Rules": { "type": ["array", "null"], "items": { "$ref": "#/definitions/Rule" } },
+        "HitPolicy": {
+          "description": "Collect, the default: evaluate every rule. First: stop at the first rule that passes or cannot be evaluated. FirstPassed: stop at the first rule that passes. A DecisionTable has its own.",
+          "anyOf": [
+            { "enum": ["Collect", "First", "FirstPassed", 0, 1, 2, null] },
+            { "type": "string", "pattern": "^([Cc][Oo][Ll][Ll][Ee][Cc][Tt]|[Ff][Ii][Rr][Ss][Tt]([Pp][Aa][Ss][Ss][Ee][Dd])?)$" }
+          ]
+        },
         "DecisionTable": {
           "description": "Rows that become the workflow's rules, in place of Rules.",
           "anyOf": [{ "$ref": "#/definitions/DecisionTable" }, { "type": "null" }]

@@ -23,14 +23,14 @@ namespace BetterRulesEngine
         private readonly int _frameSize;
         private readonly Slot[] _inputs;
         private readonly ExpressionScope _outerScope;
-        private readonly bool _stopAtFirstHit;
+        private readonly HitPolicy _hitPolicy;
 
         public WorkflowPlan(string workflowName, RuleEngineOptions options, string globalsLanguage, ScopedParam[] globals, RuleNode[] rules,
-            TableNode? table, RuleInput[] inputs, Type[] types, InputShape shape)
+            TableNode? table, HitPolicy hitPolicy, RuleInput[] inputs, Type[] types, InputShape shape)
         {
             _workflowName = workflowName;
             Table = table;
-            _stopAtFirstHit = table?.HitPolicy == HitPolicy.First;
+            _hitPolicy = hitPolicy;
             _options = options;
             _shape = shape;
             var slots = inputs.Select((input, i) => new Slot(input.Name, types[i], i)).ToArray();
@@ -54,7 +54,7 @@ namespace BetterRulesEngine
             cancellationToken.ThrowIfCancellationRequested();
             var frame = CreateFrame(inputs);
             var fault = RunGlobals(frame);
-            if (_stopAtFirstHit) return EvaluateUntilHit(frame, fault, cancellationToken);
+            if (_hitPolicy != HitPolicy.Collect) return EvaluateUntilHit(frame, fault, cancellationToken);
             var results = new RuleResult[_rules.Length];
             for (var i = 0; i < results.Length; i++)
             {
@@ -65,8 +65,8 @@ namespace BetterRulesEngine
         }
 
         /// <summary>
-        /// The rows of a First table up to the first that passes or faults. A faulted row stops it too, as skipping it
-        /// could pick a row it should have preceded.
+        /// The rules up to the first that passes. With <see cref="HitPolicy.First"/>, one that might have passed but for a
+        /// fault stops it too, as going on could pick a rule it should have preceded.
         /// </summary>
         private RuleResult[] EvaluateUntilHit(object?[] frame, ErrorCause? fault, CancellationToken cancellationToken)
         {
@@ -75,7 +75,7 @@ namespace BetterRulesEngine
             {
                 var result = Evaluate(rule, frame, fault, cancellationToken);
                 results.Add(result);
-                if (result.IsSuccess || result.Status == RuleStatus.Faulted) break;
+                if (result.IsSuccess || _hitPolicy == HitPolicy.First && result.IsUndecided) break;
             }
 
             return results.ToArray();
@@ -451,7 +451,9 @@ namespace BetterRulesEngine
             _locals = new ParamsProgram(builder, node.Language, node.LocalParams, outer, guard);
             _guard = guard == null ? null : new LazyCondition(_locals, guard);
             _condition = new LazyCondition(_locals, node.Rule.Expression);
-            _children = node.Children.Select(c => new RuleProgram(builder, c, () => _locals.Scope)).ToArray();
+            _children = node.Problems != null
+                ? Array.Empty<RuleProgram>()
+                : node.Children.Select(c => new RuleProgram(builder, c, () => _locals.Scope)).ToArray();
         }
 
         public RuleNode Node { get; }
@@ -461,6 +463,7 @@ namespace BetterRulesEngine
 
         public RuleResult Evaluate(object?[] frame, CancellationToken cancellationToken)
         {
+            if (Node.Problems != null) return Fault(frame, InvalidDefinition());
             if (_guard != null && CheckGuard(_guard, frame, cancellationToken) is { } ended) return ended;
             if (RunLocals(frame, false) is { } fault) return fault;
 
@@ -574,8 +577,18 @@ namespace BetterRulesEngine
         public RuleResult Fault(object?[] frame, ErrorCause globalsError) =>
             Fault(frame, globalsError.ToException($"Error in global params for rule `{Node.Rule.RuleName}`", Node.Rule.RuleName));
 
+        // A new one each time, as it may be thrown on several threads.
+        private RuleException InvalidDefinition() =>
+            new RuleException(RuleNode.DescribeProblems(Node.Rule, Node.Problems!), Node.Rule.RuleName, null);
+
         public void Validate(List<RuleException> errors, ICollection<int>? invalidInputs = null)
         {
+            if (Node.Problems != null)
+            {
+                errors.Add(InvalidDefinition());
+                return;
+            }
+
             void Add(RuleExpressionException ex) => errors.Add(CompileError(ex));
 
             try
@@ -617,6 +630,12 @@ namespace BetterRulesEngine
 
         public void CollectReferences(ReferenceCollector references, List<RuleException> errors)
         {
+            if (Node.Problems != null)
+            {
+                errors.Add(InvalidDefinition());
+                return;
+            }
+
             void Add(RuleExpressionException? ex)
             {
                 if (ex != null) errors.Add(CompileError(ex));

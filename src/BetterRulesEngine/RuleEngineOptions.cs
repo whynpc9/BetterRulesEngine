@@ -15,6 +15,19 @@ namespace BetterRulesEngine
         Performance,
     }
 
+    /// <summary>What to do with a rule whose definition is invalid, such as one without an expression or with a repeated name.</summary>
+    public enum InvalidRuleMode
+    {
+        /// <summary>Reject everything that is being added, with a <see cref="WorkflowValidationException"/>.</summary>
+        Throw,
+
+        /// <summary>
+        /// Keep the rule, but as one that is always <see cref="RuleStatus.Faulted"/>, so that the others can be used and
+        /// it is not overlooked.
+        /// </summary>
+        Fault,
+    }
+
     /// <summary>
     /// Configures a <see cref="RuleEngine"/>. The engine copies the options, so later changes do not affect it.
     /// </summary>
@@ -49,6 +62,7 @@ namespace BetterRulesEngine
             CaseSensitive = other.CaseSensitive;
             AutoRegisterInputTypes = other.AutoRegisterInputTypes;
             ThrowOnError = other.ThrowOnError;
+            InvalidRules = other.InvalidRules;
             ExplainErrors = other.ExplainErrors;
             ExpressionCompiler = other.ExpressionCompiler;
             MaxCachedExpressions = other.MaxCachedExpressions;
@@ -76,6 +90,14 @@ namespace BetterRulesEngine
         /// <see cref="RuleStatus.Faulted"/> result. Default false. Action errors are always reported on the result.
         /// </summary>
         public bool ThrowOnError { get; set; }
+
+        /// <summary>
+        /// Whether one invalid rule prevents the others from being loaded. Default <see cref="InvalidRuleMode.Throw"/>.
+        /// With <see cref="InvalidRuleMode.Fault"/>, see <see cref="RuleEngine.GetLoadErrors"/> for what is wrong. Of rules
+        /// that share a name, the first is kept and the others are invalid. Problems of a workflow itself, or of a decision
+        /// table, always throw.
+        /// </summary>
+        public InvalidRuleMode InvalidRules { get; set; }
 
         /// <summary>
         /// Find out which part of an expression failed, for <see cref="RuleException.Failure"/> and the message. Default true.

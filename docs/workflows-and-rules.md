@@ -27,7 +27,37 @@ var engine = new RuleEngine(workflows, options);
 var engine2 = RuleEngine.FromJson(json, options);
 ```
 
-Structural issues (missing `WorkflowName`, duplicate rule names, invalid operators, unregistered actions or languages, etc.) are checked up front when workflows are added, throwing `WorkflowValidationException` with all detected problems in `ex.Errors`.
+Structural issues (missing `WorkflowName`, duplicate rule names, invalid operators, unregistered actions or languages, etc.) are checked up front when workflows are added, throwing `WorkflowValidationException` with all detected problems in `ex.Errors`. Disabled rules are not checked. To load the valid rules even if others are not, see [Loading Rules That May Be Invalid](validation-and-tooling.md#loading-rules-that-may-be-invalid).
+
+### Stopping at the First Match (`HitPolicy`)
+
+By default every rule is evaluated. If only the first match counts, put the rules in order of priority and set a `HitPolicy`:
+
+```csharp
+var router = new RuleSet(new[]
+{
+    new Rule("Hazmat", "order.Lines.Any(l => l.IsHazardous)") { Output = "\"HazmatHub\"" },
+    new Rule("ColdChain", "order.Lines.Any(l => l.RequiresCooling)") { Output = "\"ColdHub\"" },
+    new Rule("Standard", "true") { Output = "\"DefaultHub\"" },
+}, options, HitPolicy.First);
+
+var hub = router.Evaluate(("order", order)).ThrowIfErrors().FirstPassed?.Output;
+```
+
+For a workflow, set `Workflow.HitPolicy`, in JSON `"HitPolicy": "First"`.
+
+| Policy | A rule passes | A rule faults | Use it when |
+|---|---|---|---|
+| `Collect` *(default)* | goes on | goes on | You want every result. |
+| `First` | stops | **stops** | A wrong match is worse than none. If `Hazmat` cannot be evaluated, the order does not go to `DefaultHub`. |
+| `FirstPassed` | stops | goes on | Any match will do. `result.FirstPassed` is the rule that `Collect` would give. |
+
+- With `First`, `FirstPassed` is `null` both if nothing matched and if a rule faulted. `ThrowIfErrors()` tells them apart.
+- `First` also stops at an `And` / `Or` group that did not pass if a faulted child might have made the difference.
+- With `FirstPassed`, the faults above the match are in `result.Errors`. `ThrowIfErrors()` throws for them even though a rule passed.
+- Rules that were not reached have no result, so `result["Standard"]` throws `KeyNotFoundException` if an earlier rule stopped the evaluation. Their actions do not run.
+- Injected rules come after the workflow's own. The policy of the workflow that is run applies to all of them.
+- A `DecisionTable` has [its own `HitPolicy`](decision-tables.md#hit-policies-hitpolicy), which is `First` by default and cannot be `FirstPassed`.
 
 ## Rule Anatomy
 

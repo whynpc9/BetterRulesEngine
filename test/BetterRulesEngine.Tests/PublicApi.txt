@@ -115,6 +115,7 @@ namespace BetterRulesEngine
     {
         First = 0,
         Collect = 1,
+        FirstPassed = 2,
     }
     public interface IExpressionLanguage
     {
@@ -133,6 +134,11 @@ namespace BetterRulesEngine
     {
         void OnActionExecuted(BetterRulesEngine.RuleEvent executed);
         void OnRuleEvaluated(BetterRulesEngine.RuleEvent evaluated);
+    }
+    public enum InvalidRuleMode
+    {
+        Throw = 0,
+        Fault = 1,
     }
     public enum NestedRuleExecutionMode
     {
@@ -198,6 +204,7 @@ namespace BetterRulesEngine
         public System.Threading.Tasks.ValueTask<BetterRulesEngine.RuleResult> ExecuteRuleAsync(string workflowName, string ruleName, BetterRulesEngine.RuleInput[] inputs, System.Threading.CancellationToken cancellationToken) { }
         public string Format(string template, params BetterRulesEngine.RuleInput[] inputs) { }
         public BetterRulesEngine.ExpressionReferences GetExpressionReferences(string expression, params BetterRulesEngine.RuleInput[] inputs) { }
+        public System.Collections.Generic.IReadOnlyList<BetterRulesEngine.RuleLoadError> GetLoadErrors(string workflowName) { }
         public System.Collections.Generic.IReadOnlyList<BetterRulesEngine.RuleReferences> GetRuleReferences(string workflowName, params BetterRulesEngine.RuleInput[] inputs) { }
         public bool RemoveWorkflow(string workflowName) { }
         public System.Collections.Generic.IReadOnlyList<BetterRulesEngine.RuleException> Validate(string workflowName, params BetterRulesEngine.RuleInput[] inputs) { }
@@ -210,6 +217,7 @@ namespace BetterRulesEngine
         public bool CaseSensitive { get; set; }
         public bool ExplainErrors { get; set; }
         public System.Func<System.Linq.Expressions.LambdaExpression, System.Delegate> ExpressionCompiler { get; set; }
+        public BetterRulesEngine.InvalidRuleMode InvalidRules { get; set; }
         public int MaxCachedExpressions { get; set; }
         public BetterRulesEngine.NestedRuleExecutionMode NestedRuleExecutionMode { get; set; }
         public bool ThrowOnError { get; set; }
@@ -269,6 +277,12 @@ namespace BetterRulesEngine
                 "Name",
                 "Value"})] System.ValueTuple<string, object?> input) { }
     }
+    public sealed class RuleLoadError
+    {
+        public System.Collections.Generic.IReadOnlyList<string> Errors { get; }
+        public BetterRulesEngine.Rule Rule { get; }
+        public override string ToString() { }
+    }
     public sealed class RuleReferences : BetterRulesEngine.ExpressionReferences
     {
         public System.Collections.Generic.IReadOnlyList<BetterRulesEngine.RuleException> Errors { get; }
@@ -294,8 +308,10 @@ namespace BetterRulesEngine
     public sealed class RuleSet
     {
         public RuleSet(System.Collections.Generic.IEnumerable<BetterRulesEngine.Rule> rules, BetterRulesEngine.RuleEngineOptions? options = null) { }
+        public RuleSet(System.Collections.Generic.IEnumerable<BetterRulesEngine.Rule> rules, BetterRulesEngine.RuleEngineOptions? options, BetterRulesEngine.HitPolicy hitPolicy) { }
         public BetterRulesEngine.RuleEngine Engine { get; }
         public bool IsEmpty { get; }
+        public System.Collections.Generic.IReadOnlyList<BetterRulesEngine.RuleLoadError> LoadErrors { get; }
         public BetterRulesEngine.WorkflowResult Evaluate(params BetterRulesEngine.RuleInput[] inputs) { }
         public BetterRulesEngine.WorkflowResult Evaluate(BetterRulesEngine.RuleInput[] inputs, System.Threading.CancellationToken cancellationToken) { }
         public System.Threading.Tasks.ValueTask<BetterRulesEngine.WorkflowResult> ExecuteAsync(params BetterRulesEngine.RuleInput[] inputs) { }
@@ -327,6 +343,8 @@ namespace BetterRulesEngine
         public Workflow() { }
         public BetterRulesEngine.DecisionTable? DecisionTable { get; set; }
         public System.Collections.Generic.IEnumerable<BetterRulesEngine.ScopedParam>? GlobalParams { get; set; }
+        [System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter))]
+        public BetterRulesEngine.HitPolicy? HitPolicy { get; set; }
         [System.Text.Json.Serialization.JsonConverter(typeof(BetterRulesEngine.ExpressionTypeConverter))]
         public string RuleExpressionType { get; set; }
         public System.Collections.Generic.IEnumerable<BetterRulesEngine.Rule>? Rules { get; set; }

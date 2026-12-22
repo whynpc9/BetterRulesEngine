@@ -28,6 +28,14 @@ namespace BetterRulesEngine
         public IEnumerable<Rule>? Rules { get; set; }
 
         /// <summary>
+        /// Whether to stop at the first rule that passes. Null means <see cref="BetterRulesEngine.HitPolicy.Collect"/>:
+        /// evaluate all. Rules of injected workflows come after this workflow's own, and follow this policy, not their
+        /// own. A <see cref="DecisionTable"/> has its own policy.
+        /// </summary>
+        [JsonConverter(typeof(JsonStringEnumConverter))]
+        public HitPolicy? HitPolicy { get; set; }
+
+        /// <summary>
         /// Rows that become this workflow's rules, in place of <see cref="Rules"/>. Evaluate it with
         /// <see cref="RuleEngine.EvaluateTable(string, RuleInput[])"/>. GlobalParams are visible to its cells.
         /// </summary>

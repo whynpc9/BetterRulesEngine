@@ -27,7 +27,37 @@ var engine = new RuleEngine(workflows, options);
 var engine2 = RuleEngine.FromJson(json, options);
 ```
 
-添加工作流时会立即检查结构错误（例如缺少 `WorkflowName`、重复的规则名、非法操作符、未注册的动作或表达式语言等），并一次性抛出包含全部问题列表（`ex.Errors`）的 `WorkflowValidationException`。
+添加工作流时会立即检查结构错误（例如缺少 `WorkflowName`、重复的规则名、非法操作符、未注册的动作或表达式语言等），并一次性抛出包含全部问题列表（`ex.Errors`）的 `WorkflowValidationException`。已禁用的规则不参与检查。如果希望在部分规则无效时仍加载其余规则，请参阅[加载可能无效的规则](validation-and-tooling.md#加载可能无效的规则)。
+
+### 命中首条即停止（`HitPolicy`）
+
+默认会评估所有规则。如果只关心第一条命中的规则，请按优先级排列规则并设置 `HitPolicy`：
+
+```csharp
+var router = new RuleSet(new[]
+{
+    new Rule("Hazmat", "order.Lines.Any(l => l.IsHazardous)") { Output = "\"HazmatHub\"" },
+    new Rule("ColdChain", "order.Lines.Any(l => l.RequiresCooling)") { Output = "\"ColdHub\"" },
+    new Rule("Standard", "true") { Output = "\"DefaultHub\"" },
+}, options, HitPolicy.First);
+
+var hub = router.Evaluate(("order", order)).ThrowIfErrors().FirstPassed?.Output;
+```
+
+工作流则设置 `Workflow.HitPolicy`，在 JSON 中写作 `"HitPolicy": "First"`。
+
+| 策略 | 规则通过时 | 规则出错时 | 适用场景 |
+|---|---|---|---|
+| `Collect` *（默认）* | 继续 | 继续 | 需要全部结果。 |
+| `First` | 停止 | **停止** | 错误命中比没有命中更糟。如果 `Hazmat` 无法评估，订单不会被分到 `DefaultHub`。 |
+| `FirstPassed` | 停止 | 继续 | 命中任意一条即可。`result.FirstPassed` 与使用 `Collect` 时得到的规则相同。 |
+
+- 使用 `First` 时，没有规则命中和有规则出错都会使 `FirstPassed` 为 `null`，可用 `ThrowIfErrors()` 区分。
+- 如果 `And` / `Or` 规则组未通过，而某条出错的子规则可能改变其结果，`First` 也会在此停止。
+- 使用 `FirstPassed` 时，命中规则之前的错误保留在 `result.Errors` 中。即使有规则通过，`ThrowIfErrors()` 也会因此抛出异常。
+- 未评估到的规则没有结果：如果前面的规则已使评估停止，`result["Standard"]` 会抛出 `KeyNotFoundException`。这些规则的动作也不会执行。
+- 被注入的规则排在工作流自身的规则之后，并统一采用当前运行的工作流的策略。
+- `DecisionTable` 使用[自己的 `HitPolicy`](decision-tables.md#命中策略hitpolicy)，默认为 `First`，且不支持 `FirstPassed`。
 
 ## 规则属性详解
 
