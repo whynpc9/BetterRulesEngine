@@ -112,10 +112,13 @@ engine.Evaluate("Discount",
     RuleInput.Of<Customer?>("customer", maybeNullCustomer),
     RuleInput.Of<IReadOnlyList<OrderLine>>("lines", lines));
 
-// 4. 位置参数（自动命名为 input1、input2...，兼容 microsoft/RulesEngine）
+// 4. 使用运行时类型；值为 null 时使用静态类型（与 RuleParameter.Create 一致）
+engine.Evaluate("Discount", RuleInput.Create("customer", maybeNullCustomer));
+
+// 5. 位置参数（自动命名为 input1、input2...，兼容 microsoft/RulesEngine）
 engine.Evaluate("LegacyWorkflow", RuleInput.Positional(customer, order));
 
-// 5. 字典 / 键值对集合
+// 6. 字典 / 键值对集合
 var map = new Dictionary<string, object?> { ["order"] = order, ["limit"] = 1000m };
 engine.Evaluate("Discount", RuleInput.From(map));
 ```
@@ -130,6 +133,11 @@ engine.Evaluate("Discount", RuleInput.From(map));
 2. **运行时具体类型不固定** —— 例如某次传 `List<Line>`、下次传 `Line[]`、再下次传 LINQ 迭代器。将类型固定为 `IEnumerable<Line>` 或 `IReadOnlyList<Line>` 可避免为每种具体类型重复编译工作流。
 
 > 注意：`RuleInput.Of<T>` 始终以静态类型 `T` 暴露给表达式（即使运行时对象是 `T` 的派生类型）。
+
+如果值可能为 `null`，**同时**表达式又需要访问其派生运行时类型的成员，请改用 `RuleInput.Create(name, value)`：值非空时暴露运行时类型，仅在值为 `null` 时使用 `T`。请注意：
+
+- 每种具体类型都会触发一次重新编译，因此对于集合等具体类型不固定的值，请优先使用 `RuleInput.Of<T>`。
+- 值为 `null` 时只能得知类型 `T`。此时若表达式使用了仅派生类型才有的成员，即使前面写了判空也无法编译。
 
 ### 处理 `DataTable`、`DataRow`、字典与 `ExpandoObject`
 
@@ -147,6 +155,9 @@ var schema = new RowSchema(
 
 // 或直接从 DataTable 推断（AllowDBNull 为 true 的值类型列会自动转为 Nullable<T>）
 var tableSchema = RowSchema.FromTable(dataTable);
+
+// 若 AllowDBNull 不可信（临时 SQL、CSV 导入、透视表等），可将所有列都视为可空
+var lenientSchema = RowSchema.FromTable(dataTable, allColumnsNullable: true);
 
 // 无需运行时数据即可静态校验
 var errors = rules.Validate(schema.InputType("order"));

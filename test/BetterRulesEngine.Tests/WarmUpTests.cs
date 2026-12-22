@@ -135,6 +135,46 @@ public class WarmUpTests
     }
 
     [Fact]
+    public void All_columns_of_a_data_table_can_be_made_nullable()
+    {
+        var table = new DataTable();
+        table.Columns.Add(new DataColumn("Code", typeof(string)) { AllowDBNull = false });
+        table.Columns.Add(new DataColumn("Total", typeof(decimal)) { AllowDBNull = false });
+        table.Columns.Add(new DataColumn("Quantity", typeof(int)));
+        var schema = RowSchema.FromTable(table, allColumnsNullable: true);
+        var rules = new RuleSet([new Rule("R", "row.Code == null && row.Total == null && row.Quantity == null"), new Rule("Large", "row.Total > 10")], Counting());
+        Assert.Empty(rules.Validate(schema.InputType("row")));
+        var compiled = _compiled;
+
+        var other = new DataTable(); // has none of the columns but one, which is null
+        other.Columns.Add("Total", typeof(decimal));
+        RuleInput[] empty =
+        [
+            schema.Input("row", other.Rows.Add(DBNull.Value)),
+            schema.Input("row", new Dictionary<string, object>()),
+            schema.Input("row", new Dictionary<string, object> { ["Code"] = null, ["Total"] = DBNull.Value, ["Quantity"] = null }),
+        ];
+        foreach (var input in empty)
+        {
+            Assert.Equal([true, false], rules.Evaluate(input).ThrowIfErrors().Select(r => r.IsSuccess));
+        }
+
+        Assert.Equal([false, true], rules.Evaluate(schema.Input("row", table.Rows.Add("C1", 20m, 1))).ThrowIfErrors().Select(r => r.IsSuccess));
+        Assert.Equal(compiled, _compiled);
+    }
+
+    [Fact]
+    public void Columns_of_a_data_table_stay_required_unless_asked_otherwise()
+    {
+        var table = new DataTable();
+        table.Columns.Add(new DataColumn("Total", typeof(decimal)) { AllowDBNull = false });
+        var row = new Dictionary<string, object> { ["Total"] = null };
+
+        Assert.Throws<ArgumentException>(() => RowSchema.FromTable(table).Input("row", row));
+        Assert.Throws<ArgumentException>(() => RowSchema.FromTable(table, false).Input("row", row));
+    }
+
+    [Fact]
     public void Required_text_and_enum_values_out_of_range_are_checked()
     {
         var table = new DataTable();

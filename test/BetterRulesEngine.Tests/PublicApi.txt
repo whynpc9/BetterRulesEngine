@@ -148,6 +148,7 @@ namespace BetterRulesEngine
         public BetterRulesEngine.RuleInput Input(string name, System.Data.DataRow row) { }
         public BetterRulesEngine.RuleInput InputType(string name) { }
         public static BetterRulesEngine.RowSchema FromTable(System.Data.DataTable table) { }
+        public static BetterRulesEngine.RowSchema FromTable(System.Data.DataTable table, bool allColumnsNullable) { }
     }
     public class Rule
     {
@@ -259,6 +260,7 @@ namespace BetterRulesEngine
         public System.Type? DeclaredType { get; }
         public string Name { get; }
         public object? Value { get; }
+        public static BetterRulesEngine.RuleInput Create<T>(string name, T? value) { }
         public static BetterRulesEngine.RuleInput[] From(System.Collections.Generic.IEnumerable<System.Collections.Generic.KeyValuePair<string, object?>> values) { }
         public static BetterRulesEngine.RuleInput Of<T>(string name, T value) { }
         public static BetterRulesEngine.RuleInput OfType(string name, System.Type type) { }
@@ -286,6 +288,8 @@ namespace BetterRulesEngine
         public BetterRulesEngine.Rule Rule { get; }
         public string RuleName { get; }
         public BetterRulesEngine.RuleStatus Status { get; }
+        public T Evaluate<T>(string expression) { }
+        public string Format(string template) { }
     }
     public sealed class RuleSet
     {

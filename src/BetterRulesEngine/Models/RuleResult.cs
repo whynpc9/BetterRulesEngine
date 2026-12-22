@@ -88,6 +88,32 @@ namespace BetterRulesEngine
             }
         }
 
+        /// <summary>
+        /// Evaluates another expression over the inputs, global params and local params the rule could see. It is compiled
+        /// only once, however often the rule is evaluated.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">
+        /// The rule was skipped or faulted, so its params may not have been computed.
+        /// </exception>
+        /// <exception cref="RuleExpressionException">The expression is invalid.</exception>
+        /// <exception cref="RuleException">The expression failed. The inner exception is the original one.</exception>
+        public T Evaluate<T>(string expression)
+        {
+            RequireParams();
+            return Scope.Evaluate<T>(expression, Frame);
+        }
+
+        /// <summary>
+        /// Fills in another template with {expression} and {expression:format} placeholders, over what the rule could
+        /// see, as <see cref="Message"/> does.
+        /// </summary>
+        /// <inheritdoc cref="Evaluate{T}" path="/exception"/>
+        public string Format(string template)
+        {
+            RequireParams();
+            return Scope.Format(template, Frame);
+        }
+
         /// <summary>Every error in this result and its descendants, from rules, messages, outputs and actions.</summary>
         public IEnumerable<RuleError> Errors
         {
@@ -112,6 +138,13 @@ namespace BetterRulesEngine
 
                 return false;
             }
+        }
+
+        private void RequireParams()
+        {
+            if (Status == RuleStatus.Passed || Status == RuleStatus.Failed) return;
+            throw new InvalidOperationException($"Rule `{RuleName}` is {Status}, so its params may not have been computed. " +
+                "Only a passed or failed result can evaluate expressions.");
         }
 
         // Another thread may read a result while an action of its rule still runs, so there must only ever be one instance.

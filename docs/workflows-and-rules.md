@@ -234,7 +234,7 @@ Member and parameter names in expressions are **case-insensitive** by default (`
 
 BetterRulesEngine supports two template syntaxes:
 
-### 1. `{expression}` and `{expression:format}` — `Rule.Message` & `engine.Format`
+### 1. `{expression}` and `{expression:format}` — `Rule.Message`, `ruleResult.Format` & `engine.Format`
 
 Supports any valid expression inside `{...}`, with optional .NET format specifiers after `:` (colons inside strings, calls, and ternary `?:` expressions are handled properly):
 
@@ -250,6 +250,18 @@ string text = engine.Format(
     "Shipped {order.Number} on {order.ShippedAt:yyyy-MM-dd} ({order.Total > 100m ? \"Free\" : \"Paid\"})",
     ("order", order));
 ```
+
+To fill in further templates for a rule that was evaluated, such as an internal note next to a customer-facing `Message`, use its result. `Format` and `Evaluate<T>` see the same inputs, `GlobalParams`, and `LocalParams` as the rule, and compile each expression only once:
+
+```csharp
+foreach (var hit in result.Passed)
+{
+    string note = hit.Format("{order.Number} is over by {order.Total - limit:F2}");
+    decimal excess = hit.Evaluate<decimal>("order.Total - limit");
+}
+```
+
+Both work on `Passed` and `Failed` results. On a `Skipped` or `Faulted` result they throw `InvalidOperationException`, because the rule's params may not have been computed.
 
 ### 2. `$(input)` and `$(input.Property)` — `Rule.ErrorMessage`
 

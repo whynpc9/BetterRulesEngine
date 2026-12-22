@@ -234,7 +234,7 @@ var engine = RuleEngine.FromJson(json, options);
 
 BetterRulesEngine 支持两种模板语法：
 
-### 1. `{expression}` 与 `{expression:format}` —— `Rule.Message` 与 `engine.Format`
+### 1. `{expression}` 与 `{expression:format}` —— `Rule.Message`、`ruleResult.Format` 与 `engine.Format`
 
 花括号内支持任意合法表达式，冒号后可接标准 .NET 格式说明符（字符串字面量、方法调用和三元运算符 `?:` 内部的冒号会被正确识别）：
 
@@ -250,6 +250,18 @@ string text = engine.Format(
     "Shipped {order.Number} on {order.ShippedAt:yyyy-MM-dd} ({order.Total > 100m ? \"Free\" : \"Paid\"})",
     ("order", order));
 ```
+
+如果需要为已评估的规则再格式化其他模板（例如在面向客户的 `Message` 之外生成内部备注），可直接使用规则结果。`Format` 与 `Evaluate<T>` 能访问该规则可见的全部输入、`GlobalParams` 和 `LocalParams`，且每个表达式只编译一次：
+
+```csharp
+foreach (var hit in result.Passed)
+{
+    string note = hit.Format("{order.Number} is over by {order.Total - limit:F2}");
+    decimal excess = hit.Evaluate<decimal>("order.Total - limit");
+}
+```
+
+两者适用于 `Passed` 和 `Failed` 结果。对 `Skipped` 或 `Faulted` 结果调用时会抛出 `InvalidOperationException`，因为该规则的参数可能尚未计算。
 
 ### 2. `$(input)` 与 `$(input.Property)` —— `Rule.ErrorMessage`
 
