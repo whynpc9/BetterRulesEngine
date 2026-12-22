@@ -158,36 +158,20 @@ namespace BetterRulesEngine
                 var assigned = new HashSet<ParameterExpression>();
                 for (var i = 0; i < assignments.Count; i++) assigned.Add(assignments[i].Slot.Parameter);
 
-                var scan = new PreScan(slots, parameterize: false);
-                var perAssignmentUsed = new List<Slot>[assignments.Count];
+                var scans = new PreScan[assignments.Count];
+                var allConstants = new List<object?>();
+                var usedLater = new HashSet<ParameterExpression>();
                 for (var i = 0; i < assignments.Count; i++)
                 {
-                    var prevUsed = new HashSet<ParameterExpression>(scan.UsedParameters);
-                    var prevOutsideLoop = new HashSet<ParameterExpression>(scan.UsedOutsideLoop);
-                    if (!scan.ScanPart(assignments[i].Value)) return null;
-                    var newlyUsed = new List<Slot>();
-                    for (var s = 0; s < slots.Count; s++)
-                    {
-                        var slot = slots[s];
-                        if (assigned.Contains(slot.Parameter)) continue;
-                        var isNonNullableValue = slot.Type.IsValueType && Nullable.GetUnderlyingType(slot.Type) == null;
-                        if (isNonNullableValue)
-                        {
-                            if (!prevOutsideLoop.Contains(slot.Parameter) && scan.UsedOutsideLoop.Contains(slot.Parameter))
-                            {
-                                newlyUsed.Add(slot);
-                            }
-                        }
-                        else if (!prevUsed.Contains(slot.Parameter) && scan.UsedParameters.Contains(slot.Parameter))
-                        {
-                            newlyUsed.Add(slot);
-                        }
-                    }
-
-                    perAssignmentUsed[i] = newlyUsed;
+                    var s = new PreScan(slots, parameterize: false);
+                    if (!s.ScanPart(assignments[i].Value)) return null;
+                    s.FinalizeUsedSlots();
+                    scans[i] = s;
+                    if (s.Constants.Count > 0) allConstants.AddRange(s.Constants);
+                    foreach (var p in s.UsedParameters) usedLater.Add(p);
                 }
 
-                var hasClosure = scan.Constants.Count > 0 || progressIndex >= 0;
+                var hasClosure = allConstants.Count > 0 || progressIndex >= 0;
                 var method = new DynamicMethod(
                     "AssignParams",
                     typeof(void),
@@ -195,22 +179,35 @@ namespace BetterRulesEngine
                     typeof(FastCompiler).Module,
                     skipVisibility: true);
 
-                var constants = hasClosure ? new List<object?>(scan.Constants) : null;
+                var constants = hasClosure ? new List<object?>(allConstants) : null;
                 var compiler = new FastCompiler(method.GetILGenerator(), slots, hasClosure, parameterizeConstants: false, constants, null);
+                var expectedConstCount = allConstants.Count;
 
                 for (var i = 0; i < assignments.Count; i++)
                 {
-                    // Unpack outer slots lazily just before the first assignment that reads them, preserving exact error attribution.
-                    compiler.UnpackSlots(perAssignmentUsed[i]);
+                    // Unpack entry slots for this assignment: reference types and immutable value types are cached across
+                    // assignments; mutable value types are reloaded fresh per assignment to prevent mutations from leaking.
+                    var entrySlots = scans[i].EntrySlots;
+                    List<ParameterExpression>? ephemeralLocals = null;
+                    for (var j = 0; j < entrySlots.Count; j++)
+                    {
+                        var entrySlot = entrySlots[j];
+                        if (compiler._locals.ContainsKey(entrySlot.Parameter)) continue;
+                        compiler.UnpackSlot(entrySlot);
+                        if (IsMutableValueType(entrySlot.Type))
+                        {
+                            (ephemeralLocals ??= new List<ParameterExpression>()).Add(entrySlot.Parameter);
+                        }
+                    }
 
                     var (slot, value) = assignments[i];
-                    var neededLater = scan.UsedParameters.Contains(slot.Parameter);
+                    var cacheAssignedLocal = usedLater.Contains(slot.Parameter) && !IsMutableValueType(slot.Type);
 
                     compiler.EmitLoadFrame();
                     compiler.EmitInt(slot.Index);
                     if (!compiler.Emit(value)) return null;
 
-                    if (neededLater)
+                    if (cacheAssignedLocal)
                     {
                         var local = compiler._il.DeclareLocal(slot.Type);
                         compiler._locals[slot.Parameter] = local;
@@ -220,6 +217,11 @@ namespace BetterRulesEngine
 
                     if (slot.Type.IsValueType) compiler._il.Emit(OpCodes.Box, slot.Type);
                     compiler._il.Emit(OpCodes.Stelem_Ref);
+
+                    if (ephemeralLocals != null)
+                    {
+                        for (var j = 0; j < ephemeralLocals.Count; j++) compiler._locals.Remove(ephemeralLocals[j]);
+                    }
 
                     if (progressIndex >= 0)
                     {
@@ -232,7 +234,7 @@ namespace BetterRulesEngine
                     }
                 }
 
-                if (compiler._constIndex != scan.Constants.Count) return null;
+                if (compiler._constIndex != expectedConstCount) return null;
                 compiler._il.Emit(OpCodes.Ret);
 
                 return (Action<object?[]>)method.CreateDelegate(
@@ -243,6 +245,16 @@ namespace BetterRulesEngine
             {
                 return null;
             }
+        }
+
+        private static bool IsMutableValueType(Type type)
+        {
+            if (!type.IsValueType) return false;
+            if (Nullable.GetUnderlyingType(type) is { } underlying) type = underlying;
+            return !(type.IsPrimitive || type.IsEnum ||
+                type == typeof(decimal) || type == typeof(DateTime) ||
+                type == typeof(DateTimeOffset) || type == typeof(TimeSpan) ||
+                type == typeof(Guid));
         }
 
         private void EmitLoadFrame() => _il.Emit(OpCodes.Ldarg_1);

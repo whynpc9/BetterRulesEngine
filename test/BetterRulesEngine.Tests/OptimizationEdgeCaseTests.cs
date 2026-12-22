@@ -538,5 +538,15 @@ public class OptimizationEdgeCaseTests
         // Mutable struct input used only inside an inlined predicate must share a local per predicate invocation.
         Assert.True(engine.EvaluateExpression<bool>("numbers.Any(n => e.MoveNext() && e.Current == n)",
             ("numbers", new[] { 1 }), ("e", new List<int> { 1 }.GetEnumerator())));
+
+        // Mutable struct inputs and params must not leak mutations across separate scoped-param assignments.
+        var rules = new RuleSet(
+        [
+            new Rule("R", "p1 && p2")
+            {
+                LocalParams = [new ScopedParam("p1", "e.MoveNext()"), new ScopedParam("p2", "e.MoveNext()")],
+            },
+        ], new RuleEngineOptions().AddTypes(typeof(List<int>.Enumerator)));
+        Assert.True(rules.Evaluate(("e", new List<int> { 1 }.GetEnumerator())).ThrowIfErrors().AllPassed);
     }
 }
