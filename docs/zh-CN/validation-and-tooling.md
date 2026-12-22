@@ -273,6 +273,8 @@ Exception? original = error.InnerException; // NullReferenceException
 
 这是有意的设计取舍。表达式在编译时就绑定到已知的类型，因此运行速度快，`Validate` 也能在没有数据的情况下发现错误；无类型的值则两者都无法提供。请使用类，或用 [`RowSchema`](getting-started.md#处理-datatabledatarow字典与-expandoobject)（对 `DataRow` 也可用 `AddDataRowAdapter()`）描述数据：前一种错误不会发生，后一种会被报告。
 
+**规则运行期间请勿修改输入**，无论是在其他线程中，还是在表达式调用的方法或属性中。如果 `Any`、`All` 或 `Count` 正在遍历的 `List<T>` 被修改，.NET Framework 通常会报告 `InvalidOperationException`，而 .NET 5 及更高版本不会察觉（LINQ 自身从 .NET 9 起也是如此）：新增的元素会被跳过，已移除的元素可能为 `null`，也可能仍是原来的值。对于缓存等共享对象，请整体替换而不是就地修改，或传入副本。
+
 ## 安全与信任模型
 
 **规则编写者必须是受信任的。**

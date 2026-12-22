@@ -224,6 +224,8 @@ foreach (var err in result.Errors) { /* 涵盖规则、子规则、Message、Out
 
 `RuleEngine` 与 `RuleSet` 都是**线程安全**的，并会在内部缓存已编译的表达式委托。如果每次 HTTP 请求都重新创建 `RuleEngine`，会导致表达式反复解析与编译。
 
+输入对象由你的应用负责：[规则运行期间请勿修改它们](validation-and-tooling.md#已知限制与设计取舍)。
+
 **请务必创建一次引擎实例并长期复用。**
 
 ### ASP.NET Core / `Microsoft.Extensions.DependencyInjection`

@@ -34,6 +34,14 @@ namespace BetterRulesEngine
         private static readonly MethodInfo FallbackAnyOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.AnyOuter))!;
         private static readonly MethodInfo FallbackAllOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.AllOuter))!;
         private static readonly MethodInfo FallbackCountOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.CountOuter))!;
+
+        // CollectionsMarshal.AsSpan, which netstandard2.1 does not have but .NET 5 and later do; null on older runtimes.
+        private static readonly MethodInfo? ListAsSpan = typeof(List<>).Assembly
+            .GetType("System.Runtime.InteropServices.CollectionsMarshal")?
+            .GetMethods(BindingFlags.Public | BindingFlags.Static)
+            .FirstOrDefault(m => m.Name == "AsSpan" && m.IsGenericMethodDefinition && m.GetParameters() is { Length: 1 } parameters &&
+                parameters[0].ParameterType.IsGenericType && parameters[0].ParameterType.GetGenericTypeDefinition() == typeof(List<>));
+
         private static readonly object[] BoxedInts = Enumerable.Range(0, 64).Select(i => (object)i).ToArray();
 
         private readonly ILGenerator _il;
@@ -755,10 +763,6 @@ namespace BetterRulesEngine
             if (freeOuter == null) return false;
 
             var listType = typeof(List<>).MakeGenericType(itemType);
-            var enumType = listType.GetNestedType("Enumerator")!.MakeGenericType(itemType);
-            var getEnumerator = listType.GetMethod("GetEnumerator", Type.EmptyTypes)!;
-            var moveNext = enumType.GetMethod("MoveNext", Type.EmptyTypes)!;
-            var getCurrent = enumType.GetProperty("Current")!.GetGetMethod()!;
 
             if (!Emit(sourceExpr)) return false;
             var srcLocal = _il.DeclareLocal(sourceType);
@@ -779,31 +783,68 @@ namespace BetterRulesEngine
             _il.Emit(OpCodes.Call, TypeFromHandle);
             _il.Emit(OpCodes.Bne_Un, slowPath);
 
-            var enumLocal = _il.DeclareLocal(enumType);
             var listItemLocal = _il.DeclareLocal(itemType);
             var resLocal = isAny || isAll ? _il.DeclareLocal(typeof(bool)) : _il.DeclareLocal(typeof(int));
-
-            _il.Emit(OpCodes.Ldloc, srcLocal);
-            if (sourceType != listType) _il.Emit(OpCodes.Castclass, listType);
-            _il.Emit(OpCodes.Callvirt, getEnumerator);
-            _il.Emit(OpCodes.Stloc, enumLocal);
-
             _il.Emit(isAll ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
             _il.Emit(OpCodes.Stloc, resLocal);
 
+            _il.Emit(OpCodes.Ldloc, srcLocal);
+            if (sourceType != listType) _il.Emit(OpCodes.Castclass, listType);
+
             // Condition at loop head so forward entry and back-edge share the exact same evaluation stack height.
-            var loopHead2 = _il.DefineLabel();
-            _il.MarkLabel(loopHead2);
-            _il.Emit(OpCodes.Ldloca, enumLocal);
-            _il.Emit(OpCodes.Call, moveNext);
-            _il.Emit(OpCodes.Brfalse, endLabel);
+            var listHead = _il.DefineLabel();
+            if (ListAsSpan != null)
+            {
+                // As LINQ does since .NET 9: faster than the enumerator, but a list that is changed meanwhile goes unnoticed.
+                var spanType = typeof(Span<>).MakeGenericType(itemType);
+                var spanLocal = _il.DeclareLocal(spanType);
+                var spanIndexLocal = _il.DeclareLocal(typeof(int));
+                _il.Emit(OpCodes.Call, ListAsSpan.MakeGenericMethod(itemType));
+                _il.Emit(OpCodes.Stloc, spanLocal);
+                _il.Emit(OpCodes.Ldc_I4_0);
+                _il.Emit(OpCodes.Stloc, spanIndexLocal);
 
-            _il.Emit(OpCodes.Ldloca, enumLocal);
-            _il.Emit(OpCodes.Call, getCurrent);
-            _il.Emit(OpCodes.Stloc, listItemLocal);
+                _il.MarkLabel(listHead);
+                _il.Emit(OpCodes.Ldloc, spanIndexLocal);
+                _il.Emit(OpCodes.Ldloca, spanLocal);
+                _il.Emit(OpCodes.Call, spanType.GetProperty("Length")!.GetGetMethod()!);
+                _il.Emit(OpCodes.Bge, endLabel);
 
-            if (!EmitLoopBody(itemParam, listItemLocal, predicate.Body, isAny, isAll, resLocal, loopHead2, endLabel)) return false;
-            _il.Emit(OpCodes.Br, loopHead2);
+                _il.Emit(OpCodes.Ldloca, spanLocal);
+                _il.Emit(OpCodes.Ldloc, spanIndexLocal);
+                _il.Emit(OpCodes.Call, spanType.GetProperty("Item")!.GetGetMethod()!);
+                _il.Emit(OpCodes.Ldobj, itemType);
+                _il.Emit(OpCodes.Stloc, listItemLocal);
+
+                var listNext = _il.DefineLabel();
+                if (!EmitLoopBody(itemParam, listItemLocal, predicate.Body, isAny, isAll, resLocal, listNext, endLabel)) return false;
+
+                _il.MarkLabel(listNext);
+                _il.Emit(OpCodes.Ldloc, spanIndexLocal);
+                _il.Emit(OpCodes.Ldc_I4_1);
+                _il.Emit(OpCodes.Add);
+                _il.Emit(OpCodes.Stloc, spanIndexLocal);
+            }
+            else
+            {
+                var enumType = listType.GetNestedType("Enumerator")!.MakeGenericType(itemType);
+                var enumLocal = _il.DeclareLocal(enumType);
+                _il.Emit(OpCodes.Callvirt, listType.GetMethod("GetEnumerator", Type.EmptyTypes)!);
+                _il.Emit(OpCodes.Stloc, enumLocal);
+
+                _il.MarkLabel(listHead);
+                _il.Emit(OpCodes.Ldloca, enumLocal);
+                _il.Emit(OpCodes.Call, enumType.GetMethod("MoveNext", Type.EmptyTypes)!);
+                _il.Emit(OpCodes.Brfalse, endLabel);
+
+                _il.Emit(OpCodes.Ldloca, enumLocal);
+                _il.Emit(OpCodes.Call, enumType.GetProperty("Current")!.GetGetMethod()!);
+                _il.Emit(OpCodes.Stloc, listItemLocal);
+
+                if (!EmitLoopBody(itemParam, listItemLocal, predicate.Body, isAny, isAll, resLocal, listHead, endLabel)) return false;
+            }
+
+            _il.Emit(OpCodes.Br, listHead);
 
             // Cold slow path: reads LazyFallback from closure slot populated by PreScan.
             _il.MarkLabel(slowPath);

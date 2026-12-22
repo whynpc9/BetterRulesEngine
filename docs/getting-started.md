@@ -224,6 +224,8 @@ Note that if evaluating a rule's `Message`, `Output`, or action (`OnSuccess` or 
 
 `RuleEngine` and `RuleSet` are **thread-safe** and cache compiled expressions internally. Creating a new `RuleEngine` on every HTTP request forces expressions to be parsed and compiled repeatedly.
 
+The inputs are yours: [do not change them while rules run](validation-and-tooling.md#known-limitations--design-choices).
+
 **Always create the engine once and reuse it.**
 
 ### ASP.NET Core / `Microsoft.Extensions.DependencyInjection`

@@ -56,10 +56,26 @@ public class FrameLinqTests
         var error = Assert.IsType<ArgumentNullException>(Assert.Throws<RuleException>(
             () => engine.EvaluateExpression<object>($"xs.{method}(x => x > 1)", RuleInput.Of<List<int>>("xs", null))).InnerException);
         Assert.Equal(expected.Message, error.Message);
+    }
 
-        var negate = method == "All" ? "!" : "";
-        Assert.IsType<InvalidOperationException>(Assert.Throws<RuleException>(
-            () => engine.EvaluateExpression<object>($"g.Items.{method}(x => {negate}g.Grow())", ("g", new Growing()))).InnerException);
+    /// <summary>LINQ stopped noticing this in .NET 9. Inputs must not change, but if one does, the loop still has to end.</summary>
+    [Theory]
+    [InlineData("g.Items.Any(x => g.Grow())", false)]
+    [InlineData("g.Items.All(x => !g.Grow())", true)]
+    [InlineData("g.Items.Count(x => !g.Grow())", 3)]
+    public void A_list_that_grows_during_the_loop(string expression, object expected)
+    {
+        var growing = new Growing();
+        object Run() => new RuleEngine().EvaluateExpression<object>(expression, ("g", growing));
+
+        if (Environment.Version.Major == 4) // .NET Framework, where the items are enumerated
+        {
+            Assert.IsType<InvalidOperationException>(Assert.Throws<RuleException>(Run).InnerException);
+            return;
+        }
+
+        Assert.Equal(expected, Run());
+        Assert.Equal(6, growing.Items.Count); // only the three it started with were looked at
     }
 
     [Fact]
