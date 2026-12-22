@@ -539,6 +539,14 @@ public class OptimizationEdgeCaseTests
         Assert.True(engine.EvaluateExpression<bool>("numbers.Any(n => e.MoveNext() && e.Current == n)",
             ("numbers", new[] { 1 }), ("e", new List<int> { 1 }.GetEnumerator())));
 
+        // Mutable struct input used both outside and inside an inlined predicate must get a fresh copy per predicate invocation.
+        Assert.True(engine.EvaluateExpression<bool>("e.MoveNext() && numbers.Any(n => e.MoveNext())",
+            ("numbers", new[] { 1 }), ("e", new List<int> { 1 }.GetEnumerator())));
+
+        // Mutable struct outer lambda variable must also get a fresh copy per inner predicate invocation.
+        Assert.True(engine.EvaluateExpression<bool>("enums.Any(e => numbers.Any(n => e.MoveNext()) && e.MoveNext())",
+            ("enums", new[] { new List<int> { 1 }.GetEnumerator() }), ("numbers", new[] { 1 })));
+
         // Mutable struct inputs and params must not leak mutations across separate scoped-param assignments.
         var rules = new RuleSet(
         [

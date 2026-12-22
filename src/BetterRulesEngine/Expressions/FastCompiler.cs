@@ -155,9 +155,6 @@ namespace BetterRulesEngine
             if (!RuntimeFeature.IsDynamicCodeCompiled) return null;
             try
             {
-                var assigned = new HashSet<ParameterExpression>();
-                for (var i = 0; i < assignments.Count; i++) assigned.Add(assignments[i].Slot.Parameter);
-
                 var scans = new PreScan[assignments.Count];
                 var allConstants = new List<object?>();
                 var usedLater = new HashSet<ParameterExpression>();
@@ -849,64 +846,86 @@ namespace BetterRulesEngine
         {
             var hadPrevious = _locals.TryGetValue(itemParam, out var previousLocal);
             _locals[itemParam] = itemLocal;
-            _outerLocalParams.Add(itemParam);
-            List<Slot>? loopSlots = null;
+            List<(ParameterExpression Param, bool HadPrev, LocalBuilder? Prev)>? savedLoopLocals = null;
             try
             {
-                // Unpack any non-nullable value-type slots used directly in this predicate once per invocation,
-                // preserving both empty-list non-unboxing and shared struct local mutations within the predicate.
-                loopSlots = FindUnloadedDirectSlots(predicateBody);
-                if (loopSlots != null) UnpackSlots(loopSlots);
+                // Unpack loop-only non-nullable value-type slots and fresh copies of any mutable value-type
+                // slots or outer variables used directly in this predicate, once per invocation.
+                savedLoopLocals = PrepareLoopBodyLocals(predicateBody);
 
-                if (isAny)
+                _outerLocalParams.Add(itemParam);
+                try
                 {
-                    if (!EmitBranchIfFalse(predicateBody, nextLabel)) return false;
-                    _il.Emit(OpCodes.Ldc_I4_1);
-                    _il.Emit(OpCodes.Stloc, resultLocal);
-                    _il.Emit(OpCodes.Br, doneLabel);
-                }
-                else if (isAll)
-                {
-                    if (!EmitBranchIfTrue(predicateBody, nextLabel)) return false;
-                    _il.Emit(OpCodes.Ldc_I4_0);
-                    _il.Emit(OpCodes.Stloc, resultLocal);
-                    _il.Emit(OpCodes.Br, doneLabel);
-                }
-                else
-                {
-                    if (!EmitBranchIfFalse(predicateBody, nextLabel)) return false;
-                    _il.Emit(OpCodes.Ldloc, resultLocal);
-                    _il.Emit(OpCodes.Ldc_I4_1);
-                    _il.Emit(OpCodes.Add);
-                    _il.Emit(OpCodes.Stloc, resultLocal);
-                }
+                    if (isAny)
+                    {
+                        if (!EmitBranchIfFalse(predicateBody, nextLabel)) return false;
+                        _il.Emit(OpCodes.Ldc_I4_1);
+                        _il.Emit(OpCodes.Stloc, resultLocal);
+                        _il.Emit(OpCodes.Br, doneLabel);
+                    }
+                    else if (isAll)
+                    {
+                        if (!EmitBranchIfTrue(predicateBody, nextLabel)) return false;
+                        _il.Emit(OpCodes.Ldc_I4_0);
+                        _il.Emit(OpCodes.Stloc, resultLocal);
+                        _il.Emit(OpCodes.Br, doneLabel);
+                    }
+                    else
+                    {
+                        if (!EmitBranchIfFalse(predicateBody, nextLabel)) return false;
+                        _il.Emit(OpCodes.Ldloc, resultLocal);
+                        _il.Emit(OpCodes.Ldc_I4_1);
+                        _il.Emit(OpCodes.Add);
+                        _il.Emit(OpCodes.Stloc, resultLocal);
+                    }
 
-                return true;
+                    return true;
+                }
+                finally
+                {
+                    _outerLocalParams.RemoveAt(_outerLocalParams.Count - 1);
+                }
             }
             finally
             {
-                if (loopSlots != null)
+                if (savedLoopLocals != null)
                 {
-                    for (var i = 0; i < loopSlots.Count; i++) _locals.Remove(loopSlots[i].Parameter);
+                    for (var i = savedLoopLocals.Count - 1; i >= 0; i--)
+                    {
+                        var (p, had, prev) = savedLoopLocals[i];
+                        if (had) _locals[p] = prev!;
+                        else _locals.Remove(p);
+                    }
                 }
 
-                _outerLocalParams.RemoveAt(_outerLocalParams.Count - 1);
                 if (hadPrevious) _locals[itemParam] = previousLocal!;
                 else _locals.Remove(itemParam);
             }
         }
 
-        private List<Slot>? FindUnloadedDirectSlots(Expression root)
+        private List<(ParameterExpression Param, bool HadPrev, LocalBuilder? Prev)>? PrepareLoopBodyLocals(Expression root)
         {
-            // Fast check: are there any non-nullable value-type slots not yet in _locals?
             var hasCandidates = false;
             for (var i = 0; i < _slots.Count; i++)
             {
                 var s = _slots[i];
-                if (!_locals.ContainsKey(s.Parameter) && s.Type.IsValueType && Nullable.GetUnderlyingType(s.Type) == null)
+                if (IsMutableValueType(s.Type) ||
+                    (!_locals.ContainsKey(s.Parameter) && s.Type.IsValueType && Nullable.GetUnderlyingType(s.Type) == null))
                 {
                     hasCandidates = true;
                     break;
+                }
+            }
+
+            if (!hasCandidates)
+            {
+                for (var i = 0; i < _outerLocalParams.Count; i++)
+                {
+                    if (IsMutableValueType(_outerLocalParams[i].Type))
+                    {
+                        hasCandidates = true;
+                        break;
+                    }
                 }
             }
 
@@ -914,17 +933,32 @@ namespace BetterRulesEngine
 
             var collector = new DirectParameterCollector();
             collector.Visit(root);
-            List<Slot>? found = null;
+            List<(ParameterExpression, bool, LocalBuilder?)>? saved = null;
+
             for (var i = 0; i < _slots.Count; i++)
             {
                 var s = _slots[i];
-                if (!_locals.ContainsKey(s.Parameter) && collector.Used.Contains(s.Parameter))
-                {
-                    (found ??= new List<Slot>()).Add(s);
-                }
+                if (!collector.Used.Contains(s.Parameter)) continue;
+                var isMutable = IsMutableValueType(s.Type);
+                var had = _locals.TryGetValue(s.Parameter, out var prev);
+                if (!isMutable && had) continue;
+                (saved ??= new List<(ParameterExpression, bool, LocalBuilder?)>()).Add((s.Parameter, had, prev));
+                UnpackSlot(s);
             }
 
-            return found;
+            for (var i = 0; i < _outerLocalParams.Count; i++)
+            {
+                var outer = _outerLocalParams[i];
+                if (!IsMutableValueType(outer.Type) || !collector.Used.Contains(outer)) continue;
+                if (!_locals.TryGetValue(outer, out var prev)) continue;
+                (saved ??= new List<(ParameterExpression, bool, LocalBuilder?)>()).Add((outer, true, prev));
+                var copy = _il.DeclareLocal(outer.Type);
+                _il.Emit(OpCodes.Ldloc, prev);
+                _il.Emit(OpCodes.Stloc, copy);
+                _locals[outer] = copy;
+            }
+
+            return saved;
         }
 
         private sealed class DirectParameterCollector : ExpressionVisitor
