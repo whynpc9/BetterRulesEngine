@@ -28,9 +28,11 @@ public class RuleEngineTests
 
     /// <summary>CVE-2026-144615: before System.Linq.Dynamic.Core 1.8.0, these ran and changed the caller's data.</summary>
     [Theory]
-    [InlineData("tags.TryAdd(\"b\", 1)")]
     [InlineData("tags.Remove(\"a\")")]
+#if !NETFRAMEWORK // which does not have these methods
+    [InlineData("tags.TryAdd(\"b\", 1)")]
     [InlineData("tags.EnsureCapacity(100) > 0")]
+#endif
     public void Expressions_cannot_change_a_dictionary(string expression)
     {
         var tags = new Dictionary<string, int> { ["a"] = 1 };
@@ -269,6 +271,8 @@ public class RuleEngineTests
 
     private sealed class CountingAction : IRuleAction
     {
+        public void Validate(ActionValidationContext context) { }
+
         public ValueTask<object> ExecuteAsync(ActionContext context) =>
             new(context.Arguments.Get<int>("by") + context.Evaluate<int>(context.Arguments.Get<string>("what")));
     }

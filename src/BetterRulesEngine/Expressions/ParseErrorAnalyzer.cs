@@ -15,7 +15,8 @@ namespace BetterRulesEngine
         // The parser only reports names as part of its messages.
         private static readonly Regex UnknownMember =
             new Regex(@"^No (?:property or field|applicable method) '(?<name>\w+)' exists in type '(?<type>.+)'$");
-        private static readonly Regex UnknownSequenceMethod = new Regex(@"^No generic method '(?<name>\w+)' on type ");
+        // The second form is that of .NET Framework.
+        private static readonly Regex UnknownSequenceMethod = new Regex(@"^No (?:generic method '(?<name>\w+)'|method '(?<name>\w+)' exists) on type ");
         private static readonly Regex UnknownRoot = new Regex(@"^(?:Type '(?<name>\w+)[^']*' not found|Unknown identifier '(?<name>\w+)')$");
 
         private static readonly string[] SequenceMethods =

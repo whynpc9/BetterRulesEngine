@@ -221,10 +221,13 @@ namespace BetterRulesEngine
         {
             _names = names;
             _types = types;
-            var hash = new HashCode();
-            foreach (var name in names) hash.Add(name);
-            foreach (var type in types) hash.Add(type);
-            _hashCode = hash.ToHashCode();
+            unchecked
+            {
+                var hash = 17;
+                foreach (var name in names) hash = hash * 31 + name.GetHashCode();
+                foreach (var type in types) hash = hash * 31 + type.GetHashCode();
+                _hashCode = hash;
+            }
         }
 
         /// <summary>Compares without the need to create a shape first.</summary>

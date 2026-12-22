@@ -10,6 +10,7 @@ namespace BetterRulesEngine
     /// thrown here is not caught, and ends the execution. While a rule runs that was chained with EvaluateRule, it
     /// ends that rule only and becomes the error of the action.
     /// </para>
+    /// <para>Both methods are optional, except on netstandard2.0, which has no default implementations: leave them empty there.</para>
     /// </summary>
     public interface IRuleObserver
     {
@@ -17,10 +18,18 @@ namespace BetterRulesEngine
         /// A top-level rule was evaluated, whatever its status. Its child rules are in <see cref="RuleResult.Children"/>.
         /// Not called for a rule that throws because of <see cref="RuleEngineOptions.ThrowOnError"/>.
         /// </summary>
+#if NETSTANDARD2_0
+        void OnRuleEvaluated(RuleEvent evaluated);
+#else
         void OnRuleEvaluated(RuleEvent evaluated) { }
+#endif
 
         /// <summary>An action of a rule, or of one of its child rules, returned or failed.</summary>
+#if NETSTANDARD2_0
+        void OnActionExecuted(RuleEvent executed);
+#else
         void OnActionExecuted(RuleEvent executed) { }
+#endif
     }
 
     public readonly struct RuleEvent
@@ -64,7 +73,8 @@ namespace BetterRulesEngine
             foreach (var observer in observers) observer.OnActionExecuted(executed);
         }
 
-        private static TimeSpan GetElapsed(long started) => TimeSpan.FromSeconds(
-            (System.Diagnostics.Stopwatch.GetTimestamp() - started) / (double)System.Diagnostics.Stopwatch.Frequency);
+        // Not TimeSpan.FromSeconds: on .NET Framework it rounds to milliseconds.
+        private static TimeSpan GetElapsed(long started) => TimeSpan.FromTicks((long)(
+            (System.Diagnostics.Stopwatch.GetTimestamp() - started) * ((double)TimeSpan.TicksPerSecond / System.Diagnostics.Stopwatch.Frequency)));
     }
 }

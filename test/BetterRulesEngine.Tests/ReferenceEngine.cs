@@ -42,7 +42,7 @@ internal static class ReferenceEngine
         return last;
     }
 
-    private static ReWorkflow[] ParseReference(string json) => json.TrimStart().StartsWith('[')
+    private static ReWorkflow[] ParseReference(string json) => json.TrimStart().StartsWith("[")
         ? JsonSerializer.Deserialize<ReWorkflow[]>(json)
         : [JsonSerializer.Deserialize<ReWorkflow>(json)];
 
@@ -74,7 +74,7 @@ internal static class ReferenceEngine
         {
             var result = context.GetContext<string>("template");
             if (string.IsNullOrWhiteSpace(result)) return new("");
-            foreach (var match in Regex.Matches(result, "{.+?}").Select(m => m.Value).Distinct())
+            foreach (var match in Regex.Matches(result, "{.+?}").Cast<Match>().Select(m => m.Value).Distinct())
             {
                 var parts = match.Replace("{", "").Replace("}", "").Split(':');
                 var value = parser.Evaluate<object>(parts[0], parameters);

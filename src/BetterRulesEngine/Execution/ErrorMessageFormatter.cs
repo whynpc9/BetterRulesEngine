@@ -56,7 +56,8 @@ namespace BetterRulesEngine
             var properties = new Dictionary<string, PropertyInfo>();
             foreach (var property in type.GetProperties().Where(p => p.GetIndexParameters().Length == 0))
             {
-                properties.TryAdd(property.GetCustomAttribute<JsonPropertyNameAttribute>()?.Name ?? property.Name, property);
+                var name = property.GetCustomAttribute<JsonPropertyNameAttribute>()?.Name ?? property.Name;
+                if (!properties.ContainsKey(name)) properties.Add(name, property);
             }
 
             return properties;

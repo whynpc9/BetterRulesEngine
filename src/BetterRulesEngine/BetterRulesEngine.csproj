@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>netstandard2.1</TargetFramework>
+    <TargetFrameworks>netstandard2.0;netstandard2.1</TargetFrameworks>
     <Version>0.1.0</Version>
     <Description>A fast, developer-friendly rules engine that runs existing microsoft/RulesEngine workflow configurations.</Description>
     <Authors>BetterRulesEngine contributors</Authors>

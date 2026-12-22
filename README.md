@@ -1,7 +1,8 @@
 # BetterRulesEngine
 
 Runs existing [microsoft/RulesEngine](https://github.com/microsoft/RulesEngine) workflow configurations, faster and
-behind a simpler API. Targets `netstandard2.1`.
+behind a simpler API. Targets `netstandard2.0` and `netstandard2.1`, so it also
+runs on .NET Framework.
 
 ## Rules from a table or an editor
 
@@ -160,6 +161,15 @@ shown here, although the engine itself ignores case.
 
 A decision table of 20 rows with three conditions each, where the 14th row is the first match, takes 0.6 µs.
 
+The same on .NET Framework 4.8, where the decision table takes 1.0 µs:
+
+| | RulesEngine 6.0.1 | BetterRulesEngine |
+|---|---:|---:|
+| Comparisons | 16.6 µs, 49 KB | 1.6 µs, 6 KB |
+| Nested lambdas, `Any(i => ...)` | 71 µs, 76 KB | 11.9 µs, 6 KB |
+| Rules with an output expression | 42 µs, 118 KB | 7.0 µs, 7 KB |
+| New engine and first run | 23 ms | 13 ms |
+
 The first run is dominated by parsing and compiling expressions, which both engines have to do. RulesEngine
 versions from 5.0.1 to 6.0.0 also recompile action expressions on every execution, which takes milliseconds per run.
 
@@ -216,7 +226,8 @@ var options = new RuleEngineOptions()
 ```
 
 - `IRuleAction`: what happens after a rule. Expressions evaluated through the context are compiled once. Implement
-  `Validate` to have `engine.Validate` check the action's configuration.
+  `Validate` to have `engine.Validate` check the action's configuration. On .NET Framework, `Validate` and both methods
+  of `IRuleObserver` are required, but may be empty.
 - `IExpressionLanguage`: text to expression tree. Compilation, caching and params come from the engine.
 - `IInputAdapter`: input conversion. `ExpandoObject` is supported out of the box.
 - `ExpressionCompiler`: expression tree to delegate.
