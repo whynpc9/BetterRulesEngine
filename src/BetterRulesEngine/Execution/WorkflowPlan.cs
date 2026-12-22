@@ -288,10 +288,12 @@ namespace BetterRulesEngine
         {
             if (error is RuleExpressionException || _assign == null) return ErrorCause.Of(error);
             var assignments = _assignments!;
+            // Once the params are counted, the one that failed is known, and it is the only one that is run again.
+            var computed = _progressSlot < 0 ? (int?)null : frame[_progressSlot] as int? ?? 0;
+            var failed = computed is int done && done < assignments.Count ? done : assignments.Count == 1 ? 0 : -1;
             if (_builder.Options.ExplainErrors && TracedExpression.IsWorthRepeating(error))
             {
                 var traced = _traced ??= assignments.Select((a, i) => TracedExpression.Create(_params[i].Expression ?? "", a.Item2, a.Item1.Type, _allSlots!)).ToArray();
-                var computed = _progressSlot < 0 ? (int?)null : frame[_progressSlot] as int? ?? 0;
                 frame = (object?[])frame.Clone();
                 for (var i = 0; i < traced.Length; i++)
                 {
@@ -300,12 +302,13 @@ namespace BetterRulesEngine
                     var run = traced[i]?.Run(frame);
                     if (run == null || run.Error != null && !run.Repeats(error)) break;
                     if (run.Error != null) return new ErrorCause(error, _params[i].Expression, run.Failure, _params[i].Name);
+                    if (computed != null) break; // it succeeded this time, and the params after it were never reached
                     frame[index] = run.Value;
                 }
             }
 
-            return assignments.Count == 1
-                ? new ErrorCause(error, _params[0].Expression, null, _params[0].Name)
+            return failed >= 0
+                ? new ErrorCause(error, _params[failed].Expression, null, _params[failed].Name)
                 : new ErrorCause(error, null);
         }
 

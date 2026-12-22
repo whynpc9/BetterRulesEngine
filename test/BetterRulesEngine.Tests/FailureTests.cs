@@ -169,6 +169,22 @@ public class FailureTests
     }
 
     [Fact]
+    public void Params_after_the_one_that_failed_are_not_run()
+    {
+        Probe.Calls = 0;
+        var workflow = new Workflow
+        {
+            WorkflowName = "W",
+            Rules = [new Rule("R", "true") { LocalParams = [new() { Name = "a", Expression = "Probe.FailOnce()" }, new() { Name = "b", Expression = "Probe.FailOnce()" }] }],
+        };
+        var error = Assert.IsType<RuleException>(Engine(true, workflow).Evaluate("W")["R"].Exception);
+        Assert.Equal("Error while executing scoped params for rule `R` - param `a`: boom", error.Message);
+        Assert.Equal("Probe.FailOnce()", error.Expression);
+        Assert.Null(error.Failure);
+        Assert.Equal(2, Probe.Calls);
+    }
+
+    [Fact]
     public void A_failed_global_param_is_named_on_every_rule()
     {
         var workflow = new Workflow
