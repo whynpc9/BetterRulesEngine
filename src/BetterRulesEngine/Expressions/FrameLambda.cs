@@ -55,9 +55,9 @@ namespace BetterRulesEngine
         /// <summary>Compiles params that may refer to earlier ones, storing each value in its slot in order.</summary>
         public static Action<object?[]> CompileAssignments(
             IReadOnlyList<(Slot Slot, Expression Value)> assignments, IReadOnlyList<Slot> slots, Func<LambdaExpression, Delegate> compiler,
-            int progressIndex = -1)
+            int progressIndex = -1, int madeBefore = 0)
         {
-            // If progressIndex is not negative, that element of the frame counts the assignments made so far.
+            // If progressIndex is not negative, that element of the frame counts the assignments made so far, madeBefore included.
             var builder = new FrameLambda(slots, compiler);
             var steps = assignments.SelectMany((a, i) =>
             {
@@ -66,7 +66,7 @@ namespace BetterRulesEngine
                     Expression.Convert(builder.Rewrite(a.Value), typeof(object)));
                 return progressIndex < 0
                     ? new[] { assign }
-                    : new[] { assign, Expression.Assign(Expression.ArrayAccess(builder._frame, Expression.Constant(progressIndex)), Expression.Constant(i + 1, typeof(object))) };
+                    : new[] { assign, Expression.Assign(Expression.ArrayAccess(builder._frame, Expression.Constant(progressIndex)), Expression.Constant(madeBefore + i + 1, typeof(object))) };
             });
             var lambda = Expression.Lambda<Action<object?[]>>(Expression.Block(typeof(void), steps), builder._frame);
             return (Action<object?[]>)compiler(lambda);

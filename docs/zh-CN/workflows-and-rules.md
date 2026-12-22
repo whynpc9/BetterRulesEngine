@@ -37,14 +37,14 @@ var engine2 = RuleEngine.FromJson(json, options);
 |---|---|---|
 | `RuleName` | `string` | 必填。在同一层级的启用规则中必须唯一。 |
 | `Enabled` | `bool` | 默认 `true`。设为 `false` 的规则会被完全忽略。 |
-| `Guard` | `string?` | 可选的前置布尔表达式，在 `Expression`（以及 `LocalParams`/子规则）之前求值；若为 `false` 则规则状态为 `Skipped`。 |
+| `Guard` | `string?` | 可选的前置布尔表达式，在 `Expression`、子规则以及它未用到的 `LocalParams` 之前求值；若为 `false` 则规则状态为 `Skipped`。 |
 | `Expression` | `string?` | 叶子规则的布尔条件（未设置 `Operator` 时必填）。 |
 | `Operator` | `string?` | `"And"`、`"AndAlso"`、`"Or"` 或 `"OrElse"`（不区分大小写），用于组合子规则 `Rules`。 |
 | `Rules` | `IEnumerable<Rule>?` | 由 `Operator` 组合的子规则列表。 |
 | `Message` | `string?` | 规则**通过**时计算的模板文本（支持 `{expr}` 与 `{expr:format}`），写入 `RuleResult.Message`。 |
 | `Output` | `string?` | 规则**通过**时计算的表达式，结果写入 `RuleResult.Output`。不可与 `Actions.OnSuccess` 同时设置。 |
 | `ErrorMessage` | `string?` | 规则**未通过**时填充的文本，写入 `RuleResult.ErrorMessage`（支持 `$(input)` 与 `$(input.Property)` 占位符）。 |
-| `LocalParams` | `IEnumerable<ScopedParam>?` | 局部命名参数，对当前规则的 `Expression`、子规则、`Message`、`Output` 与动作均可见。 |
+| `LocalParams` | `IEnumerable<ScopedParam>?` | 局部命名参数，对当前规则的 `Guard`、`Expression`、子规则、`Message`、`Output` 与动作均可见。 |
 | `Actions` | `RuleActions?` | `OnSuccess` 与 `OnFailure` 动作，在 `ExecuteAsync` / `ExecuteRuleAsync` 时触发。 |
 | `RuleExpressionType` | `string` | 表达式语言名称（默认 `"LambdaExpression"`；JSON 中也兼容旧版数字 `0`）。 |
 | `SuccessEvent` | `string?` | 可选标识字符串，保留在 `RuleResult.Rule.SuccessEvent` 上。 |
@@ -68,6 +68,23 @@ var engine2 = RuleEngine.FromJson(json, options);
 - 规则状态为 `RuleStatus.Skipped`。
 - `Expression`、`Message` 和 `Output` 都不会被执行。
 - 被跳过的规则**不会**出现在 `result.Failed` 中。
+
+守卫同样会保护规则的 `LocalParams`，并且自身也可以引用它们。只有守卫直接或间接用到的参数会在守卫之前计算，其余参数在守卫通过后才计算。下面的规则会先计算 `lineCount`，而 `average` 永远不会除以零：
+
+```json
+{
+  "RuleName": "HighAverageLine",
+  "LocalParams": [
+    { "Name": "lineCount", "Expression": "order.Lines.Count" },
+    { "Name": "average", "Expression": "order.Total / lineCount" }
+  ],
+  "Guard": "lineCount > 0",
+  "Expression": "average > 100m",
+  "Message": "Average line price {average:F2} exceeds the limit"
+}
+```
+
+规则被跳过时，未计算的参数在 `ruleResult.Inputs` 中为 `null`。`ExecuteAsync` 对被跳过的规则也会执行 `Actions.OnFailure` 动作，该动作看到的这些参数同样为 `null`。
 
 ### 输出表达式（`Output`）
 
@@ -117,7 +134,7 @@ var rule = new Rule("LoyaltyDiscount", "customer.Points >= 1000")
 使用命名参数避免重复计算复杂子表达式：
 
 - **`GlobalParams`**（配置在 `Workflow` 上）：每次工作流执行**仅计算一次**（而非每条规则重复计算），对工作流中的所有规则、决策表单元格和动作可见。后面的参数可以引用前面定义的参数。
-- **`LocalParams`**（配置在 `Rule` 上）：针对该规则计算，对其 `Expression`、子规则、`Message`、`Output` 与动作可见。
+- **`LocalParams`**（配置在 `Rule` 上）：针对该规则计算，对其 `Guard`、`Expression`、子规则、`Message`、`Output` 与动作可见。后面的参数可以引用前面定义的参数。[`Guard`](#前置守卫guard) 未用到的参数仅在守卫通过后才计算。
 
 ```json
 {

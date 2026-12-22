@@ -72,7 +72,10 @@ namespace BetterRulesEngine
             internal set => GetDetails().OutputException = value;
         }
 
-        /// <summary>The inputs, global params and local params the rule could see.</summary>
+        /// <summary>
+        /// The inputs, global params and local params the rule could see. Local params that were not computed, because
+        /// the rule was skipped or failed before, are null.
+        /// </summary>
         public IReadOnlyDictionary<string, object?> Inputs
         {
             get

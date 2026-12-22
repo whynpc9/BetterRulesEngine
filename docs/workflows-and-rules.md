@@ -37,14 +37,14 @@ Every `Rule` supports the following properties:
 |---|---|---|
 | `RuleName` | `string` | Required. Must be unique among enabled siblings. |
 | `Enabled` | `bool` | Default `true`. Disabled rules are ignored completely. |
-| `Guard` | `string?` | Optional boolean expression checked before `Expression` (and before `LocalParams` / children). If `false`, the rule is `Skipped`. |
+| `Guard` | `string?` | Optional boolean expression checked before `Expression`, child rules, and any `LocalParams` it does not use. If `false`, the rule is `Skipped`. |
 | `Expression` | `string?` | Boolean condition for leaf rules (required when `Operator` is not set). |
 | `Operator` | `string?` | `"And"`, `"AndAlso"`, `"Or"`, or `"OrElse"` (case-insensitive) to combine child `Rules`. |
 | `Rules` | `IEnumerable<Rule>?` | Child rules combined by `Operator`. |
 | `Message` | `string?` | Template evaluated when the rule **passes** (`{expr}` and `{expr:format}`), stored in `RuleResult.Message`. |
 | `Output` | `string?` | Expression evaluated when the rule **passes**, stored in `RuleResult.Output`. Cannot be combined with `Actions.OnSuccess`. |
 | `ErrorMessage` | `string?` | Text populated in `RuleResult.ErrorMessage` when the rule **fails** (`$(input)` and `$(input.Property)` placeholders). |
-| `LocalParams` | `IEnumerable<ScopedParam>?` | Named expressions visible to this rule's `Expression`, child rules, `Message`, `Output`, and actions. |
+| `LocalParams` | `IEnumerable<ScopedParam>?` | Named expressions visible to this rule's `Guard`, `Expression`, child rules, `Message`, `Output`, and actions. |
 | `Actions` | `RuleActions?` | `OnSuccess` and `OnFailure` actions executed by `ExecuteAsync` / `ExecuteRuleAsync`. |
 | `RuleExpressionType` | `string` | Expression language name (default `"LambdaExpression"`; numeric `0` is also accepted in JSON). |
 | `SuccessEvent` | `string?` | Optional string preserved on `RuleResult.Rule.SuccessEvent`. |
@@ -68,6 +68,23 @@ When `Guard` evaluates to `false`:
 - The rule's `Status` is `RuleStatus.Skipped`.
 - `Expression`, `Message`, and `Output` are not evaluated.
 - Skipped rules are **not** included in `result.Failed`.
+
+A guard also protects the rule's `LocalParams`, and can use them itself. Only the params the guard uses, directly or through other params, are computed before it; the rest are computed once it has passed. In this rule, `lineCount` is computed first, and `average` never divides by zero:
+
+```json
+{
+  "RuleName": "HighAverageLine",
+  "LocalParams": [
+    { "Name": "lineCount", "Expression": "order.Lines.Count" },
+    { "Name": "average", "Expression": "order.Total / lineCount" }
+  ],
+  "Guard": "lineCount > 0",
+  "Expression": "average > 100m",
+  "Message": "Average line price {average:F2} exceeds the limit"
+}
+```
+
+If the rule is skipped, the params that were not computed are `null` in `ruleResult.Inputs`. An `Actions.OnFailure` action, which `ExecuteAsync` also runs for skipped rules, sees them as `null` too.
 
 ### Computing Values (`Output`)
 
@@ -117,7 +134,7 @@ Control short-circuiting with `RuleEngineOptions.NestedRuleExecutionMode`:
 Avoid repeating complex sub-expressions by defining named parameters:
 
 - **`GlobalParams`** (on `Workflow`): Evaluated **once per workflow execution** (not once per rule) and visible to every rule, decision table cell, and action in the workflow. Later params can reference earlier ones.
-- **`LocalParams`** (on `Rule`): Evaluated for that rule and visible to its `Expression`, child rules, `Message`, `Output`, and actions.
+- **`LocalParams`** (on `Rule`): Evaluated for that rule and visible to its `Guard`, `Expression`, child rules, `Message`, `Output`, and actions. Later params can reference earlier ones. Params that the [`Guard`](#guards-guard) does not use are evaluated only if it passes.
 
 ```json
 {

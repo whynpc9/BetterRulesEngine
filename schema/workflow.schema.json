@@ -118,7 +118,7 @@
         "RuleName": { "description": "Unique among its siblings.", "type": "string", "pattern": "\\S" },
         "Enabled": { "type": "boolean", "default": true },
         "Guard": {
-          "description": "Whether the rule applies at all, e.g. order.Lines != null. If false, the rule is skipped.",
+          "description": "Whether the rule applies at all, e.g. order.Lines != null. If false, the rule is skipped. Only the LocalParams it uses are computed before it.",
           "type": ["string", "null"]
         },
         "Expression": {
@@ -143,7 +143,7 @@
         },
         "Rules": { "type": ["array", "null"], "items": { "$ref": "#/definitions/Rule" } },
         "LocalParams": {
-          "description": "Values computed before the rule and visible to its expressions, child rules and actions.",
+          "description": "Values computed before the rule's Expression and visible to its expressions, child rules and actions. Those the Guard does not use are only computed once it has passed.",
           "type": ["array", "null"],
           "items": { "$ref": "#/definitions/ScopedParam" }
         },

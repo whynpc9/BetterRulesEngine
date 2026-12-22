@@ -218,29 +218,37 @@ namespace BetterRulesEngine
         }
     }
 
-    /// <summary>Global or local params, and the scope that results from adding them to the outer one.</summary>
+    /// <summary>
+    /// Global or local params, and the scope that results from adding them to the outer one. If a guard is given, the
+    /// params it needs run first, and the others separately, so that the guard can protect them.
+    /// </summary>
     internal sealed class ParamsProgram
     {
         private readonly PlanBuilder _builder;
         private readonly IExpressionLanguage _language;
         private readonly ScopedParam[] _params;
         private readonly Func<ExpressionScope> _outer;
+        private readonly string? _guard;
         private readonly int _firstSlot;
         private readonly int _progressSlot; // how many params have been computed, so that one that was null is not run again
         private readonly object _bindLock = new object();
         private volatile ExpressionScope? _scope;
-        private List<(Slot, System.Linq.Expressions.Expression)>? _assignments;
+        private List<(Slot Slot, System.Linq.Expressions.Expression Value, ScopedParam Param)>? _assignments; // in the order they run
+        private int _guardCount; // how many of them, from the first, the guard needs
+        private bool _guardNeedsInvalid; // the guard uses the param that _error is about, or one after it
         private List<Slot>? _allSlots; // including outer ones hidden by a param, which may be computed from them
         private RuleExpressionException? _error;
-        private volatile Action<object?[]>? _assign;
+        private volatile Action<object?[]>? _assignForGuard;
+        private volatile Action<object?[]>? _assign; // the params that the guard does not need
         private volatile TracedExpression?[]? _traced; // created by the first failure
 
-        public ParamsProgram(PlanBuilder builder, string language, ScopedParam[] parameters, Func<ExpressionScope> outer)
+        public ParamsProgram(PlanBuilder builder, string language, ScopedParam[] parameters, Func<ExpressionScope> outer, string? guard = null)
         {
             _builder = builder;
             _language = builder.Options.Languages[language];
             _params = parameters;
             _outer = outer;
+            _guard = parameters.Length == 0 ? null : guard;
             _firstSlot = builder.Reserve(parameters.Length);
             _progressSlot = builder.Options.ExplainErrors && parameters.Length > 1 ? builder.Reserve(1) : -1;
         }
@@ -259,23 +267,50 @@ namespace BetterRulesEngine
         public RuleExpressionException? Declare(ReferenceCollector references)
         {
             _ = Scope;
-            foreach (var (slot, value) in _assignments!) references.AddParam(slot, value);
+            foreach (var (slot, value, _) in _assignments!) references.AddParam(slot, value);
             return _error;
         }
 
+        /// <summary>Compiles all params, also those the guard needs.</summary>
         public void Compile()
         {
             if (_assign != null) return;
+            if (_guard != null) CompileForGuard();
             _ = Scope;
-            if (_error != null) throw new RuleExpressionException(_error.Expression, _error.InnerException!);
+            if (_error != null) throw InvalidParam();
             lock (_bindLock)
             {
-                _assign ??= _params.Length == 0
-                    ? _ => { }
-                    : FrameLambda.CompileAssignments(_assignments!, _allSlots!, _builder.Options.ExpressionCompiler, _progressSlot);
+                _assign ??= CompileRange(_guardCount, _assignments!.Count);
             }
         }
 
+        private void CompileForGuard()
+        {
+            if (_assignForGuard != null) return;
+            _ = Scope;
+            if (_guardNeedsInvalid) throw InvalidParam();
+            lock (_bindLock)
+            {
+                _assignForGuard ??= CompileRange(0, _guardCount);
+            }
+        }
+
+        private RuleExpressionException InvalidParam() => new RuleExpressionException(_error!.Expression, _error.InnerException!);
+
+        private Action<object?[]> CompileRange(int first, int end) => first == end
+            ? _ => { }
+            : FrameLambda.CompileAssignments(_assignments!.Skip(first).Take(end - first).Select(a => (a.Slot, a.Value)).ToList(),
+                _allSlots!, _builder.Options.ExpressionCompiler, _progressSlot, first);
+
+        /// <summary>Computes the params that the guard needs. The others are left null until <see cref="Run"/>.</summary>
+        public void RunForGuard(object?[] frame)
+        {
+            if (_guard == null) return;
+            CompileForGuard();
+            _assignForGuard!(frame);
+        }
+
+        /// <summary>Computes the params, except those that <see cref="RunForGuard"/> already has.</summary>
         public void Run(object?[] frame)
         {
             if (_params.Length == 0 && _scope != null) return;
@@ -283,32 +318,34 @@ namespace BetterRulesEngine
             _assign!(frame);
         }
 
-        /// <summary>Finds the param that made <see cref="Run"/> throw, and why.</summary>
-        public ErrorCause Explain(object?[] frame, Exception error)
+        /// <summary>Finds the param that made <see cref="Run"/>, or <see cref="RunForGuard"/>, throw, and why.</summary>
+        public ErrorCause Explain(object?[] frame, Exception error, bool forGuard = false)
         {
-            if (error is RuleExpressionException || _assign == null) return ErrorCause.Of(error);
+            if (error is RuleExpressionException || (forGuard ? _assignForGuard : _assign) == null) return ErrorCause.Of(error);
             var assignments = _assignments!;
+            var first = forGuard ? 0 : _guardCount;
+            var end = forGuard ? _guardCount : assignments.Count;
             // Once the params are counted, the one that failed is known, and it is the only one that is run again.
             var computed = _progressSlot < 0 ? (int?)null : frame[_progressSlot] as int? ?? 0;
-            var failed = computed is int done && done < assignments.Count ? done : assignments.Count == 1 ? 0 : -1;
+            var failed = computed is int done && done < end ? done : end - first == 1 ? first : -1;
             if (_builder.Options.ExplainErrors && TracedExpression.IsWorthRepeating(error))
             {
-                var traced = _traced ??= assignments.Select((a, i) => TracedExpression.Create(_params[i].Expression ?? "", a.Item2, a.Item1.Type, _allSlots!)).ToArray();
+                var traced = _traced ??= assignments.Select(a => TracedExpression.Create(a.Param.Expression ?? "", a.Value, a.Slot.Type, _allSlots!)).ToArray();
                 frame = (object?[])frame.Clone();
-                for (var i = 0; i < traced.Length; i++)
+                for (var i = first; i < end; i++)
                 {
-                    var index = assignments[i].Item1.Index;
-                    if (computed is int count ? i < count : frame[index] != null) continue; // it had been computed before the error
+                    var (slot, _, param) = assignments[i];
+                    if (computed is int count ? i < count : frame[slot.Index] != null) continue; // it had been computed before the error
                     var run = traced[i]?.Run(frame);
                     if (run == null || run.Error != null && !run.Repeats(error)) break;
-                    if (run.Error != null) return new ErrorCause(error, _params[i].Expression, run.Failure, _params[i].Name);
+                    if (run.Error != null) return new ErrorCause(error, param.Expression, run.Failure, param.Name);
                     if (computed != null) break; // it succeeded this time, and the params after it were never reached
-                    frame[index] = run.Value;
+                    frame[slot.Index] = run.Value;
                 }
             }
 
             return failed >= 0
-                ? new ErrorCause(error, _params[failed].Expression, null, _params[failed].Name)
+                ? new ErrorCause(error, assignments[failed].Param.Expression, null, assignments[failed].Param.Name)
                 : new ErrorCause(error, null);
         }
 
@@ -319,7 +356,7 @@ namespace BetterRulesEngine
                 if (_scope != null) return;
                 var outer = _outer();
                 var slots = outer.Slots.ToList();
-                var assignments = new List<(Slot, System.Linq.Expressions.Expression)>();
+                var assignments = new List<(Slot, System.Linq.Expressions.Expression, ScopedParam)>();
                 var scope = CreateScope(slots, outer.Conditions);
                 for (var i = 0; i < _params.Length; i++)
                 {
@@ -327,10 +364,8 @@ namespace BetterRulesEngine
                     {
                         var value = scope.Parse(_params[i].Expression, null);
                         var slot = new Slot(_params[i].Name, value.Type, _firstSlot + i);
-                        assignments.Add((slot, value));
-                        // An inner param hides an outer one of the same name.
-                        slots = slots.Where(s => !string.Equals(s.Name, slot.Name, _builder.Options.CaseSensitive
-                            ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase)).Append(slot).ToList();
+                        assignments.Add((slot, value, _params[i]));
+                        slots = AddAndHide(slots, slot);
                         scope = CreateScope(slots);
                     }
                     catch (Exception ex)
@@ -342,11 +377,56 @@ namespace BetterRulesEngine
                     }
                 }
 
-                _assignments = assignments;
+                _assignments = _guard == null ? assignments : MoveForGuard(assignments, scope);
                 if (assignments.Count > 0) _allSlots = outer.Slots.Concat(assignments.Select(a => a.Item1)).ToList();
                 _scope = scope;
             }
         }
+
+        /// <summary>Puts the params that the guard uses, directly or through others, before the rest.</summary>
+        private List<(Slot, System.Linq.Expressions.Expression, ScopedParam)> MoveForGuard(
+            List<(Slot Slot, System.Linq.Expressions.Expression Value, ScopedParam Param)> assignments, ExpressionScope scope)
+        {
+            // An invalid param and those after it have no type, but the guard may still name them, and must then not be
+            // taken to mean something else, such as an input they hide.
+            var unknown = new List<Slot>();
+            if (_error != null)
+            {
+                var slots = scope.Slots.ToList();
+                foreach (var param in _params.Skip(assignments.Count).Where(p => !string.IsNullOrWhiteSpace(p.Name)))
+                {
+                    unknown.Add(new Slot(param.Name, typeof(object), -1)); // only parsed with, and never compiled
+                    slots = AddAndHide(slots, unknown[unknown.Count - 1]);
+                }
+
+                scope = CreateScope(slots);
+            }
+
+            HashSet<System.Linq.Expressions.ParameterExpression> needed;
+            try
+            {
+                needed = FrameLambda.FreeVariables.Of(scope.Parse(_guard, typeof(bool))).Free;
+            }
+            catch (RuleExpressionException)
+            {
+                _guardNeedsInvalid = _error != null; // else it is the guard that is invalid, which is reported when it is compiled
+                return assignments;
+            }
+
+            _guardNeedsInvalid = unknown.Any(s => needed.Contains(s.Parameter));
+            // A param only uses earlier ones, so going back finds them all.
+            for (var i = assignments.Count - 1; i >= 0; i--)
+            {
+                if (needed.Contains(assignments[i].Slot.Parameter)) needed.UnionWith(FrameLambda.FreeVariables.Of(assignments[i].Value).Free);
+            }
+
+            _guardCount = assignments.Count(a => needed.Contains(a.Slot.Parameter));
+            return assignments.OrderBy(a => needed.Contains(a.Slot.Parameter) ? 0 : 1).ToList(); // which keeps their order otherwise
+        }
+
+        /// <summary>An inner param hides an outer one of the same name.</summary>
+        private List<Slot> AddAndHide(List<Slot> slots, Slot added) => slots.Where(s => !string.Equals(s.Name, added.Name,
+            _builder.Options.CaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase)).Append(added).ToList();
 
         private ExpressionScope CreateScope(IReadOnlyList<Slot> slots, ConditionCache? conditions = null) =>
             new ExpressionScope(_builder.Options, _language, _builder.Types, slots, conditions);
@@ -367,8 +447,9 @@ namespace BetterRulesEngine
         {
             _options = builder.Options;
             Node = node;
-            _locals = new ParamsProgram(builder, node.Language, node.LocalParams, outer);
-            _guard = string.IsNullOrWhiteSpace(node.Rule.Guard) ? null : new LazyCondition(_locals, node.Rule.Guard);
+            var guard = string.IsNullOrWhiteSpace(node.Rule.Guard) ? null : node.Rule.Guard;
+            _locals = new ParamsProgram(builder, node.Language, node.LocalParams, outer, guard);
+            _guard = guard == null ? null : new LazyCondition(_locals, guard);
             _condition = new LazyCondition(_locals, node.Rule.Expression);
             _children = node.Children.Select(c => new RuleProgram(builder, c, () => _locals.Scope)).ToArray();
         }
@@ -380,25 +461,12 @@ namespace BetterRulesEngine
 
         public RuleResult Evaluate(object?[] frame, CancellationToken cancellationToken)
         {
-            try
-            {
-                _locals.Run(frame);
-            }
-            catch (RuleExpressionException ex)
-            {
-                return CompileFault(frame, ex);
-            }
-            catch (Exception ex)
-            {
-                return Fault(frame, _locals.Explain(frame, ex).ToException($"Error while executing scoped params for rule `{Node.Rule.RuleName}`", Node.Rule.RuleName));
-            }
+            if (_guard != null && CheckGuard(_guard, frame, cancellationToken) is { } ended) return ended;
+            if (RunLocals(frame, false) is { } fault) return fault;
 
             RuleResult result;
-            var current = _guard;
             try
             {
-                if (_guard != null && !_guard.Get()(frame)) return Result(RuleStatus.Skipped, frame);
-                current = _condition;
                 result = Node.Operator != RuleOperator.None
                     ? EvaluateChildren(frame, cancellationToken)
                     : Result(_condition.Get()(frame) ? RuleStatus.Passed : RuleStatus.Failed, frame);
@@ -413,11 +481,52 @@ namespace BetterRulesEngine
             }
             catch (Exception ex) when (Node.Operator == RuleOperator.None || !(ex is RuleException))
             {
-                return Fault(frame, EvaluationError(frame, current!, ex));
+                return Fault(frame, EvaluationError(frame, _condition, ex));
             }
 
             if (result.IsSuccess) AddMessageAndOutput(result);
             return result;
+        }
+
+        /// <summary>Returns the rule's result if the guard, or a local param it needs, ends the evaluation, else null.</summary>
+        private RuleResult? CheckGuard(LazyCondition guard, object?[] frame, CancellationToken cancellationToken)
+        {
+            if (RunLocals(frame, true) is { } fault) return fault;
+            try
+            {
+                return guard.Get()(frame) ? null : Result(RuleStatus.Skipped, frame);
+            }
+            catch (RuleExpressionException ex)
+            {
+                return CompileFault(frame, ex);
+            }
+            catch (OperationCanceledException) when (Node.Operator != RuleOperator.None && cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                return Fault(frame, EvaluationError(frame, guard, ex));
+            }
+        }
+
+        /// <summary>Computes the local params that the guard needs, or all others. Returns the rule's result if one fails, else null.</summary>
+        private RuleResult? RunLocals(object?[] frame, bool forGuard)
+        {
+            try
+            {
+                if (forGuard) _locals.RunForGuard(frame);
+                else _locals.Run(frame);
+                return null;
+            }
+            catch (RuleExpressionException ex)
+            {
+                return CompileFault(frame, ex);
+            }
+            catch (Exception ex)
+            {
+                return Fault(frame, _locals.Explain(frame, ex, forGuard).ToException($"Error while executing scoped params for rule `{Node.Rule.RuleName}`", Node.Rule.RuleName));
+            }
         }
 
         private void AddMessageAndOutput(RuleResult result)
