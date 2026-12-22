@@ -9,21 +9,42 @@ namespace BetterRulesEngine
     /// <summary>A validated snapshot of a decision table's columns.</summary>
     internal sealed class TableNode
     {
+        private readonly Dictionary<string, int>? _outputLookup;
+
         public TableNode(HitPolicy hitPolicy, string[] inputs, string[] outputs)
         {
             HitPolicy = hitPolicy;
             Inputs = inputs;
             Outputs = outputs;
+            if (outputs.Length > 8)
+            {
+                _outputLookup = new Dictionary<string, int>(outputs.Length, StringComparer.OrdinalIgnoreCase);
+                for (var i = 0; i < outputs.Length; i++) _outputLookup[outputs[i]] = i;
+            }
         }
 
         public HitPolicy HitPolicy { get; }
         public string[] Inputs { get; }
         public string[] Outputs { get; }
+
+        public int FindOutput(string name)
+        {
+            if (_outputLookup != null) return _outputLookup.TryGetValue(name, out var idx) ? idx : -1;
+            var outputs = Outputs;
+            for (var i = 0; i < outputs.Length; i++)
+            {
+                if (ReferenceEquals(outputs[i], name) || string.Equals(outputs[i], name, StringComparison.OrdinalIgnoreCase)) return i;
+            }
+
+            return -1;
+        }
     }
 
     /// <summary>The cells a row's rule was made from, to report errors by cell.</summary>
     internal sealed class RowNode
     {
+        internal DecisionHit.OutputAccessor? LastOutputAccessor;
+
         public RowNode(TableNode table, int number, string name, string[] when, string?[] conditions, string[] then)
         {
             Table = table;

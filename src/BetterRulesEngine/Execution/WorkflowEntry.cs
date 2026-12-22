@@ -33,6 +33,8 @@ namespace BetterRulesEngine
         /// <summary>The decision table the rules were made from, if any.</summary>
         public TableNode? Table { get; }
 
+        public WorkflowPlan? LastPlan => _lastPlan;
+
         public WorkflowEntry WithoutPlans() => new WorkflowEntry(Name, Injected, _globalsLanguage, _globals, _rules, Table, _hitPolicy);
 
         public static WorkflowEntry Create(Workflow workflow, RuleEngineOptions options)

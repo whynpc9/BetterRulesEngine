@@ -35,17 +35,44 @@ namespace BetterRulesEngine
 
             var arguments = context.Arguments;
             var result = context.Result;
-            IEnumerable<Slot> slots = result.Scope.Slots;
-            if (arguments.TryGet<List<string>>("inputFilter", out var filter)) slots = slots.Where(s => filter.Contains(s.Name));
+            var slots = result.Scope.Slots;
+            var hasFilter = arguments.TryGet<List<string>>("inputFilter", out var filter);
+            var hasAdditional = arguments.TryGet<List<ScopedParam>>("additionalInputs", out var additional);
 
-            var inputs = slots.Select(s => new RuleInput(s.Name, result.Frame[s.Index])).ToList();
-            if (arguments.TryGet<List<ScopedParam>>("additionalInputs", out var additional))
+            RuleInput[] inputs;
+            if (!hasFilter && !hasAdditional)
             {
-                inputs.AddRange(additional.Select(p => new RuleInput(p.Name, context.Evaluate<object?>(p.Expression ?? ""))));
+                inputs = new RuleInput[slots.Count];
+                for (var i = 0; i < slots.Count; i++)
+                {
+                    var s = slots[i];
+                    inputs[i] = new RuleInput(s.Name, result.Frame[s.Index]);
+                }
+            }
+            else
+            {
+                var list = new List<RuleInput>(slots.Count + (additional?.Count ?? 0));
+                for (var i = 0; i < slots.Count; i++)
+                {
+                    var s = slots[i];
+                    if (hasFilter && !filter!.Contains(s.Name)) continue;
+                    list.Add(new RuleInput(s.Name, result.Frame[s.Index]));
+                }
+
+                if (hasAdditional)
+                {
+                    for (var i = 0; i < additional!.Count; i++)
+                    {
+                        var p = additional[i];
+                        list.Add(new RuleInput(p.Name, context.Evaluate<object?>(p.Expression ?? "")));
+                    }
+                }
+
+                inputs = list.ToArray();
             }
 
             var chained = await context.Engine.ExecuteRuleAsync(arguments.Get<string>("workflowName"),
-                arguments.Get<string>("ruleName"), inputs.ToArray(), context.Depth + 1, context.CancellationToken).ConfigureAwait(false);
+                arguments.Get<string>("ruleName"), inputs, context.Depth + 1, context.CancellationToken).ConfigureAwait(false);
 
             var error = chained.Exception ?? chained.OutputException;
             if (error != null) throw new InvalidOperationException($"Chained rule `{chained.RuleName}` failed: {error.Message}", error);

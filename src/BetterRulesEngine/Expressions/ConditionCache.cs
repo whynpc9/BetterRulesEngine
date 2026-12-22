@@ -13,6 +13,11 @@ namespace BetterRulesEngine
         private readonly ConcurrentDictionary<(IExpressionLanguage, string), Lazy<Entry>> _entries =
             new ConcurrentDictionary<(IExpressionLanguage, string), Lazy<Entry>>();
 
+#if !NETSTANDARD2_0
+        private FastCompiler.ShapeCache? _shapes;
+        internal FastCompiler.ShapeCache Shapes => LazyInitializer.EnsureInitialized(ref _shapes)!;
+#endif
+
         /// <exception cref="RuleExpressionException">The expression is invalid. It is not parsed again next time.</exception>
         public Func<object?[], bool> Get(ExpressionScope scope, string text)
         {

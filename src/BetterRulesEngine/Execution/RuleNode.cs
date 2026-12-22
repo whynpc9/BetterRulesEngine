@@ -27,7 +27,8 @@ namespace BetterRulesEngine
             Language = language;
             OnSuccess = onSuccess;
             OnFailure = onFailure;
-            HasActions = onSuccess != null || onFailure != null || children.Any(c => c.HasActions);
+            HasChildActions = children.Any(c => c.HasActions);
+            HasActions = onSuccess != null || onFailure != null || HasChildActions;
         }
 
         public Rule Rule { get; }
@@ -38,6 +39,7 @@ namespace BetterRulesEngine
         public ActionNode? OnSuccess { get; }
         public ActionNode? OnFailure { get; }
         public bool HasActions { get; }
+        public bool HasChildActions { get; }
 
         /// <summary>What is wrong with the definition, if it was loaded nevertheless. Such a rule is never evaluated.</summary>
         public IReadOnlyList<string>? Problems { get; private set; }
@@ -190,9 +192,23 @@ namespace BetterRulesEngine
         {
             Action = action;
             Arguments = arguments;
+            if (action is OutputExpressionAction)
+            {
+                try
+                {
+                    if (arguments.TryGet<string>("expression", out var expression)) OutputExpression = expression;
+                }
+                catch (ArgumentException)
+                {
+                    // Reported when the action actually runs.
+                }
+            }
         }
 
         public IRuleAction Action { get; }
         public ActionArguments Arguments { get; }
+
+        /// <summary>Pre-extracted expression for the built-in <see cref="OutputExpressionAction"/>, or null.</summary>
+        public string? OutputExpression { get; }
     }
 }
