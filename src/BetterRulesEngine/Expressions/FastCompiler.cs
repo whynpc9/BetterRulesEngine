@@ -360,6 +360,41 @@ namespace BetterRulesEngine
                 return true;
             }
 
+            if (node is MemberExpression { Member: FieldInfo field } member && !field.IsInitOnly && !field.IsLiteral)
+            {
+                if (field.IsStatic)
+                {
+                    _il.Emit(OpCodes.Ldsflda, field);
+                    return true;
+                }
+
+                if (member.Expression!.Type.IsValueType)
+                {
+                    if (!EmitAddress(member.Expression)) return false;
+                }
+                else
+                {
+                    if (!Emit(member.Expression)) return false;
+                }
+
+                _il.Emit(OpCodes.Ldflda, field);
+                return true;
+            }
+
+            if (node is BinaryExpression { NodeType: ExpressionType.ArrayIndex } arrayIndex)
+            {
+                if (!Emit(arrayIndex.Left) || !Emit(arrayIndex.Right)) return false;
+                _il.Emit(OpCodes.Ldelema, node.Type);
+                return true;
+            }
+
+            if (node is IndexExpression { Indexer: null, Object: { } obj, Arguments: { Count: 1 } args })
+            {
+                if (!Emit(obj) || !Emit(args[0])) return false;
+                _il.Emit(OpCodes.Ldelema, node.Type);
+                return true;
+            }
+
             if (!Emit(node)) return false;
             var temp = _il.DeclareLocal(node.Type);
             _il.Emit(OpCodes.Stloc, temp);

@@ -5,6 +5,25 @@ namespace BetterRulesEngine.Tests;
 /// <summary>Edge cases for fast IL compilation, shape sharing, action dispatch, decision hits, and utilities.</summary>
 public class OptimizationEdgeCaseTests
 {
+    public struct Counter
+    {
+        public int Value;
+        public bool Increment() { Value++; return true; }
+    }
+
+    public sealed class StructHolder
+    {
+        public List<int>.Enumerator E;
+        public Counter[] Counters;
+        public readonly Counter ReadonlyCounter;
+        public StructHolder(List<int> list)
+        {
+            E = list.GetEnumerator();
+            Counters = [new Counter()];
+            ReadonlyCounter = new Counter();
+        }
+    }
+
     public sealed class Kid
     {
         public int Age { get; set; }
@@ -499,5 +518,17 @@ public class OptimizationEdgeCaseTests
 
         var schema = new RowSchema(("A", typeof(int)));
         Assert.Throws<ArgumentNullException>(() => schema.Input("row", (IEnumerable<KeyValuePair<string, object>>)null));
+    }
+
+    [Fact]
+    public void Writable_struct_field_and_array_element_receivers_preserve_mutations()
+    {
+        var engine = new RuleEngine(new RuleEngineOptions().AddTypes(typeof(List<int>.Enumerator), typeof(Counter)));
+        var holder = new StructHolder([1]);
+
+        Assert.True(engine.EvaluateExpression<bool>("h.E.MoveNext() && h.E.Current == 1", ("h", holder)));
+        Assert.True(engine.EvaluateExpression<bool>("h.Counters[0].Increment() && h.Counters[0].Value == 1", ("h", holder)));
+        // Readonly struct field must operate on a defensive copy and not mutate the stored field.
+        Assert.True(engine.EvaluateExpression<bool>("h.ReadonlyCounter.Increment() && h.ReadonlyCounter.Value == 0", ("h", holder)));
     }
 }
