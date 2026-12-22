@@ -504,9 +504,14 @@ public class OptimizationEdgeCaseTests
     [Fact]
     public void Value_type_slot_used_only_inside_loop_is_not_unboxed_when_list_is_empty()
     {
-        var rules = new RuleSet([new Rule("R", "list.Any(i => i > x)")]);
-        var result = rules.Evaluate(("list", new List<int>()), RuleInput.OfType("x", typeof(int)))[0];
-        Assert.Equal(RuleStatus.Failed, result.Status);
+        var rules = new RuleSet(
+        [
+            new Rule("R", "list.Any(i => i > x)"),
+            new Rule("P", "hit") { LocalParams = [new ScopedParam("hit", "list.Any(i => i > x)")] },
+        ]);
+        var results = rules.Evaluate(("list", new List<int>()), RuleInput.OfType("x", typeof(int)));
+        Assert.Equal(RuleStatus.Failed, results["R"].Status);
+        Assert.Equal(RuleStatus.Failed, results["P"].Status);
     }
 
     [Fact]

@@ -163,12 +163,22 @@ namespace BetterRulesEngine
                 for (var i = 0; i < assignments.Count; i++)
                 {
                     var prevUsed = new HashSet<ParameterExpression>(scan.UsedParameters);
+                    var prevOutsideLoop = new HashSet<ParameterExpression>(scan.UsedOutsideLoop);
                     if (!scan.ScanPart(assignments[i].Value)) return null;
                     var newlyUsed = new List<Slot>();
                     for (var s = 0; s < slots.Count; s++)
                     {
                         var slot = slots[s];
-                        if (!assigned.Contains(slot.Parameter) && !prevUsed.Contains(slot.Parameter) && scan.UsedParameters.Contains(slot.Parameter))
+                        if (assigned.Contains(slot.Parameter)) continue;
+                        var isNonNullableValue = slot.Type.IsValueType && Nullable.GetUnderlyingType(slot.Type) == null;
+                        if (isNonNullableValue)
+                        {
+                            if (!prevOutsideLoop.Contains(slot.Parameter) && scan.UsedOutsideLoop.Contains(slot.Parameter))
+                            {
+                                newlyUsed.Add(slot);
+                            }
+                        }
+                        else if (!prevUsed.Contains(slot.Parameter) && scan.UsedParameters.Contains(slot.Parameter))
                         {
                             newlyUsed.Add(slot);
                         }
