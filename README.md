@@ -153,12 +153,12 @@ shown here, although the engine itself ignores case.
 
 | | RulesEngine 6.0.1 | BetterRulesEngine |
 |---|---:|---:|
-| Comparisons | 13.6 µs, 42 KB | 1.6 µs, 8 KB |
-| Nested lambdas, `Any(i => ...)` | 51 µs, 69 KB | 7.7 µs, 25 KB |
-| Rules with an output expression | 45 µs, 108 KB | 3.6 µs, 11 KB |
-| New engine and first run | 23 ms | 17 ms |
+| Comparisons | 13.6 µs, 42 KB | 1.3 µs, 6 KB |
+| Nested lambdas, `Any(i => ...)` | 51 µs, 69 KB | 4.8 µs, 6 KB |
+| Rules with an output expression | 45 µs, 108 KB | 3.0 µs, 7 KB |
+| New engine and first run | 23 ms | 15 ms |
 
-A decision table of 20 rows with three conditions each, where the 14th row is the first match, takes 1.3 µs.
+A decision table of 20 rows with three conditions each, where the 14th row is the first match, takes 0.6 µs.
 
 The first run is dominated by parsing and compiling expressions, which both engines have to do. RulesEngine
 versions from 5.0.1 to 6.0.0 also recompile action expressions on every execution, which takes milliseconds per run.

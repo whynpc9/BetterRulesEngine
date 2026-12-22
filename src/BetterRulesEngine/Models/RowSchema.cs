@@ -22,6 +22,7 @@ namespace BetterRulesEngine
         private readonly Column[] _columns;
         private readonly HashSet<string> _names;
         private readonly DynamicObjectBinder _binder;
+        private readonly Action<object, object>[] _setters; // by column
 
         /// <param name="columns">Use a nullable type, such as decimal?, for a column that can be null.</param>
         public RowSchema(params (string Name, Type Type)[] columns)
@@ -38,6 +39,7 @@ namespace BetterRulesEngine
 
             _columns = columns;
             _binder = RowType.GetBinder(columns.Select(c => c.Name).ToArray(), columns.Select(c => c.Type).ToArray());
+            _setters = columns.Select(c => _binder.Setters[c.Name].Set).ToArray();
         }
 
         /// <summary>Takes the columns of a table. Those that allow DBNull get a nullable type.</summary>
@@ -69,10 +71,11 @@ namespace BetterRulesEngine
         private RuleInput Create(string name, Func<string, object?> getValue)
         {
             var result = _binder.Create();
-            foreach (var column in _columns)
+            for (var i = 0; i < _columns.Length; i++)
             {
+                var column = _columns[i];
                 var value = getValue(column.Name);
-                if (value != null && !(value is DBNull)) _binder.Setters[column.Name].Set(result, Convert(column, value));
+                if (value != null && !(value is DBNull)) _setters[i](result, Convert(column, value));
                 else if (column.Required) throw new ArgumentException($"Column `{column.Name}` has no value. Use a nullable type if it is optional.");
             }
 

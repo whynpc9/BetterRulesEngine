@@ -19,22 +19,20 @@ namespace BetterRulesEngine
         private readonly RuleEngineOptions _options;
         private readonly ParamsProgram _globals;
         private readonly RuleProgram[] _rules;
-        private readonly string[] _names;
-        private readonly Type[] _types;
+        private readonly InputShape _shape;
         private readonly int _frameSize;
         private readonly Slot[] _inputs;
         private readonly ExpressionScope _outerScope;
         private readonly bool _stopAtFirstHit;
 
         public WorkflowPlan(string workflowName, RuleEngineOptions options, string globalsLanguage, ScopedParam[] globals, RuleNode[] rules,
-            TableNode? table, RuleInput[] inputs, Type[] types)
+            TableNode? table, RuleInput[] inputs, Type[] types, InputShape shape)
         {
             _workflowName = workflowName;
             Table = table;
             _stopAtFirstHit = table?.HitPolicy == HitPolicy.First;
             _options = options;
-            _names = inputs.Select(i => i.Name).ToArray();
-            _types = types;
+            _shape = shape;
             var slots = inputs.Select((input, i) => new Slot(input.Name, types[i], i)).ToArray();
             _inputs = slots;
             _outerScope = new ExpressionScope(options, options.Languages[globalsLanguage], TypeSet.Create(options, types), slots);
@@ -49,16 +47,7 @@ namespace BetterRulesEngine
 
         public TableNode? Table { get; }
 
-        public bool Matches(RuleInput[] inputs, Type[] types)
-        {
-            if (inputs.Length != _names.Length) return false;
-            for (var i = 0; i < inputs.Length; i++)
-            {
-                if (types[i] != _types[i] || inputs[i].Name != _names[i]) return false;
-            }
-
-            return true;
-        }
+        public bool Matches(RuleInput[] inputs, Type[] types) => _shape.Matches(inputs, types);
 
         public RuleResult[] Evaluate(object?[] inputs, CancellationToken cancellationToken)
         {
@@ -339,6 +328,8 @@ namespace BetterRulesEngine
         private readonly RuleProgram[] _children;
         private readonly LazyCondition? _guard;
         private readonly LazyCondition _condition;
+        private Template? _message;
+        private LateExpression? _output;
 
         public RuleProgram(PlanBuilder builder, RuleNode node, Func<ExpressionScope> outer)
         {
@@ -351,6 +342,9 @@ namespace BetterRulesEngine
         }
 
         public RuleNode Node { get; }
+
+        /// <summary>The names the rule can see.</summary>
+        public ExpressionScope Scope => _locals.Scope;
 
         public RuleResult Evaluate(object?[] frame, CancellationToken cancellationToken)
         {
@@ -394,10 +388,24 @@ namespace BetterRulesEngine
 
         private void AddMessageAndOutput(RuleResult result)
         {
+            // The application may still change these two properties of its rule, so what is kept is only used for the same text.
+            var message = Node.Rule.Message;
+            var output = Node.Rule.Output;
             try
             {
-                if (Node.Rule.Message != null) result.Message = result.Scope.Format(Node.Rule.Message, result.Frame);
-                if (!string.IsNullOrWhiteSpace(Node.Rule.Output)) result.Output = result.Scope.Evaluate<object?>(Node.Rule.Output!, result.Frame);
+                if (message != null)
+                {
+                    var template = _message;
+                    if (template == null || !ReferenceEquals(template.Text, message)) _message = template = Scope.GetTemplate(message);
+                    result.Message = template.Format(Scope, result.Frame);
+                }
+
+                if (!string.IsNullOrWhiteSpace(output))
+                {
+                    var expression = _output;
+                    if (expression == null || !ReferenceEquals(expression.Text, output)) _output = expression = new LateExpression(output!);
+                    result.Output = expression.Evaluate(Scope, result.Frame);
+                }
             }
             catch (Exception ex)
             {
@@ -517,14 +525,17 @@ namespace BetterRulesEngine
         {
             var isAnd = Node.Operator == RuleOperator.And;
             var passed = isAnd && _children.Length > 0;
-            var results = new List<RuleResult>(_children.Length);
-            foreach (var child in _children)
+            var results = new RuleResult[_children.Length];
+            for (var i = 0; i < _children.Length; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var result = child.Evaluate(frame, cancellationToken);
-                results.Add(result);
+                var result = results[i] = _children[i].Evaluate(frame, cancellationToken);
                 passed = isAnd ? passed && result.IsSuccess : passed || result.IsSuccess;
-                if (passed != isAnd && _options.NestedRuleExecutionMode == NestedRuleExecutionMode.Performance) break;
+                if (passed != isAnd && _options.NestedRuleExecutionMode == NestedRuleExecutionMode.Performance)
+                {
+                    Array.Resize(ref results, i + 1);
+                    break;
+                }
             }
 
             return Result(passed ? RuleStatus.Passed : RuleStatus.Failed, frame, null, results);
@@ -562,8 +573,8 @@ namespace BetterRulesEngine
             return Result(RuleStatus.Faulted, frame, exception);
         }
 
-        private RuleResult Result(RuleStatus status, object?[] frame, Exception? exception = null, List<RuleResult>? children = null) =>
-            new RuleResult(Node, status, frame, _locals.Scope, exception, children);
+        private RuleResult Result(RuleStatus status, object?[] frame, Exception? exception = null, RuleResult[]? children = null) =>
+            new RuleResult(this, status, frame, exception, children);
 
         /// <summary>Compiles on first use.</summary>
         private sealed class LazyCondition

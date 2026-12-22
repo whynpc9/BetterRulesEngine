@@ -18,23 +18,32 @@ namespace BetterRulesEngine
             "DateTime", "DateTimeOffset", "DateOnly", "TimeOnly", "TimeSpan", "Guid",
         };
 
-        private readonly List<(string Text, bool IsExpression, string? Format)> _parts;
+        // Each part is either literal text or an expression.
+        private readonly List<(string? Literal, LateExpression? Expression, string? Format)> _parts;
 
-        private Template(List<(string, bool, string?)> parts) => _parts = parts;
+        private Template(string text, List<(string?, LateExpression?, string?)> parts)
+        {
+            Text = text;
+            _parts = parts;
+        }
 
-        public IEnumerable<string> Expressions => _parts.Where(p => p.IsExpression).Select(p => p.Text);
+        public string Text { get; }
 
-        public string Format(Func<string, object?> evaluate)
+        public IEnumerable<string> Expressions => _parts.Where(p => p.Expression != null).Select(p => p.Expression!.Text);
+
+        /// <param name="scope">The scope the template was obtained from.</param>
+        /// <param name="frame">The current values.</param>
+        public string Format(ExpressionScope scope, object?[] frame)
         {
             if (_parts.Count == 0) return "";
-            if (_parts.Count == 1 && !_parts[0].IsExpression) return _parts[0].Text;
+            if (_parts.Count == 1 && _parts[0].Literal != null) return _parts[0].Literal!;
 
-            var result = new StringBuilder();
-            foreach (var (text, isExpression, format) in _parts)
+            var result = new StringBuilder(Text.Length + 16);
+            foreach (var (literal, expression, format) in _parts)
             {
-                if (!isExpression) result.Append(text);
-                else if (format == null) result.Append(evaluate(text));
-                else result.AppendFormat(format, evaluate(text));
+                if (expression == null) result.Append(literal);
+                else if (format == null) result.Append(expression.Evaluate(scope, frame));
+                else result.AppendFormat(format, expression.Evaluate(scope, frame));
             }
 
             return result.ToString();
@@ -42,8 +51,8 @@ namespace BetterRulesEngine
 
         public static Template Parse(string text)
         {
-            var parts = new List<(string, bool, string?)>();
-            if (string.IsNullOrWhiteSpace(text)) return new Template(parts);
+            var parts = new List<(string?, LateExpression?, string?)>();
+            if (string.IsNullOrWhiteSpace(text)) return new Template(text, parts);
 
             var literalStart = 0;
             for (var i = 0; i < text.Length; i++)
@@ -52,16 +61,16 @@ namespace BetterRulesEngine
                 var end = FindEnd(text, i, out var colon);
                 if (end <= i + 1) continue; // unclosed or empty: plain text
 
-                if (i > literalStart) parts.Add((text.Substring(literalStart, i - literalStart), false, null));
+                if (i > literalStart) parts.Add((text.Substring(literalStart, i - literalStart), null, null));
                 var expression = text.Substring(i + 1, (colon < 0 ? end : colon) - i - 1);
                 var format = colon < 0 ? "" : text.Substring(colon + 1, end - colon - 1);
-                parts.Add((expression, true, string.IsNullOrWhiteSpace(format) ? null : "{0:" + format + "}"));
+                parts.Add((null, new LateExpression(expression), string.IsNullOrWhiteSpace(format) ? null : "{0:" + format + "}"));
                 literalStart = end + 1;
                 i = end;
             }
 
-            if (literalStart < text.Length) parts.Add((text.Substring(literalStart), false, null));
-            return new Template(parts);
+            if (literalStart < text.Length) parts.Add((text.Substring(literalStart), null, null));
+            return new Template(text, parts);
         }
 
         /// <summary>Finds the closing brace on the same line, and the colon that starts the format, if any.</summary>

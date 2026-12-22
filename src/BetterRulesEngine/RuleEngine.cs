@@ -17,6 +17,7 @@ namespace BetterRulesEngine
         private readonly object _writeLock = new object();
         private readonly ConcurrentDictionary<InputShape, ExpressionScope> _adHocScopes =
             new ConcurrentDictionary<InputShape, ExpressionScope>();
+        private Tuple<InputShape, ExpressionScope>? _lastAdHocScope;
 
         // Replaced as a whole on every change, so executions always see a consistent set of workflows.
         private volatile Dictionary<string, WorkflowEntry> _workflows = new Dictionary<string, WorkflowEntry>();
@@ -122,13 +123,17 @@ namespace BetterRulesEngine
             var plan = GetPlan(workflowName, inputs, out var values);
             var results = plan.Evaluate(values, cancellationToken);
             var result = new WorkflowResult(workflowName, results);
-            return plan.HasActions ? RunActions() : new ValueTask<WorkflowResult>(result);
+            return plan.HasActions ? RunActionsAsync(result, results, cancellationToken) : new ValueTask<WorkflowResult>(result);
+        }
 
-            async ValueTask<WorkflowResult> RunActions()
+        private async ValueTask<WorkflowResult> RunActionsAsync(WorkflowResult result, RuleResult[] rules, CancellationToken cancellationToken)
+        {
+            foreach (var rule in rules)
             {
-                foreach (var rule in results) await RunActionsAsync(workflowName, rule, cancellationToken).ConfigureAwait(false);
-                return result;
+                if (rule.Node.HasActions) await RunActionsAsync(result.WorkflowName, rule, cancellationToken).ConfigureAwait(false);
             }
+
+            return result;
         }
 
         /// <summary>Evaluates a single top-level rule and runs its own action (not those of its children).</summary>
@@ -200,8 +205,12 @@ namespace BetterRulesEngine
 
         private async ValueTask RunActionsAsync(string workflowName, RuleResult result, CancellationToken cancellationToken)
         {
-            if (!result.Node.HasActions) return;
-            foreach (var child in result.Children) await RunActionsAsync(workflowName, child, cancellationToken).ConfigureAwait(false);
+            for (var i = 0; i < result.Children.Count; i++)
+            {
+                var child = result.Children[i];
+                if (child.Node.HasActions) await RunActionsAsync(workflowName, child, cancellationToken).ConfigureAwait(false);
+            }
+
             await RunActionAsync(workflowName, result, 0, cancellationToken).ConfigureAwait(false);
         }
 
@@ -268,14 +277,23 @@ namespace BetterRulesEngine
         private ExpressionScope GetAdHocScope(RuleInput[] inputs, out object?[] values)
         {
             Bind(inputs, out values, out var types);
+            var last = _lastAdHocScope;
+            if (last != null && last.Item1.Matches(inputs, types)) return last.Item2;
+
             var shape = new InputShape(inputs.Select(i => i.Name).ToArray(), types);
-            if (_adHocScopes.TryGetValue(shape, out var scope)) return scope;
+            if (_adHocScopes.TryGetValue(shape, out var scope))
+            {
+                _lastAdHocScope = Tuple.Create(shape, scope);
+                return scope;
+            }
 
             CheckNames(inputs);
             var slots = inputs.Select((input, i) => new Slot(input.Name, types[i], i)).ToArray();
             scope = new ExpressionScope(_options, _options.Languages[RuleExpressionType.LambdaExpression], TypeSet.Create(_options, types), slots);
             if (_adHocScopes.Count >= _options.MaxCachedExpressions) _adHocScopes.Clear();
-            return _adHocScopes[shape] = scope;
+            _adHocScopes[shape] = scope;
+            _lastAdHocScope = Tuple.Create(shape, scope);
+            return scope;
         }
 
         private void Bind(RuleInput[] inputs, out object?[] values, out Type[] types)

@@ -64,10 +64,9 @@ namespace BetterRulesEngine
             return FrameLambda.Compile<T>(body, Slots, _options.ExpressionCompiler);
         }
 
-        public T Evaluate<T>(string text, object?[] frame) => Resolve<T>(text, frame)(frame);
+        public T Evaluate<T>(string text, object?[] frame) => Resolve<T>(text, frame, out _)(frame);
 
-        public string Format(string template, object?[] frame) =>
-            GetTemplate(template).Format(expression => Evaluate<object?>(expression, frame));
+        public string Format(string template, object?[] frame) => GetTemplate(template).Format(this, frame);
 
         /// <summary>Returns the reason the expression is invalid, or null.</summary>
         public RuleExpressionException? Check<T>(string text) => Lookup<T>(text).Error;
@@ -113,10 +112,14 @@ namespace BetterRulesEngine
         /// RulesEngine typed action expressions by the runtime type of each value. Static types are preferred here, as
         /// they are known up front and survive nulls, but where they are too weak the values decide, as they used to.
         /// </summary>
-        private Func<object?[], T> Resolve<T>(string text, object?[] frame)
+        /// <param name="text">The expression.</param>
+        /// <param name="frame">The current values.</param>
+        /// <param name="isFixed">True if the result does not depend on the types of the values.</param>
+        public Func<object?[], T> Resolve<T>(string text, object?[] frame, out bool isFixed)
         {
             var compiled = HasUntypedSlots ? null : Lookup<T>(text);
-            if (compiled?.Delegate != null) return (Func<object?[], T>)compiled.Delegate;
+            isFixed = compiled?.Delegate != null;
+            if (isFixed) return (Func<object?[], T>)compiled!.Delegate!;
 
             var runtime = GetRuntimeScope(frame)?.Lookup<T>(text);
             if (runtime?.Delegate != null) return (Func<object?[], T>)runtime.Delegate;
@@ -183,6 +186,30 @@ namespace BetterRulesEngine
         }
     }
 
+    /// <summary>An expression of one scope that is compiled when first evaluated, and then remembers the delegate if it can.</summary>
+    internal sealed class LateExpression
+    {
+        private Func<object?[], object?>? _compiled;
+
+        public LateExpression(string text) => Text = text;
+
+        public string Text { get; }
+
+        /// <param name="scope">Must be the same each time.</param>
+        /// <param name="frame">The current values.</param>
+        public object? Evaluate(ExpressionScope scope, object?[] frame)
+        {
+            var compiled = _compiled;
+            if (compiled == null)
+            {
+                compiled = scope.Resolve<object?>(Text, frame, out var isFixed);
+                if (isFixed) _compiled = compiled;
+            }
+
+            return compiled(frame);
+        }
+    }
+
     /// <summary>Names and types of a set of inputs: what compiled code depends on.</summary>
     internal sealed class InputShape : IEquatable<InputShape>
     {
@@ -198,6 +225,18 @@ namespace BetterRulesEngine
             foreach (var name in names) hash.Add(name);
             foreach (var type in types) hash.Add(type);
             _hashCode = hash.ToHashCode();
+        }
+
+        /// <summary>Compares without the need to create a shape first.</summary>
+        public bool Matches(RuleInput[] inputs, Type[] types)
+        {
+            if (inputs.Length != _names.Length) return false;
+            for (var i = 0; i < inputs.Length; i++)
+            {
+                if (types[i] != _types[i] || inputs[i].Name != _names[i]) return false;
+            }
+
+            return true;
         }
 
         public bool Equals(InputShape? other) =>

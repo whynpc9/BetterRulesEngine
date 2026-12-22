@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
@@ -13,6 +14,10 @@ namespace BetterRulesEngine
     internal static class ErrorMessageFormatter
     {
         private static readonly Regex Placeholder = new Regex(@"\$\((.*?)\)", RegexOptions.Compiled);
+
+        // Weak, so that types of assemblies that can be unloaded are not kept.
+        private static readonly ConditionalWeakTable<Type, Dictionary<string, PropertyInfo>> Properties =
+            new ConditionalWeakTable<Type, Dictionary<string, PropertyInfo>>();
 
         public static string Format(string message, IReadOnlyDictionary<string, object?> inputs) =>
             Placeholder.Replace(message, match =>
@@ -29,8 +34,9 @@ namespace BetterRulesEngine
                     if (value == null) return match.Value;
 
                     // As in RulesEngine, values are shown as JSON, except that members which are strings are not quoted.
-                    var json = JsonSerializer.SerializeToElement(value, value.GetType());
-                    return path.Length > 1 && json.ValueKind == JsonValueKind.String ? json.GetString()! : json.GetRawText();
+                    var json = JsonSerializer.Serialize(value, value.GetType());
+                    if (json.Length == 0) return match.Value; // a converter that writes nothing
+                    return path.Length > 1 && json[0] == '"' ? JsonSerializer.Deserialize<string>(json)! : json;
                 }
                 catch (Exception ex) when (ex is JsonException || ex is NotSupportedException || ex is TargetInvocationException)
                 {
@@ -42,8 +48,19 @@ namespace BetterRulesEngine
         public static IEnumerable<string[]> GetPaths(string message) =>
             Placeholder.Matches(message).Cast<Match>().Select(m => m.Groups[1].Value.Split('.'));
 
-        public static PropertyInfo? FindProperty(Type type, string name) => type.GetProperties().FirstOrDefault(p =>
-            p.GetIndexParameters().Length == 0 && (p.GetCustomAttribute<JsonPropertyNameAttribute>()?.Name ?? p.Name) == name);
+        public static PropertyInfo? FindProperty(Type type, string name) =>
+            Properties.GetValue(type, GetProperties).TryGetValue(name, out var property) ? property : null;
+
+        private static Dictionary<string, PropertyInfo> GetProperties(Type type)
+        {
+            var properties = new Dictionary<string, PropertyInfo>();
+            foreach (var property in type.GetProperties().Where(p => p.GetIndexParameters().Length == 0))
+            {
+                properties.TryAdd(property.GetCustomAttribute<JsonPropertyNameAttribute>()?.Name ?? property.Name, property);
+            }
+
+            return properties;
+        }
 
         private static bool TryGetMember(object? value, string name, out object? member)
         {

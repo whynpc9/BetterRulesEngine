@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 
 namespace BetterRulesEngine
 {
@@ -22,23 +23,22 @@ namespace BetterRulesEngine
     /// <summary>The outcome of one rule.</summary>
     public sealed class RuleResult
     {
-                private IReadOnlyDictionary<string, object?>? _inputs;
-        private string? _errorMessage;
+        private readonly RuleProgram _program;
+        private readonly RuleResult[] _children;
+        private Details? _details;
 
-        internal RuleResult(RuleNode node, RuleStatus status, object?[] frame, ExpressionScope scope,
-            Exception? exception, IReadOnlyList<RuleResult>? children)
+        internal RuleResult(RuleProgram program, RuleStatus status, object?[] frame, Exception? exception, RuleResult[]? children)
         {
-            Node = node;
+            _program = program;
             Frame = frame;
-            Scope = scope;
             Status = status;
-            Exception = exception;
-            Children = children ?? Array.Empty<RuleResult>();
+            _children = children ?? Array.Empty<RuleResult>();
+            if (exception != null) _details = new Details { Exception = exception };
         }
 
-        internal RuleNode Node { get; }
+        internal RuleNode Node => _program.Node;
         internal object?[] Frame { get; }
-        internal ExpressionScope Scope { get; }
+        internal ExpressionScope Scope => _program.Scope;
 
         public Rule Rule => Node.Rule;
         public string RuleName => Node.Rule.RuleName;
@@ -46,15 +46,15 @@ namespace BetterRulesEngine
         public bool IsSuccess => Status == RuleStatus.Passed;
 
         /// <summary>Why the rule is <see cref="RuleStatus.Faulted"/>, else null. An unmet condition is not an exception.</summary>
-        public Exception? Exception { get; }
+        public Exception? Exception => _details?.Exception;
 
         /// <summary>The rule's ErrorMessage with its $(...) placeholders filled in, or null if the rule passed or was skipped.</summary>
         public string? ErrorMessage => IsSuccess || Status == RuleStatus.Skipped || Rule.ErrorMessage == null
             ? null
-            : _errorMessage ??= ErrorMessageFormatter.Format(Rule.ErrorMessage, Inputs);
+            : GetDetails().ErrorMessage ??= ErrorMessageFormatter.Format(Rule.ErrorMessage, Inputs);
 
         /// <summary>Results of the child rules that were evaluated; empty for a rule without children.</summary>
-        public IReadOnlyList<RuleResult> Children { get; }
+        public IReadOnlyList<RuleResult> Children => _children;
 
         /// <summary>The rule's <see cref="Rule.Message"/> with its placeholders filled in, if the rule passed.</summary>
         public string? Message { get; internal set; }
@@ -66,17 +66,22 @@ namespace BetterRulesEngine
         public object? Output { get; internal set; }
 
         /// <summary>Why <see cref="Message"/> or <see cref="Output"/> could not be produced, or the action failed.</summary>
-        public Exception? OutputException { get; internal set; }
+        public Exception? OutputException
+        {
+            get => _details?.OutputException;
+            internal set => GetDetails().OutputException = value;
+        }
 
         /// <summary>The inputs, global params and local params the rule could see.</summary>
         public IReadOnlyDictionary<string, object?> Inputs
         {
             get
             {
-                if (_inputs != null) return _inputs;
+                var details = GetDetails();
+                if (details.Inputs != null) return details.Inputs;
                 var inputs = new Dictionary<string, object?>();
                 foreach (var slot in Scope.Slots) inputs[slot.Name] = Frame[slot.Index];
-                return _inputs = inputs;
+                return details.Inputs = inputs;
             }
         }
 
@@ -87,8 +92,35 @@ namespace BetterRulesEngine
             {
                 if (Exception != null) yield return new RuleError(this, Exception, false);
                 if (OutputException != null) yield return new RuleError(this, OutputException, true);
-                foreach (var error in Children.SelectMany(c => c.Errors)) yield return error;
+                foreach (var error in _children.SelectMany(c => c.Errors)) yield return error;
             }
+        }
+
+        /// <summary>Whether there are <see cref="Errors"/>.</summary>
+        internal bool HasErrors
+        {
+            get
+            {
+                if (_details != null && (_details.Exception != null || _details.OutputException != null)) return true;
+                foreach (var child in _children)
+                {
+                    if (child.HasErrors) return true;
+                }
+
+                return false;
+            }
+        }
+
+        // Another thread may read a result while an action of its rule still runs, so there must only ever be one instance.
+        private Details GetDetails() => _details ?? Interlocked.CompareExchange(ref _details, new Details(), null) ?? _details;
+
+        /// <summary>What most results do not have, or are never asked for. Kept apart, as an execution creates many results.</summary>
+        private sealed class Details
+        {
+            public Exception? Exception;
+            public Exception? OutputException;
+            public IReadOnlyDictionary<string, object?>? Inputs;
+            public string? ErrorMessage;
         }
     }
 
@@ -125,7 +157,7 @@ namespace BetterRulesEngine
         public RuleResult this[int index] => _results[index];
 
         /// <summary>Finds a top-level rule's result by name.</summary>
-        public RuleResult this[string ruleName] => _results.FirstOrDefault(r => r.RuleName == ruleName) ??
+        public RuleResult this[string ruleName] => Array.Find(_results, r => r.RuleName == ruleName) ??
             throw new KeyNotFoundException($"Workflow `{WorkflowName}` has no result for rule `{ruleName}`.");
 
         public bool AnyPassed => FirstPassed != null;
@@ -142,8 +174,8 @@ namespace BetterRulesEngine
         /// <summary>Throws an <see cref="AggregateException"/> if there are <see cref="Errors"/>.</summary>
         public WorkflowResult ThrowIfErrors()
         {
+            if (!Array.Exists(_results, r => r.HasErrors)) return this;
             var errors = Errors.ToList();
-            if (errors.Count == 0) return this;
             throw new AggregateException(
                 $"Workflow `{WorkflowName}`: {string.Join("; ", errors)}", errors.Select(e => e.Exception));
         }

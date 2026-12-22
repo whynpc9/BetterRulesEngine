@@ -114,6 +114,22 @@ public class RuleEngineTests
     }
 
     [Fact]
+    public void Message_and_output_follow_the_types_of_untyped_values_and_changes_to_the_rule()
+    {
+        var rule = new Rule("R", "true") { Message = "{x.Length}", Output = "x.Length" };
+        var rules = new RuleSet([rule]);
+        RuleResult Run(object x) => rules.Evaluate(("x", x), ("untyped", null))[0];
+
+        Assert.Equal(("2", 2), (Run("ab").Message, (int)Run("ab").Output));
+        Assert.Equal(("3", 3), (Run(new int[3]).Message, (int)Run(new int[3]).Output));
+        Assert.NotNull(Run(1).OutputException);
+
+        rule.Message = "now {x}";
+        rule.Output = "x + x";
+        Assert.Equal(("now ab", "abab"), (Run("ab").Message, (string)Run("ab").Output));
+    }
+
+    [Fact]
     public void ThrowOnError_throws()
     {
         var options = ReferenceEngine.Options();

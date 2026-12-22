@@ -82,12 +82,38 @@ namespace BetterRulesEngine
         protected override Expression VisitUnary(UnaryExpression node) =>
             node.NodeType == ExpressionType.Quote ? node : base.VisitUnary(node); // IQueryable needs the tree itself
 
+        /// <summary>Calls such as <c>items.Any(i => ...)</c> go to <see cref="FrameLinq"/>, which needs no closure or enumerator object.</summary>
+        protected override Expression VisitMethodCall(MethodCallExpression node)
+        {
+            if (!FrameLinq.Replaces(node) || !(Hoist((LambdaExpression)node.Arguments[1]) is { } hoisted)) return base.VisitMethodCall(node);
+            var source = Visit(node.Arguments[0])!;
+            var function = Expression.Constant(hoisted.Function, hoisted.Type);
+            var item = node.Method.GetGenericArguments()[0];
+            var name = node.Method.Name;
+            if (!hoisted.UsesFrame) return Expression.Call(FrameLinq.Get(name, 2).MakeGenericMethod(item), source, function);
+            return hoisted.Outer == null
+                ? Expression.Call(FrameLinq.Get(name, 3).MakeGenericMethod(item), source, function, _frame)
+                : Expression.Call(FrameLinq.Get(name, 4).MakeGenericMethod(hoisted.Outer.Type, item), source, function, _frame, hoisted.Outer);
+        }
+
         protected override Expression VisitLambda<TDelegate>(Expression<TDelegate> node)
         {
-            if (!node.Type.IsGenericType || node.Type.GetGenericTypeDefinition() != typeof(Func<,>))
-            {
-                return base.VisitLambda(node);
-            }
+            if (!(Hoist(node) is { } hoisted)) return base.VisitLambda(node);
+            var function = Expression.Constant(hoisted.Function, hoisted.Type);
+            if (!hoisted.UsesFrame) return function;
+            var item = node.Parameters[0].Type;
+            return hoisted.Outer == null
+                ? Expression.Call(Bind1.MakeGenericMethod(item, node.ReturnType), function, _frame)
+                : Expression.Call(Bind2.MakeGenericMethod(hoisted.Outer.Type, item, node.ReturnType), function, _frame, hoisted.Outer);
+        }
+
+        /// <summary>
+        /// Compiles a nested lambda to a function that takes the outer values it uses before its own parameter: nothing,
+        /// the frame, or the frame and one variable of an enclosing lambda. Returns null if it needs more than that.
+        /// </summary>
+        private Hoisted? Hoist(LambdaExpression node)
+        {
+            if (!node.Type.IsGenericType || node.Type.GetGenericTypeDefinition() != typeof(Func<,>)) return null;
 
             var free = FreeVariables.Of(node).Free;
             var outer = free.Where(p => _slots.All(s => s.Parameter != p)).ToList();
@@ -96,25 +122,38 @@ namespace BetterRulesEngine
 
             if (free.Count == 0)
             {
-                return Expression.Constant(_compiler(Expression.Lambda(node.Type, Visit(node.Body)!, item)), node.Type);
+                return new Hoisted(_compiler(Expression.Lambda(node.Type, Visit(node.Body)!, item)), node.Type, false, null);
             }
 
             if (outer.Count == 0)
             {
                 var type = typeof(Func<,,>).MakeGenericType(typeof(object[]), item.Type, result);
-                var function = _compiler(Expression.Lambda(type, Rewrite(node.Body), _frame, item));
-                return Expression.Call(Bind1.MakeGenericMethod(item.Type, result), Expression.Constant(function, type), _frame);
+                return new Hoisted(_compiler(Expression.Lambda(type, Rewrite(node.Body), _frame, item)), type, true, null);
             }
 
             if (outer.Count == 1)
             {
                 var type = typeof(Func<,,,>).MakeGenericType(typeof(object[]), outer[0].Type, item.Type, result);
-                var function = _compiler(Expression.Lambda(type, Rewrite(node.Body), _frame, outer[0], item));
-                return Expression.Call(Bind2.MakeGenericMethod(outer[0].Type, item.Type, result),
-                    Expression.Constant(function, type), _frame, outer[0]);
+                return new Hoisted(_compiler(Expression.Lambda(type, Rewrite(node.Body), _frame, outer[0], item)), type, true, outer[0]);
             }
 
-            return base.VisitLambda(node);
+            return null;
+        }
+
+        private sealed class Hoisted
+        {
+            public Hoisted(Delegate function, Type type, bool usesFrame, ParameterExpression? outer)
+            {
+                Function = function;
+                Type = type;
+                UsesFrame = usesFrame;
+                Outer = outer;
+            }
+
+            public Delegate Function { get; }
+            public Type Type { get; }
+            public bool UsesFrame { get; }
+            public ParameterExpression? Outer { get; }
         }
 
         private static MethodInfo GetMethod(string name) =>
