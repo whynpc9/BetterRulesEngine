@@ -1,0 +1,76 @@
+name: Publish to NuGet
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Dry run only. Enter a tag such as v0.1.0 or v0.2.0-rc.1'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  pack:
+    if: github.event_name == 'workflow_dispatch' || github.event.created
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate release tag
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          number='(0|[1-9][0-9]*)'
+          identifier="($number|[0-9]*[A-Za-z-][A-Za-z0-9-]*)"
+          pattern="^v${number}[.]${number}[.]$number(-$identifier([.]$identifier)*)?$"
+          if [[ ! $TAG =~ $pattern ]]; then
+            echo 'Expected a tag such as v0.1.0 or v0.2.0-rc.1' >&2
+            exit 1
+          fi
+          echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 8.0.x
+      - run: dotnet build BetterRulesEngine.sln -c Release -p:Version="$VERSION"
+      - run: dotnet test BetterRulesEngine.sln -c Release --no-build -p:Version="$VERSION"
+      - name: Pack library and symbols
+        run: |
+          dotnet pack src/BetterRulesEngine -c Release --no-build -p:Version="$VERSION" -o artifacts
+          test -s "artifacts/BetterRulesEngine.$VERSION.nupkg"
+          test -s "artifacts/BetterRulesEngine.$VERSION.snupkg"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages
+          path: |
+            artifacts/BetterRulesEngine.${{ env.VERSION }}.nupkg
+            artifacts/BetterRulesEngine.${{ env.VERSION }}.snupkg
+          if-no-files-found: error
+
+  publish:
+    needs: pack
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'whynpc9/BetterRulesEngine'
+    runs-on: ubuntu-latest
+    environment: nuget
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: artifacts
+      - uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        id: login
+        with:
+          user: whynpc
+      - name: Push package and matching symbols
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: |
+          dotnet nuget push "artifacts/BetterRulesEngine.${GITHUB_REF_NAME#v}.nupkg" \
+            --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY"
