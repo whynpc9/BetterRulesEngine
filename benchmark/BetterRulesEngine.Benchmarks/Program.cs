@@ -51,7 +51,18 @@ public class Benchmarks
     private readonly string _output = Build(_ => "order.Quantity > 1", new { Name = "OutputExpression", Context = new { Expression = "order.Total * limit" } });
 
     private RulesEngine.RulesEngine _reSimple, _reLambdas, _reOutput;
-    private RuleEngine _simpleEngine, _lambdasEngine, _outputEngine;
+    private RuleEngine _simpleEngine, _lambdasEngine, _outputEngine, _tableEngine;
+
+    // 20 rows of three conditions and two outputs; the 14th row is the first that matches.
+    private static readonly BetterRulesEngine.Workflow Table = new()
+    {
+        WorkflowName = "T",
+        DecisionTable = new DecisionTable
+        {
+            Inputs = ["order.Total", "order.Quantity", "order.Items.Count"], Outputs = ["Label", "Cost"],
+            Rows = Enumerable.Range(0, RuleCount).Select(i => new DecisionRow("R" + i, [$"< {i * 100}", $"[{i}..{i + 50})", "> 5"], [$"\"C{i}\"", $"{i}m"])).ToList(),
+        },
+    };
 
     // Each rule is a guard and a condition under And.
     private static string Build(Func<int, string> expression, object onSuccess) => JsonSerializer.Serialize(new
@@ -76,6 +87,8 @@ public class Benchmarks
     {
         (_reSimple, _reLambdas, _reOutput) = (Reference(_simple), Reference(_lambdas), Reference(_output));
         (_simpleEngine, _lambdasEngine, _outputEngine) = (RuleEngine.FromJson(_simple), RuleEngine.FromJson(_lambdas), RuleEngine.FromJson(_output));
+        _tableEngine = new RuleEngine([Table]);
+        if (Better_Table() != 13) throw new InvalidOperationException("The wrong row matched.");
         foreach (var run in new[] { RulesEngine_Simple(), RulesEngine_Lambdas(), RulesEngine_Output(), Better_Simple(), Better_Lambdas(), Better_Output() })
         {
             if (run != RuleCount) throw new InvalidOperationException("Not every rule passed.");
@@ -96,4 +109,5 @@ public class Benchmarks
     [Benchmark, BenchmarkCategory("3 Output expressions")] public int Better_Output() => Run(_outputEngine);
     [Benchmark(Baseline = true), BenchmarkCategory("4 New engine + first run")] public int RulesEngine_Cold() => Run(Reference(_lambdas));
     [Benchmark, BenchmarkCategory("4 New engine + first run")] public int Better_Cold() => Run(RuleEngine.FromJson(_lambdas));
+    [Benchmark, BenchmarkCategory("5 Decision table")] public int Better_Table() => _tableEngine.EvaluateTable("T", ("order", _order))[0].Get<int>("Cost");
 }

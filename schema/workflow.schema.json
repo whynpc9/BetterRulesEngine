@@ -13,7 +13,13 @@
       "anyOf": [
         { "required": ["Rules"], "properties": { "Rules": { "type": "array", "minItems": 1 } } },
         { "required": ["WorkflowsToInject"], "properties": { "WorkflowsToInject": { "type": "array", "minItems": 1 } } },
-        { "required": ["WorkflowRulesToInject"], "properties": { "WorkflowRulesToInject": { "type": "array", "minItems": 1 } } }
+        { "required": ["WorkflowRulesToInject"], "properties": { "WorkflowRulesToInject": { "type": "array", "minItems": 1 } } },
+        { "required": ["DecisionTable"], "properties": { "DecisionTable": { "type": "object" } } }
+      ],
+      "allOf": [
+        { "not": { "description": "A workflow with a DecisionTable gets its rules from the rows only.", "required": ["DecisionTable", "Rules"], "properties": { "DecisionTable": { "type": "object" }, "Rules": { "type": "array", "minItems": 1 } } } },
+        { "not": { "description": "A workflow with a DecisionTable gets its rules from the rows only.", "required": ["DecisionTable", "WorkflowsToInject"], "properties": { "DecisionTable": { "type": "object" }, "WorkflowsToInject": { "type": "array", "minItems": 1 } } } },
+        { "not": { "description": "A workflow with a DecisionTable gets its rules from the rows only.", "required": ["DecisionTable", "WorkflowRulesToInject"], "properties": { "DecisionTable": { "type": "object" }, "WorkflowRulesToInject": { "type": "array", "minItems": 1 } } } }
       ],
       "properties": {
         "WorkflowName": { "type": "string", "pattern": "\\S" },
@@ -33,7 +39,52 @@
           "type": ["array", "null"],
           "items": { "$ref": "#/definitions/ScopedParam" }
         },
-        "Rules": { "type": ["array", "null"], "items": { "$ref": "#/definitions/Rule" } }
+        "Rules": { "type": ["array", "null"], "items": { "$ref": "#/definitions/Rule" } },
+        "DecisionTable": {
+          "description": "Rows that become the workflow's rules, in place of Rules.",
+          "anyOf": [{ "$ref": "#/definitions/DecisionTable" }, { "type": "null" }]
+        }
+      }
+    },
+    "DecisionTable": {
+      "type": "object",
+      "required": ["Rows"],
+      "properties": {
+        "HitPolicy": {
+          "description": "First: the first matching row; rows below it are not evaluated. Collect: every matching row.",
+          "anyOf": [
+            { "enum": ["First", "Collect", 0, 1] },
+            { "type": "string", "pattern": "^([Ff][Ii][Rr][Ss][Tt]|[Cc][Oo][Ll][Ll][Ee][Cc][Tt])$" }
+          ],
+          "default": "First"
+        },
+        "Inputs": {
+          "description": "Expressions whose values the conditions test, such as order.Total. Use true for a column of free conditions.",
+          "type": ["array", "null"],
+          "items": { "type": "string", "pattern": "\\S" }
+        },
+        "Outputs": {
+          "description": "Names of the values a row returns, unique ignoring case.",
+          "type": ["array", "null"],
+          "items": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" }
+        },
+        "Rows": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/DecisionRow" } }
+      }
+    },
+    "DecisionRow": {
+      "type": "object",
+      "properties": {
+        "Name": { "description": "The row's rule name; Row 1, Row 2 and so on if not set.", "type": ["string", "null"] },
+        "When": {
+          "description": "One condition per input: empty or - for any, > 100, [1..10), \"A\", \"B\", _.StartsWith(\"N\"), or a value to equal.",
+          "type": ["array", "null"],
+          "items": { "type": ["string", "null"] }
+        },
+        "Then": {
+          "description": "One expression per output. Text keeps its quotes: \"Express\". Empty gives null.",
+          "type": ["array", "null"],
+          "items": { "type": ["string", "null"] }
+        }
       }
     },
     "Rule": {

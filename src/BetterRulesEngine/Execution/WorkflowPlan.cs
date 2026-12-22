@@ -24,11 +24,14 @@ namespace BetterRulesEngine
         private readonly int _frameSize;
         private readonly Slot[] _inputs;
         private readonly ExpressionScope _outerScope;
+        private readonly bool _stopAtFirstHit;
 
         public WorkflowPlan(string workflowName, RuleEngineOptions options, string globalsLanguage, ScopedParam[] globals, RuleNode[] rules,
-            RuleInput[] inputs, Type[] types)
+            TableNode? table, RuleInput[] inputs, Type[] types)
         {
             _workflowName = workflowName;
+            Table = table;
+            _stopAtFirstHit = table?.HitPolicy == HitPolicy.First;
             _options = options;
             _names = inputs.Select(i => i.Name).ToArray();
             _types = types;
@@ -43,6 +46,8 @@ namespace BetterRulesEngine
         }
 
         public bool HasActions { get; }
+
+        public TableNode? Table { get; }
 
         public bool Matches(RuleInput[] inputs, Type[] types)
         {
@@ -60,6 +65,7 @@ namespace BetterRulesEngine
             cancellationToken.ThrowIfCancellationRequested();
             var frame = CreateFrame(inputs);
             var fault = RunGlobals(frame);
+            if (_stopAtFirstHit) return EvaluateUntilHit(frame, fault, cancellationToken);
             var results = new RuleResult[_rules.Length];
             for (var i = 0; i < results.Length; i++)
             {
@@ -67,6 +73,23 @@ namespace BetterRulesEngine
             }
 
             return results;
+        }
+
+        /// <summary>
+        /// The rows of a First table up to the first that passes or faults. A faulted row stops it too, as skipping it
+        /// could pick a row it should have preceded.
+        /// </summary>
+        private RuleResult[] EvaluateUntilHit(object?[] frame, Exception? fault, CancellationToken cancellationToken)
+        {
+            var results = new List<RuleResult>(Math.Min(_rules.Length, 8));
+            foreach (var rule in _rules)
+            {
+                var result = Evaluate(rule, frame, fault, cancellationToken);
+                results.Add(result);
+                if (result.IsSuccess || result.Status == RuleStatus.Faulted) break;
+            }
+
+            return results.ToArray();
         }
 
         public RuleResult? EvaluateRule(string ruleName, object?[] inputs, CancellationToken cancellationToken)
@@ -102,19 +125,44 @@ namespace BetterRulesEngine
                 return errors; // every rule depends on them
             }
 
+            var invalidInputs = ValidateTableInputs(errors);
+
             // Compilers set by the application have never been required to be thread-safe.
             if (_rules.Length < MinRulesPerThread * 2 || _options.ExpressionCompiler != RuleEngineOptions.DefaultCompiler)
             {
-                foreach (var rule in _rules) rule.Validate(errors);
+                foreach (var rule in _rules) rule.Validate(errors, invalidInputs);
                 return errors;
             }
 
             // Compiling is nearly all of the work, and this is where an application can do it ahead of time.
             var perRule = new List<RuleException>[_rules.Length];
             var threads = Math.Min(MaxThreads, Math.Min(Environment.ProcessorCount, _rules.Length / MinRulesPerThread));
-            Parallel.For(0, _rules.Length, new ParallelOptions { MaxDegreeOfParallelism = threads }, i => _rules[i].Validate(perRule[i] = new List<RuleException>()));
+            Parallel.For(0, _rules.Length, new ParallelOptions { MaxDegreeOfParallelism = threads }, i => _rules[i].Validate(perRule[i] = new List<RuleException>(), invalidInputs));
             foreach (var found in perRule) errors.AddRange(found);
             return errors;
+        }
+
+        /// <summary>Reports each invalid input column of a decision table once, and returns their indexes.</summary>
+        private HashSet<int>? ValidateTableInputs(List<RuleException> errors)
+        {
+            if (Table == null) return null;
+            var invalid = new HashSet<int>();
+            var globals = _globals.Scope;
+            var scope = new ExpressionScope(_options, _options.Languages[RuleExpressionType.LambdaExpression], globals.Types, globals.Slots);
+            for (var i = 0; i < Table.Inputs.Length; i++)
+            {
+                try
+                {
+                    scope.Parse(Table.Inputs[i], null);
+                }
+                catch (RuleExpressionException ex)
+                {
+                    invalid.Add(i);
+                    errors.Add(DecisionTableRules.CellError(null, null, Table.Inputs[i], false, null, ex));
+                }
+            }
+
+            return invalid;
         }
 
         public List<RuleReferences> GetReferences()
@@ -363,7 +411,7 @@ namespace BetterRulesEngine
         public RuleResult Fault(object?[] frame, Exception globalsError) => Fault(frame,
             $"Error in global params for rule `{Node.Rule.RuleName}` - {globalsError.Message}", globalsError);
 
-        public void Validate(List<RuleException> errors)
+        public void Validate(List<RuleException> errors, ICollection<int>? invalidInputs = null)
         {
             void Add(RuleExpressionException ex) => errors.Add(CompileError(ex));
 
@@ -375,7 +423,8 @@ namespace BetterRulesEngine
             }
             catch (RuleExpressionException ex)
             {
-                Add(ex);
+                if (Node.Row == null) Add(ex);
+                else AddCellErrors(errors, ex, false, invalidInputs);
                 return;
             }
 
@@ -388,7 +437,12 @@ namespace BetterRulesEngine
                 foreach (var expression in scope.GetTemplate(Node.Rule.Message).Expressions) Check(expression);
             }
 
-            if (!string.IsNullOrWhiteSpace(Node.Rule.Output)) Check(Node.Rule.Output!);
+            if (!string.IsNullOrWhiteSpace(Node.Rule.Output))
+            {
+                if (Node.Row == null) Check(Node.Rule.Output!);
+                else if (scope.Check<object?>(Node.Rule.Output!) is { } error) AddCellErrors(errors, error, true, null);
+            }
+
             CheckActions(errors, action => new ActionValidationContext(action.Arguments, scope, Add));
 
             void Check(string expression)
@@ -476,8 +530,26 @@ namespace BetterRulesEngine
             return Result(passed ? RuleStatus.Passed : RuleStatus.Failed, frame, null, results);
         }
 
-        private RuleException CompileError(RuleExpressionException ex) =>
-            new RuleException($"Error while compiling rule `{Node.Rule.RuleName}`: {ex.Message}", Node.Rule.RuleName, ex.Expression, ex);
+        /// <summary>Reports the cells of a table row that cause <paramref name="error"/>, or the error itself if none does.</summary>
+        private void AddCellErrors(List<RuleException> errors, RuleExpressionException error, bool outputs, ICollection<int>? invalidInputs)
+        {
+            var cells = Node.Row!.FindCellErrors(_locals.Scope, outputs, invalidInputs);
+            errors.AddRange(cells);
+            var explained = cells.Count > 0 || !outputs && invalidInputs != null &&
+                invalidInputs.Any(i => Node.Row.Conditions[i] != null);
+            if (!explained) errors.Add(CompileError(error));
+        }
+
+        private RuleException CompileError(RuleExpressionException ex)
+        {
+            if (Node.Row != null)
+            {
+                var cells = Node.Row.FindCellErrors(_locals.Scope, ex.Expression == Node.Rule.Output, null);
+                if (cells.Count > 0) return cells[0];
+            }
+
+            return new RuleException($"Error while compiling rule `{Node.Rule.RuleName}`: {ex.Message}", Node.Rule.RuleName, ex.Expression, ex);
+        }
 
         private RuleResult CompileFault(object?[] frame, RuleExpressionException ex) => Fault(frame, CompileError(ex));
 

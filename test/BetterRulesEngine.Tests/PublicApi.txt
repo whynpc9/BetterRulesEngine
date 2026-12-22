@@ -27,6 +27,54 @@ namespace BetterRulesEngine
         public void CheckExpression<T>(string expression) { }
         public void CheckTemplate(string template) { }
     }
+    public class DecisionCellException : BetterRulesEngine.RuleException
+    {
+        public DecisionCellException(string message, string? rowName, int? rowNumber, string column, bool isOutput, string? cell, System.Exception? inner = null) { }
+        public string Column { get; }
+        public bool IsOutput { get; }
+        public int? RowNumber { get; }
+        public string? Suggestion { get; }
+    }
+    public sealed class DecisionHit
+    {
+        public object? this[string output] { get; }
+        public BetterRulesEngine.RuleResult Result { get; }
+        public string Row { get; }
+        public int RowNumber { get; }
+        public System.Collections.Generic.IReadOnlyDictionary<string, object?> Values { get; }
+        [return: System.Diagnostics.CodeAnalysis.MaybeNull]
+        public T Get<T>(string output) { }
+        public override string ToString() { }
+    }
+    public sealed class DecisionResult : System.Collections.Generic.IEnumerable<BetterRulesEngine.DecisionHit>, System.Collections.Generic.IReadOnlyCollection<BetterRulesEngine.DecisionHit>, System.Collections.Generic.IReadOnlyList<BetterRulesEngine.DecisionHit>, System.Collections.IEnumerable
+    {
+        public int Count { get; }
+        public BetterRulesEngine.DecisionHit? FirstHit { get; }
+        public BetterRulesEngine.DecisionHit this[int index] { get; }
+        public BetterRulesEngine.WorkflowResult Results { get; }
+        public System.Collections.Generic.IEnumerator<BetterRulesEngine.DecisionHit> GetEnumerator() { }
+    }
+    public sealed class DecisionRow
+    {
+        public DecisionRow() { }
+        public DecisionRow(string? name, System.Collections.Generic.IEnumerable<string> when, System.Collections.Generic.IEnumerable<string> then) { }
+        public string? Name { get; set; }
+        public System.Collections.Generic.List<string> Then { get; set; }
+        public System.Collections.Generic.List<string> When { get; set; }
+    }
+    public sealed class DecisionTable
+    {
+        public DecisionTable() { }
+        [System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter))]
+        public BetterRulesEngine.HitPolicy HitPolicy { get; set; }
+        public System.Collections.Generic.List<string> Inputs { get; set; }
+        public System.Collections.Generic.List<string> Outputs { get; set; }
+        public System.Collections.Generic.List<BetterRulesEngine.DecisionRow> Rows { get; set; }
+        public BetterRulesEngine.DecisionResult Evaluate(params BetterRulesEngine.RuleInput[] inputs) { }
+        public BetterRulesEngine.DecisionResult Evaluate(BetterRulesEngine.RuleInput[] inputs, System.Threading.CancellationToken cancellationToken) { }
+        public System.Collections.Generic.IReadOnlyList<BetterRulesEngine.RuleException> Validate(params BetterRulesEngine.RuleInput[] inputs) { }
+        public static BetterRulesEngine.DecisionTable FromJson(string json) { }
+    }
     public sealed class DynamicLinqLanguage : BetterRulesEngine.IExpressionLanguage
     {
         public static readonly BetterRulesEngine.DynamicLinqLanguage Instance;
@@ -53,6 +101,11 @@ namespace BetterRulesEngine
     public static class ExpressionUtils
     {
         public static bool CheckContains(string? check, string? valList) { }
+    }
+    public enum HitPolicy
+    {
+        First = 0,
+        Collect = 1,
     }
     public interface IExpressionLanguage
     {
@@ -127,6 +180,8 @@ namespace BetterRulesEngine
         public BetterRulesEngine.WorkflowResult Evaluate(string workflowName, params BetterRulesEngine.RuleInput[] inputs) { }
         public BetterRulesEngine.WorkflowResult Evaluate(string workflowName, BetterRulesEngine.RuleInput[] inputs, System.Threading.CancellationToken cancellationToken) { }
         public T EvaluateExpression<T>(string expression, params BetterRulesEngine.RuleInput[] inputs) { }
+        public BetterRulesEngine.DecisionResult EvaluateTable(string workflowName, params BetterRulesEngine.RuleInput[] inputs) { }
+        public BetterRulesEngine.DecisionResult EvaluateTable(string workflowName, BetterRulesEngine.RuleInput[] inputs, System.Threading.CancellationToken cancellationToken) { }
         public System.Threading.Tasks.ValueTask<BetterRulesEngine.WorkflowResult> ExecuteAsync(string workflowName, params BetterRulesEngine.RuleInput[] inputs) { }
         public System.Threading.Tasks.ValueTask<BetterRulesEngine.WorkflowResult> ExecuteAsync(string workflowName, BetterRulesEngine.RuleInput[] inputs, System.Threading.CancellationToken cancellationToken) { }
         public System.Threading.Tasks.ValueTask<BetterRulesEngine.RuleResult> ExecuteRuleAsync(string workflowName, string ruleName, params BetterRulesEngine.RuleInput[] inputs) { }
@@ -254,6 +309,7 @@ namespace BetterRulesEngine
     public class Workflow
     {
         public Workflow() { }
+        public BetterRulesEngine.DecisionTable? DecisionTable { get; set; }
         public System.Collections.Generic.IEnumerable<BetterRulesEngine.ScopedParam>? GlobalParams { get; set; }
         [System.Text.Json.Serialization.JsonConverter(typeof(BetterRulesEngine.ExpressionTypeConverter))]
         public string RuleExpressionType { get; set; }

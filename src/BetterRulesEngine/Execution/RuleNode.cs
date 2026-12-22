@@ -39,6 +39,17 @@ namespace BetterRulesEngine
         public ActionNode? OnFailure { get; }
         public bool HasActions { get; }
 
+        /// <summary>The decision table row the rule was made from, if any.</summary>
+        public RowNode? Row { get; private set; }
+
+        /// <summary>Snapshots the rows of a decision table as rules.</summary>
+        public static RuleNode[] CreateRows(List<Rule> rules, List<RowNode> rows, RuleEngineOptions options, List<string> errors)
+        {
+            var nodes = CreateAll(rules, options, errors);
+            for (var i = 0; i < nodes.Length; i++) nodes[i].Row = rows[i];
+            return nodes;
+        }
+
         /// <summary>Snapshots the enabled rules, adding any problem to <paramref name="errors"/>.</summary>
         public static RuleNode[] CreateAll(IEnumerable<Rule>? rules, RuleEngineOptions options, List<string> errors)
         {

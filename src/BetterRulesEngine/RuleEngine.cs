@@ -78,6 +78,35 @@ namespace BetterRulesEngine
             return new WorkflowResult(workflowName, plan.Evaluate(values, cancellationToken));
         }
 
+        /// <summary>
+        /// Evaluates a workflow made from a <see cref="Workflow.DecisionTable"/> and returns the matching rows. With
+        /// <see cref="HitPolicy.First"/> evaluation stops at the first row that matches, or that cannot be evaluated.
+        /// </summary>
+        /// <exception cref="ArgumentException">The workflow does not exist, has no decision table, or an input name is repeated.</exception>
+        /// <exception cref="AggregateException">An evaluated row could not be compiled or evaluated, or its outputs failed.</exception>
+        /// <exception cref="RuleException">With <see cref="RuleEngineOptions.ThrowOnError"/>, a row's condition failed.</exception>
+        public DecisionResult EvaluateTable(string workflowName, params RuleInput[] inputs) =>
+            EvaluateTable(workflowName, inputs, CancellationToken.None);
+
+        /// <inheritdoc cref="EvaluateTable(string, RuleInput[])"/>
+        /// <param name="workflowName">The workflow to run.</param>
+        /// <param name="inputs">The values the table can use.</param>
+        /// <param name="cancellationToken">Checked before every row.</param>
+        /// <exception cref="OperationCanceledException">Cancellation was requested.</exception>
+        public DecisionResult EvaluateTable(string workflowName, RuleInput[] inputs, CancellationToken cancellationToken)
+        {
+            var plan = GetPlan(workflowName, inputs, out var values);
+            var table = plan.Table ?? throw new ArgumentException($"Workflow `{workflowName}` has no DecisionTable.");
+            var results = new WorkflowResult(workflowName, plan.Evaluate(values, cancellationToken)).ThrowIfErrors();
+            var hits = new List<DecisionHit>();
+            foreach (var result in results)
+            {
+                if (result.IsSuccess) hits.Add(new DecisionHit(result, result.Node.Row!.Number, table.Outputs));
+            }
+
+            return new DecisionResult(results, hits.ToArray());
+        }
+
         /// <summary>Evaluates the rules of a workflow, then runs the action of each result, children first.</summary>
         /// <inheritdoc cref="Evaluate(string, RuleInput[])" path="/exception"/>
         public ValueTask<WorkflowResult> ExecuteAsync(string workflowName, params RuleInput[] inputs) =>

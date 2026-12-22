@@ -47,6 +47,31 @@ namespace BetterRulesEngine
         }
     }
 
+    /// <summary>A cell or input column of a <see cref="DecisionTable"/> is invalid.</summary>
+    public class DecisionCellException : RuleException
+    {
+        public DecisionCellException(string message, string? rowName, int? rowNumber, string column, bool isOutput, string? cell,
+            Exception? inner = null)
+            : base(message, rowName, cell, inner)
+        {
+            RowNumber = rowNumber;
+            Column = column;
+            IsOutput = isOutput;
+            Suggestion = (inner as RuleExpressionException)?.Suggestion;
+        }
+
+        /// <summary>The row's position from 1, or null if the input column itself is invalid.</summary>
+        public int? RowNumber { get; }
+
+        /// <summary>The input expression, or the output name if <see cref="IsOutput"/>.</summary>
+        public string Column { get; }
+
+        public bool IsOutput { get; }
+
+        /// <summary>The name that was probably meant, if there is a likely one.</summary>
+        public string? Suggestion { get; }
+    }
+
     /// <summary>A workflow definition is structurally invalid. Lists every problem found.</summary>
     public class WorkflowValidationException : Exception
     {

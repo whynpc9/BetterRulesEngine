@@ -14,9 +14,11 @@ namespace BetterRulesEngine
         private readonly RuleNode[] _rules;
         private WorkflowPlan? _lastPlan;
 
-        private WorkflowEntry(string name, string[] injected, string globalsLanguage, ScopedParam[] globals, RuleNode[] rules)
+        private WorkflowEntry(string name, string[] injected, string globalsLanguage, ScopedParam[] globals, RuleNode[] rules,
+            TableNode? table)
         {
             Name = name;
+            Table = table;
             Injected = injected;
             _globalsLanguage = globalsLanguage;
             _globals = globals;
@@ -26,7 +28,10 @@ namespace BetterRulesEngine
         public string Name { get; }
         public string[] Injected { get; }
 
-        public WorkflowEntry WithoutPlans() => new WorkflowEntry(Name, Injected, _globalsLanguage, _globals, _rules);
+        /// <summary>The decision table the rules were made from, if any.</summary>
+        public TableNode? Table { get; }
+
+        public WorkflowEntry WithoutPlans() => new WorkflowEntry(Name, Injected, _globalsLanguage, _globals, _rules, Table);
 
         public static WorkflowEntry Create(Workflow workflow, RuleEngineOptions options)
         {
@@ -35,14 +40,35 @@ namespace BetterRulesEngine
             if (string.IsNullOrWhiteSpace(workflow.WorkflowName)) errors.Add("WorkflowName is required.");
 
             var injected = workflow.WorkflowsToInject?.ToArray() ?? Array.Empty<string>();
-            if (workflow.Rules?.Any() != true && injected.Length == 0) errors.Add("Rules or WorkflowsToInject is required.");
+            var hasRules = workflow.Rules?.Any() == true;
+            if (workflow.DecisionTable != null)
+            {
+                if (hasRules) errors.Add("Rules and DecisionTable cannot both be set; the table's rows are the rules.");
+                if (injected.Length > 0) errors.Add("WorkflowsToInject cannot be used with a DecisionTable.");
+            }
+            else if (!hasRules && injected.Length == 0)
+            {
+                errors.Add("Rules, WorkflowsToInject or DecisionTable is required.");
+            }
 
             var language = RuleExpressionType.Normalize(workflow.RuleExpressionType);
             if (!options.Languages.ContainsKey(language)) errors.Add($"RuleExpressionType `{language}` is not registered.");
 
-            var rules = RuleNode.CreateAll(workflow.Rules, options, errors);
+            TableNode? table = null;
+            RuleNode[] rules;
+            if (workflow.DecisionTable != null)
+            {
+                var (node, tableRules, rows) = DecisionTableRules.Create(workflow.DecisionTable, errors);
+                table = node;
+                rules = RuleNode.CreateRows(tableRules, rows, options, errors);
+            }
+            else
+            {
+                rules = RuleNode.CreateAll(workflow.Rules, options, errors);
+            }
+
             if (errors.Count > 0) throw new WorkflowValidationException(workflow.WorkflowName, errors);
-            return new WorkflowEntry(workflow.WorkflowName, injected, language, RuleNode.SnapshotParams(workflow.GlobalParams), rules);
+            return new WorkflowEntry(workflow.WorkflowName, injected, language, RuleNode.SnapshotParams(workflow.GlobalParams), rules, table);
         }
 
         public WorkflowPlan GetPlan(Dictionary<string, WorkflowEntry> workflows, RuleEngineOptions options, RuleInput[] inputs, Type[] types)
@@ -55,7 +81,7 @@ namespace BetterRulesEngine
             if (!_plans.TryGetValue(shape, out var plan))
             {
                 RuleEngine.CheckNames(inputs);
-                plan = new WorkflowPlan(Name, options, _globalsLanguage, _globals, CollectRules(workflows), inputs, types);
+                plan = new WorkflowPlan(Name, options, _globalsLanguage, _globals, CollectRules(workflows), Table, inputs, types);
                 if (_plans.Count >= options.MaxCachedExpressions) _plans.Clear();
                 plan = _plans.GetOrAdd(shape, plan);
             }
@@ -81,6 +107,7 @@ namespace BetterRulesEngine
                 foreach (var name in entry.Injected)
                 {
                     if (!workflows.TryGetValue(name, out var injected)) throw new WorkflowValidationException(Name, new[] { $"Could not find injected workflow `{name}`." });
+                    if (injected.Table != null) throw new WorkflowValidationException(Name, new[] { $"Workflow `{name}` is a decision table and cannot be injected." });
                     Collect(injected, path);
                 }
 

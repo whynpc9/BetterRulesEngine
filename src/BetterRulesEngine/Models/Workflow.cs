@@ -27,6 +27,12 @@ namespace BetterRulesEngine
 
         public IEnumerable<Rule>? Rules { get; set; }
 
+        /// <summary>
+        /// Rows that become this workflow's rules, in place of <see cref="Rules"/>. Evaluate it with
+        /// <see cref="RuleEngine.EvaluateTable(string, RuleInput[])"/>. GlobalParams are visible to its cells.
+        /// </summary>
+        public DecisionTable? DecisionTable { get; set; }
+
         private static readonly JsonSerializerOptions JsonOptions = new JsonSerializerOptions
         {
             PropertyNameCaseInsensitive = true,

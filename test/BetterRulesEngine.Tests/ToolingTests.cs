@@ -157,7 +157,7 @@ public class ToolingTests
     public void Schema_covers_every_property_of_the_model()
     {
         var schema = Schema();
-        foreach (var type in new[] { typeof(Workflow), typeof(Rule), typeof(ScopedParam), typeof(RuleActions), typeof(ActionInfo) })
+        foreach (var type in new[] { typeof(Workflow), typeof(Rule), typeof(ScopedParam), typeof(RuleActions), typeof(ActionInfo), typeof(DecisionTable), typeof(DecisionRow) })
         {
             var expected = type.GetProperties(BindingFlags.Public | BindingFlags.Instance).Select(p => p.Name).Order();
             Assert.Equal(expected, schema.Definitions[type.Name].Properties.Keys.Order());
@@ -179,6 +179,15 @@ public class ToolingTests
     [InlineData("""{ "WorkflowName": "W", "Rules": [{ "RuleName": "R", "Expression": "true", "Rules": [{ "RuleName": "C", "Expression": "true" }] }] }""", false)]
     [InlineData("""{ "WorkflowName": "W", "Rules": [{ "RuleName": "R", "Expression": "true", "Output": "1", "Actions": { "OnFailure": { "Name": "OutputExpression" } } }] }""", true)]
     [InlineData("""{ "WorkflowName": "W", "Rules": [{ "RuleName": "R", "Expression": "true", "Output": "1", "Actions": { "OnSuccess": { "Name": "OutputExpression" } } }] }""", false)]
+    [InlineData("""{ "WorkflowName": "W", "DecisionTable": { "HitPolicy": "collect", "Inputs": ["x"], "Outputs": ["Cost"], "Rows": [{ "When": ["> 1"], "Then": ["1m"] }] } }""", true)]
+    [InlineData("""{ "WorkflowName": "W", "DecisionTable": { "Rows": [{ "Name": null, "When": null, "Then": [] }] }, "Rules": [] }""", true)]
+    [InlineData("""{ "WorkflowName": "W", "DecisionTable": { "HitPolicy": 1, "Rows": [{ }] } }""", true)]
+    [InlineData("""{ "WorkflowName": "W", "DecisionTable": { "HitPolicy": "Any", "Rows": [{ }] } }""", false)]
+    [InlineData("""{ "WorkflowName": "W", "DecisionTable": { "Rows": [] } }""", false)]
+    [InlineData("""{ "WorkflowName": "W", "DecisionTable": { "Outputs": ["A b"], "Rows": [{ "Then": ["1"] }] } }""", false)]
+    [InlineData("""{ "WorkflowName": "W", "DecisionTable": { "Rows": [{ }] }, "Rules": [{ "RuleName": "R", "Expression": "true" }] }""", false)]
+    [InlineData("""{ "WorkflowName": "W", "DecisionTable": { "Rows": [{ }] }, "WorkflowsToInject": ["V"] }""", false)]
+    [InlineData("""{ "WorkflowName": "W", "DecisionTable": null }""", false)]
     public void Schema_accepts_what_the_engine_accepts(string json, bool valid)
     {
         Assert.Equal(valid, Schema().Validate(json).Count == 0);

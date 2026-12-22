@@ -24,6 +24,60 @@ A rule can also compute a value with `Output = "order.Total * 0.9m"`. To pick th
 These are ordinary rule properties, so they work in workflow JSON too. With RulesEngine the same takes a parent rule
 with two child rules, plus a custom action configured through `Actions.OnSuccess.Context`.
 
+## Decision tables
+
+Rows of conditions and outputs, for logic that business users maintain as a table. Each row becomes an ordinary rule,
+so cells are ordinary expressions.
+
+```json
+{
+  "WorkflowName": "Shipping",
+  "DecisionTable": {
+    "HitPolicy": "First",
+    "Inputs":  ["order.Total", "order.Country", "order.Lines.Count()"],
+    "Outputs": ["Carrier", "Cost"],
+    "Rows": [
+      { "Name": "Large", "When": [">= 1000", "\"DE\", \"FR\"", ""],         "Then": ["\"Express\"", "0m"] },
+      { "Name": "Bulky", "When": ["[100..1000)", "", "> 10"],               "Then": ["\"Freight\"", "order.Total * 0.05m"] },
+      { "Name": "North", "When": ["", "_.StartsWith(\"N\")", "1, 2, > 20"], "Then": ["\"Post\"", "9.9m"] },
+      { "Name": "Other", "When": ["", "", ""],                              "Then": ["\"Standard\"", "4.9m"] }
+    ]
+  }
+}
+```
+
+```csharp
+var hit = engine.EvaluateTable("Shipping", ("order", order)).FirstHit;   // null if no row matches
+hit.Row                     // "Bulky"
+hit.Get<decimal>("Cost")     // 25.00
+```
+
+| Cell | Matches when the column's value |
+|---|---|
+| empty or `-` | is anything |
+| `>= 1000`, `!= 0` | compares so |
+| `[100..1000)` | is in the range; `[ ]` include the ends, `( )` exclude them |
+| `"DE", "FR"`, `1, 2, > 20` | matches any item of the list |
+| `_.StartsWith("N")` | makes the condition true, `_` standing for the value |
+| anything else | equals it |
+
+Text keeps its quotes, so a misspelled name is reported rather than taken as text. A column's expression is
+evaluated wherever a cell uses it, twice for a range, so compute a costly one once in `GlobalParams`. An input column `true` takes
+conditions on anything, such as `order.Lines.Any(l => l.IsGift)`.
+
+`First` returns the first matching row and does not evaluate the rows below it. If a row above the match cannot be
+evaluated, `EvaluateTable` throws rather than skip it. `Collect` returns every matching row.
+
+`Validate` reports errors by cell, also as `DecisionCellException` with `RowNumber`, `Column` and `Suggestion`:
+
+```text
+Row 2 `Bulky`, output `Cost`, cell `order.Totl`: No property or field 'Totl' exists in type 'Order'. Did you mean `Total`?
+```
+
+A table workflow can have `GlobalParams`, and `Evaluate`, `ExecuteAsync` and `GetRuleReferences` treat its rows as
+rules. In C#, build a `DecisionTable` with `DecisionRow`s, or read one with `DecisionTable.FromJson`, and call
+`table.Evaluate(...)` directly. Such a table is compiled on first use; to change it, make a new one.
+
 ## Workflows from RulesEngine JSON
 
 ```csharp
@@ -44,6 +98,7 @@ result.ThrowIfErrors();
 |---|---|
 | Rules and their actions | `await engine.ExecuteAsync(workflow, inputs)` |
 | Rules only, synchronously | `engine.Evaluate(workflow, inputs)` |
+| The matching rows of a decision table | `engine.EvaluateTable(workflow, inputs)` |
 | One expression | `engine.EvaluateExpression<bool>("order.Quantity > 18", ("order", order))` |
 | A message | `engine.Format("Shipped {order.ShippedAt:yyyy-MM-dd}", ("order", order))` |
 | Find broken rules before they run, without data | `engine.Validate(workflow, RuleInput.OfType("order", typeof(Order)))` |
@@ -102,6 +157,8 @@ shown here, although the engine itself ignores case.
 | Nested lambdas, `Any(i => ...)` | 51 µs, 69 KB | 7.7 µs, 25 KB |
 | Rules with an output expression | 45 µs, 108 KB | 3.6 µs, 11 KB |
 | New engine and first run | 23 ms | 17 ms |
+
+A decision table of 20 rows with three conditions each, where the 14th row is the first match, takes 1.3 µs.
 
 The first run is dominated by parsing and compiling expressions, which both engines have to do. RulesEngine
 versions from 5.0.1 to 6.0.0 also recompile action expressions on every execution, which takes milliseconds per run.
