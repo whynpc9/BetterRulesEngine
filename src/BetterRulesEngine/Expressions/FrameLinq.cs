@@ -66,7 +66,8 @@ namespace BetterRulesEngine
 
     /// <summary>
     /// The LINQ methods conditions use most, with the same results and exceptions. Lists and arrays are read directly.
-    /// Only an exact List, as a derived class may enumerate differently.
+    /// Only an exact List, as a derived class may enumerate differently. Whether a list that is changed during the loop
+    /// is noticed differs, as it does between versions of LINQ: here it is, in the loops of FastCompiler it mostly is not.
     /// </summary>
     internal static class FrameLinq
     {

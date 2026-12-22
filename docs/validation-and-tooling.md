@@ -273,6 +273,8 @@ Exception? original = error.InnerException; // NullReferenceException
 
 This is by design. Expressions are bound to the types known when they are compiled, which is what makes them fast and lets `Validate` find mistakes without data; untyped values offer neither. Use classes, or describe the data with a [`RowSchema`](getting-started.md#working-with-datatable-datarow-dictionaries-and-expandoobject) (or `AddDataRowAdapter()` for `DataRow`), which avoids the first mistake and reports the second.
 
+**Do not change inputs while rules run**, neither from another thread nor in a method or property that an expression calls. If a `List<T>` changes while `Any`, `All` or `Count` loops over it, .NET Framework usually reports an `InvalidOperationException`, but .NET 5 and later do not notice, as with LINQ itself since .NET 9: added items are skipped, and removed ones may be seen as `null` or as they were. If an object is shared, such as one in a cache, replace it instead of changing it, or pass a copy.
+
 ## Security and Trust Model
 
 **Rule authors must be trusted.**

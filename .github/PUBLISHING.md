@@ -9,7 +9,7 @@ Both manual runs and new release tags use the same checks on the selected commit
 After tag validation, two jobs run in parallel. Publishing requires both to pass.
 
 - Windows runs the .NET Framework 4.8 tests against `netstandard2.0`.
-- Ubuntu runs the .NET 8 tests against `netstandard2.1` and packs both targets.
+- Ubuntu runs the .NET 8 and .NET 10 tests against `netstandard2.1` and packs both targets.
   Before uploading the `packages` artifact, it compares each target's DLL and XML
   in the `.nupkg` and PDB in the `.snupkg` with the corresponding Release files.
 
