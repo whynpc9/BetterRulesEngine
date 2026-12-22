@@ -45,7 +45,9 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: |
+            8.0.x
+            10.0.x
       - run: dotnet test test/BetterRulesEngine.Tests -c Release -f net48 "-p:Version=$env:VERSION"
 
   pack:
@@ -59,7 +61,9 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: |
+            8.0.x
+            10.0.x
       - run: dotnet build BetterRulesEngine.sln -c Release -p:Version="$VERSION"
       - run: dotnet test BetterRulesEngine.sln -c Release --no-build -p:Version="$VERSION"
       - run: dotnet pack src/BetterRulesEngine -c Release --no-build -p:Version="$VERSION" -o artifacts
