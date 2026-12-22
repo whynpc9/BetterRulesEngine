@@ -63,6 +63,18 @@ namespace BetterRulesEngine
             lock (_writeLock) _workflows = new Dictionary<string, WorkflowEntry>();
         }
 
+        /// <summary>
+        /// Lists the workflow's rules that are invalid but were kept because of <see cref="RuleEngineOptions.InvalidRules"/>,
+        /// including child rules and those of injected workflows. Expressions are not checked; use <see cref="Validate"/>.
+        /// </summary>
+        /// <exception cref="ArgumentException">The workflow does not exist.</exception>
+        /// <exception cref="WorkflowValidationException">A workflow it injects does not exist.</exception>
+        public IReadOnlyList<RuleLoadError> GetLoadErrors(string workflowName)
+        {
+            var workflows = _workflows;
+            return GetEntry(workflows, workflowName).GetLoadErrors(workflows, _options);
+        }
+
         /// <summary>Evaluates the rules of a workflow without running their actions.</summary>
         /// <exception cref="ArgumentException">The workflow does not exist, or an input name is repeated.</exception>
         public WorkflowResult Evaluate(string workflowName, params RuleInput[] inputs) =>
@@ -267,10 +279,13 @@ namespace BetterRulesEngine
         private Dictionary<string, WorkflowEntry> CopyWorkflows() =>
             _workflows.ToDictionary(p => p.Key, p => p.Value.Injected.Length == 0 ? p.Value : p.Value.WithoutPlans());
 
+        private static WorkflowEntry GetEntry(Dictionary<string, WorkflowEntry> workflows, string workflowName) =>
+            workflows.TryGetValue(workflowName, out var entry) ? entry : throw new ArgumentException($"Workflow `{workflowName}` does not exist.");
+
         private WorkflowPlan GetPlan(string workflowName, RuleInput[] inputs, out object?[] values)
         {
             var workflows = _workflows;
-            if (!workflows.TryGetValue(workflowName, out var entry)) throw new ArgumentException($"Workflow `{workflowName}` does not exist.");
+            var entry = GetEntry(workflows, workflowName);
             Bind(inputs, out values, out var types);
             return entry.GetPlan(workflows, _options, inputs, types);
         }

@@ -135,6 +135,116 @@ public class WarmUpTests
     }
 
     [Fact]
+    public void All_columns_of_a_data_table_can_be_made_nullable()
+    {
+        var table = new DataTable();
+        table.Columns.Add(new DataColumn("Code", typeof(string)) { AllowDBNull = false });
+        table.Columns.Add(new DataColumn("Total", typeof(decimal)) { AllowDBNull = false });
+        table.Columns.Add(new DataColumn("Quantity", typeof(int)));
+        var schema = RowSchema.FromTable(table, allColumnsNullable: true);
+        var rules = new RuleSet([new Rule("R", "row.Code == null && row.Total == null && row.Quantity == null"), new Rule("Large", "row.Total > 10")], Counting());
+        Assert.Empty(rules.Validate(schema.InputType("row")));
+        var compiled = _compiled;
+
+        var other = new DataTable(); // has none of the columns but one, which is null
+        other.Columns.Add("Total", typeof(decimal));
+        RuleInput[] empty =
+        [
+            schema.Input("row", other.Rows.Add(DBNull.Value)),
+            schema.Input("row", new Dictionary<string, object>()),
+            schema.Input("row", new Dictionary<string, object> { ["Code"] = null, ["Total"] = DBNull.Value, ["Quantity"] = null }),
+        ];
+        foreach (var input in empty)
+        {
+            Assert.Equal([true, false], rules.Evaluate(input).ThrowIfErrors().Select(r => r.IsSuccess));
+        }
+
+        Assert.Equal([false, true], rules.Evaluate(schema.Input("row", table.Rows.Add("C1", 20m, 1))).ThrowIfErrors().Select(r => r.IsSuccess));
+        Assert.Equal(compiled, _compiled);
+    }
+
+    private static DataTable OrderTable()
+    {
+        var table = new DataTable();
+        table.Columns.Add("Number", typeof(string));
+        table.Columns.Add(new DataColumn("Total", typeof(decimal)) { AllowDBNull = false });
+        table.Columns.Add("OnHold", typeof(bool));
+        return table;
+    }
+
+    [Fact]
+    public void Data_rows_can_be_inputs_and_tables_with_equal_columns_share_what_is_compiled()
+    {
+        var rules = new RuleSet([new Rule("Large", "order.Total > 10") { Message = "{order.Number}: {order.Total:F2}" }, new Rule("Held", "order.OnHold == true")],
+            Counting().AddDataRowAdapter());
+        Assert.Empty(rules.Validate(RowSchema.FromTable(OrderTable(), true).InputType("order")));
+        var compiled = _compiled;
+
+        for (var i = 0; i < 3; i++)
+        {
+            var table = OrderTable();
+            var full = rules.Evaluate(("order", table.Rows.Add("N1", 20m, true))).ThrowIfErrors();
+            Assert.True(full.AllPassed);
+            Assert.Equal("N1: 20.00", full["Large"].Message);
+            table.Columns["Total"].AllowDBNull = true;
+            Assert.False(rules.Evaluate(("order", table.Rows.Add())).ThrowIfErrors().AnyPassed);
+        }
+
+        Assert.Equal(compiled, _compiled);
+    }
+
+    [Fact]
+    public void A_misspelled_column_of_a_data_row_is_an_error()
+    {
+        var rules = new RuleSet([new Rule("R", "order.Totl == null")], new RuleEngineOptions().AddDataRowAdapter());
+        Assert.Contains("Did you mean `Total`?", rules.Evaluate(("order", OrderTable().Rows.Add("N1", 1m, true)))[0].Exception.Message);
+    }
+
+    [Fact]
+    public void Data_rows_follow_changes_of_their_table()
+    {
+        var engine = new RuleEngine(new RuleEngineOptions().AddDataRowAdapter());
+        var table = OrderTable();
+        var row = table.Rows.Add("N1", 20m, true);
+        Assert.Equal("N1", engine.EvaluateExpression<string>("order.Number", ("order", row)));
+
+        table.Columns["Number"].ColumnName = "Code";
+        table.Columns.Add("Quantity", typeof(int));
+        row["Quantity"] = 3;
+        Assert.Equal("N1 3", engine.Format("{order.Code} {order.Quantity}", ("order", row)));
+        Assert.Throws<RuleExpressionException>(() => engine.EvaluateExpression<string>("order.Number", ("order", row)));
+    }
+
+    [Fact]
+    public void Rows_of_several_tables_can_be_used_together()
+    {
+        var customers = new DataTable();
+        customers.Columns.Add("Limit", typeof(decimal));
+        var customer = customers.Rows.Add(15m);
+        var order = OrderTable().Rows.Add("N1", 20m, false);
+        var rules = new RuleSet([new Rule("R", "order.Total > customer.Limit")], new RuleEngineOptions().AddDataRowAdapter());
+        Parallel.For(0, 200, _ => Assert.True(rules.Evaluate(("order", order), ("customer", customer)).ThrowIfErrors().AllPassed));
+    }
+
+    [Fact]
+    public void Data_rows_are_only_adapted_if_asked()
+    {
+        var row = OrderTable().Rows.Add("N1", 20m, true);
+        Assert.True(new RuleSet([new Rule("R", "decimal(order[\"Total\"]) > 10")]).Evaluate(("order", row)).ThrowIfErrors().AllPassed);
+    }
+
+    [Fact]
+    public void Columns_of_a_data_table_stay_required_unless_asked_otherwise()
+    {
+        var table = new DataTable();
+        table.Columns.Add(new DataColumn("Total", typeof(decimal)) { AllowDBNull = false });
+        var row = new Dictionary<string, object> { ["Total"] = null };
+
+        Assert.Throws<ArgumentException>(() => RowSchema.FromTable(table).Input("row", row));
+        Assert.Throws<ArgumentException>(() => RowSchema.FromTable(table, false).Input("row", row));
+    }
+
+    [Fact]
     public void Required_text_and_enum_values_out_of_range_are_checked()
     {
         var table = new DataTable();

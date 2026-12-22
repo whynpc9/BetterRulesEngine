@@ -202,6 +202,27 @@ BetterRulesEngine supports two error-handling styles:
    - Throws `RuleException` immediately when a rule cannot be compiled or evaluated.
    - Note: Action errors are always captured in `RuleResult.OutputException` (and `result.Errors`).
 
+## Loading Rules That May Be Invalid
+
+By default, one rule with an invalid definition (no expression, a repeated name, an unknown operator, action or language) prevents everything that is added with it from being loaded. If rules come from a database that users edit, you may prefer to load the rest:
+
+```csharp
+var options = new RuleEngineOptions { InvalidRules = InvalidRuleMode.Fault };
+var rules = new RuleSet(rows.Select(ToRule), options);
+
+foreach (RuleLoadError error in rules.LoadErrors) // for a workflow: engine.GetLoadErrors("Discount")
+{
+    logger.LogWarning("{Error}", error); // error.Rule is the Rule you passed in, error.Errors the list of problems
+}
+```
+
+- An invalid rule is not dropped. It is `Faulted` whenever it is evaluated, just like a rule whose expression does not compile, so `result.Passed` holds the valid rules, and [`HitPolicy.First`](workflows-and-rules.md#stopping-at-the-first-match-hitpolicy) does not silently pick a rule below it.
+- `result.ThrowIfErrors()` and `ThrowOnError = true` therefore throw when they reach it.
+- Of rules with the same name, the first is kept and the later ones are invalid, even if the first has another problem. This includes names repeated by an injected workflow.
+- An invalid child rule faults only itself, not its group.
+- `LoadErrors` does not cover expressions, which need the input types. `Validate` reports both.
+- Problems of a workflow itself, malformed JSON, and all problems of a `DecisionTable` still throw.
+
 ## Finding Out Why an Expression Failed
 
 A `null` somewhere in a long condition is reported with the part that is null and, inside a lambda, the list item it happened on:

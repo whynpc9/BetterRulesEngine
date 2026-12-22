@@ -72,7 +72,10 @@ namespace BetterRulesEngine
             internal set => GetDetails().OutputException = value;
         }
 
-        /// <summary>The inputs, global params and local params the rule could see.</summary>
+        /// <summary>
+        /// The inputs, global params and local params the rule could see. Local params that were not computed, because
+        /// the rule was skipped or failed before, are null.
+        /// </summary>
         public IReadOnlyDictionary<string, object?> Inputs
         {
             get
@@ -83,6 +86,32 @@ namespace BetterRulesEngine
                 foreach (var slot in Scope.Slots) inputs[slot.Name] = Frame[slot.Index];
                 return details.Inputs = inputs;
             }
+        }
+
+        /// <summary>
+        /// Evaluates another expression over the inputs, global params and local params the rule could see. It is compiled
+        /// only once, however often the rule is evaluated.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">
+        /// The rule was skipped or faulted, so its params may not have been computed.
+        /// </exception>
+        /// <exception cref="RuleExpressionException">The expression is invalid.</exception>
+        /// <exception cref="RuleException">The expression failed. The inner exception is the original one.</exception>
+        public T Evaluate<T>(string expression)
+        {
+            RequireParams();
+            return Scope.Evaluate<T>(expression, Frame);
+        }
+
+        /// <summary>
+        /// Fills in another template with {expression} and {expression:format} placeholders, over what the rule could
+        /// see, as <see cref="Message"/> does.
+        /// </summary>
+        /// <inheritdoc cref="Evaluate{T}" path="/exception"/>
+        public string Format(string template)
+        {
+            RequireParams();
+            return Scope.Format(template, Frame);
         }
 
         /// <summary>Every error in this result and its descendants, from rules, messages, outputs and actions.</summary>
@@ -109,6 +138,35 @@ namespace BetterRulesEngine
 
                 return false;
             }
+        }
+
+        /// <summary>
+        /// Whether the rule might have passed but for a fault, in itself or in a child. A group that fails whatever its
+        /// faulted children would have given is decided. Children that were not evaluated are not taken into account.
+        /// </summary>
+        internal bool IsUndecided
+        {
+            get
+            {
+                if (Status != RuleStatus.Failed) return Status == RuleStatus.Faulted;
+                // Looks at each child once, as doing so twice would double the work with each level.
+                var undecided = false;
+                foreach (var child in _children)
+                {
+                    if (child.IsSuccess) continue;
+                    if (child.IsUndecided) undecided = true;
+                    else if (Node.Operator == RuleOperator.And) return false;
+                }
+
+                return undecided;
+            }
+        }
+
+        private void RequireParams()
+        {
+            if (Status == RuleStatus.Passed || Status == RuleStatus.Failed) return;
+            throw new InvalidOperationException($"Rule `{RuleName}` is {Status}, so its params may not have been computed. " +
+                "Only a passed or failed result can evaluate expressions.");
         }
 
         // Another thread may read a result while an action of its rule still runs, so there must only ever be one instance.
@@ -141,7 +199,10 @@ namespace BetterRulesEngine
         public override string ToString() => $"{Result.RuleName}: {Exception.Message}";
     }
 
-    /// <summary>The results of a workflow's rules, in definition order.</summary>
+    /// <summary>
+    /// The results of a workflow's rules, in definition order. If its <see cref="HitPolicy"/> made it stop early, the
+    /// rules after that are not included.
+    /// </summary>
     public sealed class WorkflowResult : IReadOnlyList<RuleResult>
     {
         private readonly RuleResult[] _results;

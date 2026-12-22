@@ -28,6 +28,14 @@ namespace BetterRulesEngine
         public IEnumerable<Rule>? Rules { get; set; }
 
         /// <summary>
+        /// Whether to stop at the first rule that passes. Null means <see cref="BetterRulesEngine.HitPolicy.Collect"/>:
+        /// evaluate all. Rules of injected workflows come after this workflow's own, and follow this policy, not their
+        /// own. A <see cref="DecisionTable"/> has its own policy.
+        /// </summary>
+        [JsonConverter(typeof(JsonStringEnumConverter))]
+        public HitPolicy? HitPolicy { get; set; }
+
+        /// <summary>
         /// Rows that become this workflow's rules, in place of <see cref="Rules"/>. Evaluate it with
         /// <see cref="RuleEngine.EvaluateTable(string, RuleInput[])"/>. GlobalParams are visible to its cells.
         /// </summary>
@@ -70,8 +78,9 @@ namespace BetterRulesEngine
         public Dictionary<string, object>? Properties { get; set; }
 
         /// <summary>
-        /// Whether the rule applies at all, e.g. <c>order.Lines != null</c>. If false, nothing else is evaluated and the
-        /// result is <see cref="RuleStatus.Skipped"/>, so the expression need not repeat the check.
+        /// Whether the rule applies at all, e.g. <c>order.Lines != null</c>. If false, the result is
+        /// <see cref="RuleStatus.Skipped"/>, and neither the expression nor the <see cref="LocalParams"/> need repeat the
+        /// check: the only params computed before the guard are those it uses, directly or through other params.
         /// </summary>
         public string? Guard { get; set; }
 
@@ -101,7 +110,10 @@ namespace BetterRulesEngine
 
         public IEnumerable<Rule>? Rules { get; set; }
 
-        /// <summary>Values computed before the rule and visible to its expression, children and actions.</summary>
+        /// <summary>
+        /// Values computed before the rule's expression and visible to it, to the guard, children and actions. Those the
+        /// <see cref="Guard"/> does not use are only computed once it has passed.
+        /// </summary>
         public IEnumerable<ScopedParam>? LocalParams { get; set; }
 
         public string? Expression { get; set; }

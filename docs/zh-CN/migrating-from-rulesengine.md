@@ -27,7 +27,7 @@ BetterRulesEngine 旨在以极低成本运行现有的 `microsoft/RulesEngine` �
 | `new RulesEngine.RulesEngine(workflows, reSettings)` | `new RuleEngine(workflows, options)` |
 | `new RulesEngine.RulesEngine(jsonStrings, reSettings)` | `RuleEngine.FromJson(json, options)` |
 | `new RuleParameter("order", order)` | `("order", order)` 或 `new RuleInput("order", order)` |
-| `RuleParameter.Create("order", order)` | `RuleInput.Of("order", order)` |
+| `RuleParameter.Create("order", order)` | `RuleInput.Create("order", order)`（若要始终使用静态类型，则用 `RuleInput.Of("order", order)`） |
 | 匿名位置参数（`input1`、`input2`...） | `RuleInput.Positional(a, b)` |
 | `ExecuteAllRulesAsync(workflow, inputs)` | `ExecuteAsync(workflow, inputs)`（若无动作可用同步 `Evaluate`） |
 | `ExecuteActionWorkflowAsync(workflow, ruleName, inputs)` | `ExecuteRuleAsync(workflow, ruleName, inputs)` |
@@ -102,17 +102,20 @@ foreach (var r in result.Passed)
 | 用一个 `And` 父规则 + 两条子规则实现前置判空 | 单条规则直接写 `Guard` 和 `Expression` |
 | 配置 `Actions.OnSuccess` + `OutputExpression` | 直接在 `Rule` 上设置 `Output`（同步 `Evaluate` 也支持） |
 | 专门写自定义动作来拼接提示消息 | 直接在 `Rule` 上设置 `Message`（`{order.Total:F2}`） |
+| 基于规则的输入与参数再格式化文本或计算其他值 | 在其 `RuleResult` 上调用 `result.Format(template)` / `result.Evaluate<T>(expression)` |
 | 为数据库里的一组平铺规则包一层空 `Workflow` | 直接使用 `new RuleSet(rules, options)` |
 | 大量互斥的阶梯规则 | 使用 `HitPolicy.First` 的 `DecisionTable` |
+| 按优先级排列、只取首条命中的规则 | 在 `RuleSet` 或 `Workflow` 上设置 `HitPolicy.First` 或 `HitPolicy.FirstPassed` |
+| 加载前自行过滤数据库中格式错误的规则 | `RuleEngineOptions.InvalidRules = InvalidRuleMode.Fault` |
 
 ## 有意设计的行为差异
 
 迁移时请注意以下有意做出的改进与差异：
 
 1. **`RuleInput.Of<T>` 始终将类型固定为 `T`。**
-   在 `RulesEngine` 中，`RuleParameter.Create<T>` 仅当值为 `null` 时才使用 `T`。在 BetterRulesEngine 中，`RuleInput.Of<T>` 始终以 `T` 暴露给表达式；如果表达式需要访问派生运行时类型的成员，请使用 `new RuleInput(name, value)` / `(name, value)` 或更具体的 `T`。
+   在 `RulesEngine` 中，`RuleParameter.Create<T>` 仅当值为 `null` 时才使用 `T`。在 BetterRulesEngine 中，`RuleInput.Of<T>` 始终以 `T` 暴露给表达式；如果表达式需要访问派生运行时类型的成员，请使用与 `RuleParameter.Create<T>` 行为一致的 `RuleInput.Create(name, value)`，或更具体的 `T`。
 2. **添加工作流时即刻进行完整结构校验。**
-   未注册的动作、未注册的表达式语言、重复的规则名以及非法操作符会在添加工作流时一次性通过 `WorkflowValidationException` 全部报出，而不是等到运行时才失败。
+   未注册的动作、未注册的表达式语言、重复的规则名以及非法操作符会在添加工作流时一次性通过 `WorkflowValidationException` 全部报出，而不是等到运行时才失败。设置 `InvalidRules = InvalidRuleMode.Fault` 后，[有效的规则仍会加载](validation-and-tooling.md#加载可能无效的规则)。
 3. **`GlobalParams` 每次执行只计算一次。**
    BetterRulesEngine 在每次工作流执行中仅计算一次 `GlobalParams` 并供所有规则共享，而非每条规则重复计算。
 4. **`ErrorMessage` 中无法解析的 `$(...)` 占位符保持原样。**

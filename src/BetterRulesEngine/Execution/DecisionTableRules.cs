@@ -108,7 +108,7 @@ namespace BetterRulesEngine
             var inputs = (table.Inputs ?? new List<string>()).Select(i => i?.Trim() ?? "").ToArray();
             var outputs = (table.Outputs ?? new List<string>()).Select(o => o?.Trim() ?? "").ToArray();
             var node = new TableNode(table.HitPolicy, inputs, outputs);
-            if (!Enum.IsDefined(typeof(HitPolicy), table.HitPolicy)) errors.Add($"HitPolicy `{table.HitPolicy}` is not supported; use First or Collect.");
+            if (table.HitPolicy != HitPolicy.First && table.HitPolicy != HitPolicy.Collect) errors.Add($"HitPolicy `{table.HitPolicy}` is not supported; use First or Collect.");
 
             for (var i = 0; i < inputs.Length; i++)
             {

@@ -17,13 +17,22 @@ namespace BetterRulesEngine
     {
         private const string Name = "RuleSet";
 
-        /// <exception cref="WorkflowValidationException">A rule is invalid.</exception>
-        public RuleSet(IEnumerable<Rule> rules, RuleEngineOptions? options = null)
+        /// <exception cref="WorkflowValidationException">
+        /// A rule is invalid, and <see cref="RuleEngineOptions.InvalidRules"/> does not say to keep it.
+        /// </exception>
+        public RuleSet(IEnumerable<Rule> rules, RuleEngineOptions? options = null) : this(rules, options, HitPolicy.Collect) { }
+
+        /// <inheritdoc cref="RuleSet(IEnumerable{Rule}, RuleEngineOptions)"/>
+        /// <param name="rules">The rules, in order of priority if evaluation stops at the first hit.</param>
+        /// <param name="options">The options, or null for the defaults.</param>
+        /// <param name="hitPolicy">Whether to stop at the first rule that passes.</param>
+        public RuleSet(IEnumerable<Rule> rules, RuleEngineOptions? options, HitPolicy hitPolicy)
         {
             var list = (rules ?? throw new ArgumentNullException(nameof(rules))).ToList();
             Engine = new RuleEngine(options);
             IsEmpty = list.Count == 0;
-            if (!IsEmpty) Engine.AddWorkflow(new Workflow { WorkflowName = Name, Rules = list });
+            if (!IsEmpty) Engine.AddWorkflow(new Workflow { WorkflowName = Name, Rules = list, HitPolicy = hitPolicy });
+            LoadErrors = IsEmpty ? Array.Empty<RuleLoadError>() : Engine.GetLoadErrors(Name);
         }
 
         /// <summary>The underlying engine, for single expressions and templates.</summary>
@@ -31,6 +40,12 @@ namespace BetterRulesEngine
 
         /// <summary>True if there are no rules. Evaluating an empty set is fine and gives no results.</summary>
         public bool IsEmpty { get; }
+
+        /// <summary>
+        /// The rules that are invalid but were kept because of <see cref="RuleEngineOptions.InvalidRules"/>. Expressions are
+        /// not checked; use <see cref="Validate"/>.
+        /// </summary>
+        public IReadOnlyList<RuleLoadError> LoadErrors { get; }
 
         /// <inheritdoc cref="RuleEngine.Evaluate(string, RuleInput[])"/>
         public WorkflowResult Evaluate(params RuleInput[] inputs) => Evaluate(inputs, CancellationToken.None);

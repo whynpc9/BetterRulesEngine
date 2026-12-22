@@ -43,8 +43,18 @@ namespace BetterRulesEngine
         }
 
         /// <summary>Takes the columns of a table. Those that allow DBNull get a nullable type.</summary>
-        public static RowSchema FromTable(DataTable table) => new RowSchema(table.Columns.Cast<DataColumn>().Select(c => new Column(c.ColumnName,
-            c.AllowDBNull && !IsNullable(c.DataType) ? typeof(Nullable<>).MakeGenericType(c.DataType) : c.DataType, !c.AllowDBNull)).ToArray());
+        public static RowSchema FromTable(DataTable table) => FromTable(table, false);
+
+        /// <summary>Takes the columns of a table, whose AllowDBNull may be wrong if it was not made from a database schema.</summary>
+        /// <param name="table">The table. Only its columns are used.</param>
+        /// <param name="allColumnsNullable">
+        /// True to let every column be null or missing, and give it a nullable type; false to go by its AllowDBNull.
+        /// </param>
+        public static RowSchema FromTable(DataTable table, bool allColumnsNullable) => new RowSchema(table.Columns.Cast<DataColumn>().Select(c =>
+        {
+            var nullable = allColumnsNullable || c.AllowDBNull;
+            return new Column(c.ColumnName, nullable && !IsNullable(c.DataType) ? typeof(Nullable<>).MakeGenericType(c.DataType) : c.DataType, !nullable);
+        }).ToArray());
 
         /// <summary>An input holding the row's values, converted to the column types. Other columns are ignored.</summary>
         /// <exception cref="ArgumentException">A required value is missing or null, or a value cannot be converted.</exception>

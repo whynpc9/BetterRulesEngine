@@ -27,7 +27,37 @@ var engine = new RuleEngine(workflows, options);
 var engine2 = RuleEngine.FromJson(json, options);
 ```
 
-添加工作流时会立即检查结构错误（例如缺少 `WorkflowName`、重复的规则名、非法操作符、未注册的动作或表达式语言等），并一次性抛出包含全部问题列表（`ex.Errors`）的 `WorkflowValidationException`。
+添加工作流时会立即检查结构错误（例如缺少 `WorkflowName`、重复的规则名、非法操作符、未注册的动作或表达式语言等），并一次性抛出包含全部问题列表（`ex.Errors`）的 `WorkflowValidationException`。已禁用的规则不参与检查。如果希望在部分规则无效时仍加载其余规则，请参阅[加载可能无效的规则](validation-and-tooling.md#加载可能无效的规则)。
+
+### 命中首条即停止（`HitPolicy`）
+
+默认会评估所有规则。如果只关心第一条命中的规则，请按优先级排列规则并设置 `HitPolicy`：
+
+```csharp
+var router = new RuleSet(new[]
+{
+    new Rule("Hazmat", "order.Lines.Any(l => l.IsHazardous)") { Output = "\"HazmatHub\"" },
+    new Rule("ColdChain", "order.Lines.Any(l => l.RequiresCooling)") { Output = "\"ColdHub\"" },
+    new Rule("Standard", "true") { Output = "\"DefaultHub\"" },
+}, options, HitPolicy.First);
+
+var hub = router.Evaluate(("order", order)).ThrowIfErrors().FirstPassed?.Output;
+```
+
+工作流则设置 `Workflow.HitPolicy`，在 JSON 中写作 `"HitPolicy": "First"`。
+
+| 策略 | 规则通过时 | 规则出错时 | 适用场景 |
+|---|---|---|---|
+| `Collect` *（默认）* | 继续 | 继续 | 需要全部结果。 |
+| `First` | 停止 | **停止** | 错误命中比没有命中更糟。如果 `Hazmat` 无法评估，订单不会被分到 `DefaultHub`。 |
+| `FirstPassed` | 停止 | 继续 | 命中任意一条即可。`result.FirstPassed` 与使用 `Collect` 时得到的规则相同。 |
+
+- 使用 `First` 时，没有规则命中和有规则出错都会使 `FirstPassed` 为 `null`，可用 `ThrowIfErrors()` 区分。
+- 如果 `And` / `Or` 规则组未通过，而某条出错的子规则可能改变其结果，`First` 也会在此停止。使用 `NestedRuleExecutionMode.Performance` 时，`And` 规则组在出错的子规则处即结束，因此即使后面的子规则不会通过，`First` 也会停止。
+- 使用 `FirstPassed` 时，命中规则之前的错误保留在 `result.Errors` 中。即使有规则通过，`ThrowIfErrors()` 也会因此抛出异常。
+- 未评估到的规则没有结果：如果前面的规则已使评估停止，`result["Standard"]` 会抛出 `KeyNotFoundException`。这些规则的动作也不会执行。
+- 被注入的规则排在工作流自身的规则之后，并统一采用当前运行的工作流的策略。
+- `DecisionTable` 使用[自己的 `HitPolicy`](decision-tables.md#命中策略hitpolicy)，默认为 `First`，且不支持 `FirstPassed`。
 
 ## 规则属性详解
 
@@ -37,14 +67,14 @@ var engine2 = RuleEngine.FromJson(json, options);
 |---|---|---|
 | `RuleName` | `string` | 必填。在同一层级的启用规则中必须唯一。 |
 | `Enabled` | `bool` | 默认 `true`。设为 `false` 的规则会被完全忽略。 |
-| `Guard` | `string?` | 可选的前置布尔表达式，在 `Expression`（以及 `LocalParams`/子规则）之前求值；若为 `false` 则规则状态为 `Skipped`。 |
+| `Guard` | `string?` | 可选的前置布尔表达式，在 `Expression`、子规则以及它未用到的 `LocalParams` 之前求值；若为 `false` 则规则状态为 `Skipped`。 |
 | `Expression` | `string?` | 叶子规则的布尔条件（未设置 `Operator` 时必填）。 |
 | `Operator` | `string?` | `"And"`、`"AndAlso"`、`"Or"` 或 `"OrElse"`（不区分大小写），用于组合子规则 `Rules`。 |
 | `Rules` | `IEnumerable<Rule>?` | 由 `Operator` 组合的子规则列表。 |
 | `Message` | `string?` | 规则**通过**时计算的模板文本（支持 `{expr}` 与 `{expr:format}`），写入 `RuleResult.Message`。 |
 | `Output` | `string?` | 规则**通过**时计算的表达式，结果写入 `RuleResult.Output`。不可与 `Actions.OnSuccess` 同时设置。 |
 | `ErrorMessage` | `string?` | 规则**未通过**时填充的文本，写入 `RuleResult.ErrorMessage`（支持 `$(input)` 与 `$(input.Property)` 占位符）。 |
-| `LocalParams` | `IEnumerable<ScopedParam>?` | 局部命名参数，对当前规则的 `Expression`、子规则、`Message`、`Output` 与动作均可见。 |
+| `LocalParams` | `IEnumerable<ScopedParam>?` | 局部命名参数，对当前规则的 `Guard`、`Expression`、子规则、`Message`、`Output` 与动作均可见。 |
 | `Actions` | `RuleActions?` | `OnSuccess` 与 `OnFailure` 动作，在 `ExecuteAsync` / `ExecuteRuleAsync` 时触发。 |
 | `RuleExpressionType` | `string` | 表达式语言名称（默认 `"LambdaExpression"`；JSON 中也兼容旧版数字 `0`）。 |
 | `SuccessEvent` | `string?` | 可选标识字符串，保留在 `RuleResult.Rule.SuccessEvent` 上。 |
@@ -68,6 +98,23 @@ var engine2 = RuleEngine.FromJson(json, options);
 - 规则状态为 `RuleStatus.Skipped`。
 - `Expression`、`Message` 和 `Output` 都不会被执行。
 - 被跳过的规则**不会**出现在 `result.Failed` 中。
+
+守卫同样会保护规则的 `LocalParams`，并且自身也可以引用它们。只有守卫直接或间接用到的参数会在守卫之前计算，其余参数在守卫通过后才计算。下面的规则会先计算 `lineCount`，而 `average` 永远不会除以零：
+
+```json
+{
+  "RuleName": "HighAverageLine",
+  "LocalParams": [
+    { "Name": "lineCount", "Expression": "order.Lines.Count" },
+    { "Name": "average", "Expression": "order.Total / lineCount" }
+  ],
+  "Guard": "lineCount > 0",
+  "Expression": "average > 100m",
+  "Message": "Average line price {average:F2} exceeds the limit"
+}
+```
+
+规则被跳过时，未计算的参数在 `ruleResult.Inputs` 中为 `null`。`ExecuteAsync` 对被跳过的规则也会执行 `Actions.OnFailure` 动作，该动作看到的这些参数同样为 `null`。
 
 ### 输出表达式（`Output`）
 
@@ -117,7 +164,7 @@ var rule = new Rule("LoyaltyDiscount", "customer.Points >= 1000")
 使用命名参数避免重复计算复杂子表达式：
 
 - **`GlobalParams`**（配置在 `Workflow` 上）：每次工作流执行**仅计算一次**（而非每条规则重复计算），对工作流中的所有规则、决策表单元格和动作可见。后面的参数可以引用前面定义的参数。
-- **`LocalParams`**（配置在 `Rule` 上）：针对该规则计算，对其 `Expression`、子规则、`Message`、`Output` 与动作可见。
+- **`LocalParams`**（配置在 `Rule` 上）：针对该规则计算，对其 `Guard`、`Expression`、子规则、`Message`、`Output` 与动作可见。后面的参数可以引用前面定义的参数。[`Guard`](#前置守卫guard) 未用到的参数仅在守卫通过后才计算。
 
 ```json
 {
@@ -217,7 +264,7 @@ var engine = RuleEngine.FromJson(json, options);
 
 BetterRulesEngine 支持两种模板语法：
 
-### 1. `{expression}` 与 `{expression:format}` —— `Rule.Message` 与 `engine.Format`
+### 1. `{expression}` 与 `{expression:format}` —— `Rule.Message`、`ruleResult.Format` 与 `engine.Format`
 
 花括号内支持任意合法表达式，冒号后可接标准 .NET 格式说明符（字符串字面量、方法调用和三元运算符 `?:` 内部的冒号会被正确识别）：
 
@@ -233,6 +280,18 @@ string text = engine.Format(
     "Shipped {order.Number} on {order.ShippedAt:yyyy-MM-dd} ({order.Total > 100m ? \"Free\" : \"Paid\"})",
     ("order", order));
 ```
+
+如果需要为已评估的规则再格式化其他模板（例如在面向客户的 `Message` 之外生成内部备注），可直接使用规则结果。`Format` 与 `Evaluate<T>` 能访问该规则可见的全部输入、`GlobalParams` 和 `LocalParams`，且每个表达式只编译一次：
+
+```csharp
+foreach (var hit in result.Passed)
+{
+    string note = hit.Format("{order.Number} is over by {order.Total - limit:F2}");
+    decimal excess = hit.Evaluate<decimal>("order.Total - limit");
+}
+```
+
+两者适用于 `Passed` 和 `Failed` 结果。对 `Skipped` 或 `Faulted` 结果调用时会抛出 `InvalidOperationException`，因为该规则的参数可能尚未计算。
 
 ### 2. `$(input)` 与 `$(input.Property)` —— `Rule.ErrorMessage`
 

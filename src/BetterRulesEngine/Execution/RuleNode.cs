@@ -39,33 +39,79 @@ namespace BetterRulesEngine
         public ActionNode? OnFailure { get; }
         public bool HasActions { get; }
 
+        /// <summary>What is wrong with the definition, if it was loaded nevertheless. Such a rule is never evaluated.</summary>
+        public IReadOnlyList<string>? Problems { get; private set; }
+
         /// <summary>The decision table row the rule was made from, if any.</summary>
         public RowNode? Row { get; private set; }
 
         /// <summary>Snapshots the rows of a decision table as rules.</summary>
         public static RuleNode[] CreateRows(List<Rule> rules, List<RowNode> rows, RuleEngineOptions options, List<string> errors)
         {
-            var nodes = CreateAll(rules, options, errors);
+            var nodes = CreateAll(rules, options, errors, InvalidRuleMode.Throw);
             for (var i = 0; i < nodes.Length; i++) nodes[i].Row = rows[i];
             return nodes;
         }
 
-        /// <summary>Snapshots the enabled rules, adding any problem to <paramref name="errors"/>.</summary>
-        public static RuleNode[] CreateAll(IEnumerable<Rule>? rules, RuleEngineOptions options, List<string> errors)
+        /// <summary>
+        /// Snapshots the enabled rules. Any problem is added to <paramref name="errors"/>, or to the rule's
+        /// <see cref="Problems"/> if invalid rules are to be kept.
+        /// </summary>
+        public static RuleNode[] CreateAll(IEnumerable<Rule>? rules, RuleEngineOptions options, List<string> errors, InvalidRuleMode mode)
         {
-            var all = (rules ?? Enumerable.Empty<Rule>()).ToList();
-            foreach (var name in all.Where(r => r.Enabled).GroupBy(r => r.RuleName).Where(g => g.Count() > 1).Select(g => g.Key))
+            var enabled = (rules ?? Enumerable.Empty<Rule>()).Where(r => r.Enabled).ToList();
+            if (mode == InvalidRuleMode.Throw)
             {
-                errors.Add($"Rule name `{name}` is used more than once.");
+                foreach (var name in enabled.GroupBy(r => r.RuleName).Where(g => g.Count() > 1).Select(g => g.Key)) errors.Add(RepeatedName(name));
             }
 
-            return all.Select(r => Create(r, options, errors)).Where(n => n.Rule.Enabled).ToArray();
+            var nodes = enabled.Select(r => Create(r, options, errors, mode)).ToArray();
+            return mode == InvalidRuleMode.Throw ? nodes : MarkRepeated(nodes, RepeatedName);
         }
 
-        private static RuleNode Create(Rule rule, RuleEngineOptions options, List<string> errors)
+        public static string RepeatedName(string name) => $"Rule name `{name}` is used more than once.";
+
+        /// <summary>Makes every rule invalid that has the name of an earlier one, unless it already is for that reason.</summary>
+        public static RuleNode[] MarkRepeated(IEnumerable<RuleNode> nodes, Func<string, string> describe)
         {
-            var name = string.IsNullOrWhiteSpace(rule.RuleName) ? "<unnamed>" : rule.RuleName;
-            void Error(string message) => errors.Add($"Rule `{name}`: {message}");
+            var names = new HashSet<string>();
+            return nodes.Select(n =>
+            {
+                var name = n.Rule.RuleName;
+                if (string.IsNullOrWhiteSpace(name) || names.Add(name) || n.Problems?.Contains(RepeatedName(name)) == true) return n;
+                return n.WithProblem(describe(name));
+            }).ToArray();
+        }
+
+        public static string DescribeProblems(Rule rule, IReadOnlyList<string> problems) =>
+            $"Rule `{DisplayName(rule)}` is invalid: {string.Join(" ", problems)}";
+
+        /// <summary>The problems of these rules and all below them.</summary>
+        public static IEnumerable<RuleLoadError> GetLoadErrors(IEnumerable<RuleNode> nodes)
+        {
+            foreach (var node in nodes)
+            {
+                if (node.Problems != null) yield return new RuleLoadError(node.Rule, node.Problems);
+                foreach (var error in GetLoadErrors(node.Children)) yield return error;
+            }
+        }
+
+        // A copy, as a rule may only be invalid in one of the workflows it is injected into.
+        private RuleNode WithProblem(string problem) => new RuleNode(Rule, Operator, Children, LocalParams, Language, OnSuccess, OnFailure)
+        {
+            Problems = (Problems ?? Array.Empty<string>()).Append(problem).ToArray(),
+        };
+
+        private static string DisplayName(Rule rule) => string.IsNullOrWhiteSpace(rule.RuleName) ? "<unnamed>" : rule.RuleName;
+
+        private static RuleNode Create(Rule rule, RuleEngineOptions options, List<string> errors, InvalidRuleMode mode)
+        {
+            var problems = new List<string>();
+            void Error(string message)
+            {
+                if (mode == InvalidRuleMode.Throw) errors.Add($"Rule `{DisplayName(rule)}`: {message}");
+                else problems.Add(message);
+            }
 
             if (string.IsNullOrWhiteSpace(rule.RuleName)) Error("RuleName is required.");
 
@@ -95,7 +141,7 @@ namespace BetterRulesEngine
                 }
 
                 if (!hasRules) Error("Operator needs Rules to combine.");
-                children = CreateAll(rule.Rules, options, errors);
+                children = CreateAll(rule.Rules, options, errors, mode);
             }
 
             if (!string.IsNullOrWhiteSpace(rule.Output) && rule.Actions?.OnSuccess != null)
@@ -104,10 +150,22 @@ namespace BetterRulesEngine
             }
 
             var language = RuleExpressionType.Normalize(rule.RuleExpressionType);
-            if (!options.Languages.ContainsKey(language)) Error($"RuleExpressionType `{language}` is not registered.");
+            var onSuccess = CreateAction(rule.Actions?.OnSuccess);
+            var onFailure = CreateAction(rule.Actions?.OnFailure);
+            var localParams = SnapshotParams(rule.LocalParams);
+            if (!options.Languages.ContainsKey(language))
+            {
+                Error($"RuleExpressionType `{language}` is not registered.");
+                // If the rule is kept, nothing of it can be read, and its texts must not be taken for another language.
+                language = RuleExpressionType.LambdaExpression;
+                localParams = Array.Empty<ScopedParam>();
+                onSuccess = onFailure = null;
+            }
 
-            return new RuleNode(rule, op, children, SnapshotParams(rule.LocalParams), language,
-                CreateAction(rule.Actions?.OnSuccess), CreateAction(rule.Actions?.OnFailure));
+            return new RuleNode(rule, op, children, localParams, language, onSuccess, onFailure)
+            {
+                Problems = problems.Count == 0 ? null : problems,
+            };
 
             ActionNode? CreateAction(ActionInfo? info)
             {

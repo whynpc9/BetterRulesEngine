@@ -332,6 +332,14 @@ public class ToolingTests
     [InlineData("""{ "WorkflowName": "W", "DecisionTable": { "Rows": [{ }] }, "Rules": [{ "RuleName": "R", "Expression": "true" }] }""", false)]
     [InlineData("""{ "WorkflowName": "W", "DecisionTable": { "Rows": [{ }] }, "WorkflowsToInject": ["V"] }""", false)]
     [InlineData("""{ "WorkflowName": "W", "DecisionTable": null }""", false)]
+    [InlineData("""{ "WorkflowName": "W", "HitPolicy": "First", "Rules": [{ "RuleName": "R", "Expression": "true" }] }""", true)]
+    [InlineData("""{ "WorkflowName": "W", "HitPolicy": "firstPassed", "Rules": [{ "RuleName": "R", "Expression": "true" }] }""", true)]
+    [InlineData("""{ "WorkflowName": "W", "HitPolicy": null, "Rules": [{ "RuleName": "R", "Expression": "true" }] }""", true)]
+    [InlineData("""{ "WorkflowName": "W", "HitPolicy": 7, "Rules": [{ "RuleName": "R", "Expression": "true" }] }""", false)]
+    [InlineData("""{ "WorkflowName": "W", "HitPolicy": "Any", "Rules": [{ "RuleName": "R", "Expression": "true" }] }""", false)]
+    [InlineData("""{ "WorkflowName": "W", "HitPolicy": "Collect", "DecisionTable": { "Rows": [{ }] } }""", false)]
+    [InlineData("""{ "WorkflowName": "W", "HitPolicy": null, "DecisionTable": { "Rows": [{ }] } }""", true)]
+    [InlineData("""{ "WorkflowName": "W", "DecisionTable": { "HitPolicy": "FirstPassed", "Rows": [{ }] } }""", false)]
     public void Schema_accepts_what_the_engine_accepts(string json, bool valid)
     {
         Assert.Equal(valid, Schema().Validate(json).Count == 0);

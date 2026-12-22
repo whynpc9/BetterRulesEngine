@@ -217,7 +217,7 @@ var options = new RuleEngineOptions()
 说明：
 - 自定义适配器会**优先于**内置的 `ExpandoObject` 适配器运行。
 - 适配器实现必须是线程安全的。
-- 对于 `DataRow` 和 `IDictionary<string, object?>`，建议直接使用内置的 [`RowSchema`](getting-started.md#处理-datatabledatarow字典与-expandoobject)，无需手写适配器。
+- 对于 `DataRow` 和 `IDictionary<string, object?>`，建议直接使用内置的 [`RowSchema`](getting-started.md#处理-datatabledatarow字典与-expandoobject)，无需手写适配器。如果无法预先得知 `DataRow` 有哪些列，请调用 `options.AddDataRowAdapter()`。
 
 ## 自定义表达式编译器（`ExpressionCompiler`）
 

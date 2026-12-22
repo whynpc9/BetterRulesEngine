@@ -32,6 +32,14 @@ namespace BetterRulesEngine
         /// </summary>
         public static RuleInput Of<T>(string name, T value) => new RuleInput(name, value, typeof(T));
 
+        /// <summary>
+        /// Lets expressions see the runtime type of the value, or <typeparamref name="T"/> if it is null, as RulesEngine's
+        /// RuleParameter.Create does. Prefer <see cref="Of{T}"/> if the concrete type varies, as rules are compiled again
+        /// for each. An expression that uses a member only a derived type has is invalid when the value is null.
+        /// </summary>
+        public static RuleInput Create<T>(string name, T? value) =>
+            value is null ? OfType(name, typeof(T)) : new RuleInput(name, value);
+
         /// <summary>Describes an input without a value, for <see cref="RuleEngine.Validate"/>.</summary>
         public static RuleInput OfType(string name, Type type) =>
             new RuleInput(name, null, type ?? throw new ArgumentNullException(nameof(type)));

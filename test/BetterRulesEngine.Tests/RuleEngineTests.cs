@@ -165,6 +165,15 @@ public class RuleEngineTests
     }
 
     [Fact]
+    public void Disabled_rules_are_not_checked()
+    {
+        var rules = new RuleSet([
+            new Rule("A", "true"), new Rule { RuleName = "A", Enabled = false }, new Rule { Operator = "Xor", Enabled = false },
+            new Rule { RuleName = "G", Operator = "And", Rules = [new Rule("C", "true"), new Rule { RuleName = "D", Enabled = false }] }]);
+        Assert.Equal(["A", "G"], rules.Evaluate().Passed.Select(r => r.RuleName));
+    }
+
+    [Fact]
     public void Updating_an_injected_workflow_takes_effect()
     {
         Workflow Shared(string expression) => new() { WorkflowName = "Shared", Rules = [new Rule { RuleName = "S", Expression = expression }] };

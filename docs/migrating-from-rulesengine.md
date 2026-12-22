@@ -27,7 +27,7 @@ Your existing `microsoft/RulesEngine` workflow JSON files work **without modific
 | `new RulesEngine.RulesEngine(workflows, reSettings)` | `new RuleEngine(workflows, options)` |
 | `new RulesEngine.RulesEngine(jsonStrings, reSettings)` | `RuleEngine.FromJson(json, options)` |
 | `new RuleParameter("order", order)` | `("order", order)` or `new RuleInput("order", order)` |
-| `RuleParameter.Create("order", order)` | `RuleInput.Of("order", order)` |
+| `RuleParameter.Create("order", order)` | `RuleInput.Create("order", order)` (or `RuleInput.Of("order", order)` to always use the static type) |
 | Unnamed inputs (`input1`, `input2`, ...) | `RuleInput.Positional(a, b)` |
 | `ExecuteAllRulesAsync(workflow, inputs)` | `ExecuteAsync(workflow, inputs)` (or sync `Evaluate(workflow, inputs)` if no actions) |
 | `ExecuteActionWorkflowAsync(workflow, ruleName, inputs)` | `ExecuteRuleAsync(workflow, ruleName, inputs)` |
@@ -102,17 +102,20 @@ Once migrated, you can optionally simplify verbose `RulesEngine` patterns:
 | Parent `And` rule with 2 child rules to guard a null check | Single rule with `Guard` and `Expression` |
 | `Actions.OnSuccess` with `OutputExpression` | `Output` property directly on `Rule` (works in sync `Evaluate` too) |
 | Custom action just to format a message string | `Message` property directly on `Rule` (`{order.Total:F2}`) |
+| Formatting or evaluating more for a rule from its inputs and params | `result.Format(template)` / `result.Evaluate<T>(expression)` on its `RuleResult` |
 | Wrapping a flat list of database rules in a dummy `Workflow` | `new RuleSet(rules, options)` |
 | Long list of mutually exclusive tier rules | `DecisionTable` with `HitPolicy.First` |
+| Prioritized rules of which only the first match is used | `HitPolicy.First` or `HitPolicy.FirstPassed` on the `RuleSet` or `Workflow` |
+| Filtering out malformed database rules before loading | `RuleEngineOptions.InvalidRules = InvalidRuleMode.Fault` |
 
 ## Deliberate Behavioral Differences
 
 Keep these intentional differences in mind when migrating:
 
 1. **`RuleInput.Of<T>` always fixes the type to `T`.**
-   In `RulesEngine`, `RuleParameter.Create<T>` only used `T` when the value was `null`. In BetterRulesEngine, `RuleInput.Of<T>` always exposes `T` to expressions; if expressions access members of a derived runtime type, pass `new RuleInput(name, value)` / `(name, value)` or a more specific `T`.
+   In `RulesEngine`, `RuleParameter.Create<T>` only used `T` when the value was `null`. In BetterRulesEngine, `RuleInput.Of<T>` always exposes `T` to expressions; if expressions access members of a derived runtime type, use `RuleInput.Create(name, value)`, which works as `RuleParameter.Create<T>` did, or a more specific `T`.
 2. **Eager structural validation.**
-   Unknown actions, unregistered expression languages, duplicate rule names, and invalid operators are reported all at once when a workflow is added (`WorkflowValidationException`), rather than failing later at runtime.
+   Unknown actions, unregistered expression languages, duplicate rule names, and invalid operators are reported all at once when a workflow is added (`WorkflowValidationException`), rather than failing later at runtime. `InvalidRules = InvalidRuleMode.Fault` [loads the valid rules anyway](validation-and-tooling.md#loading-rules-that-may-be-invalid).
 3. **`GlobalParams` are computed once per execution.**
    In BetterRulesEngine, `GlobalParams` are evaluated once per workflow run and shared across all rules (instead of recomputed per rule).
 4. **Unresolved `$(...)` placeholders in `ErrorMessage` are preserved.**

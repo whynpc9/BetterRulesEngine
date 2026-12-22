@@ -112,10 +112,13 @@ engine.Evaluate("Discount",
     RuleInput.Of<Customer?>("customer", maybeNullCustomer),
     RuleInput.Of<IReadOnlyList<OrderLine>>("lines", lines));
 
-// 4. Positional inputs (named input1, input2, ... like microsoft/RulesEngine)
+// 4. Runtime type, or the static type when the value is null (like RuleParameter.Create)
+engine.Evaluate("Discount", RuleInput.Create("customer", maybeNullCustomer));
+
+// 5. Positional inputs (named input1, input2, ... like microsoft/RulesEngine)
 engine.Evaluate("LegacyWorkflow", RuleInput.Positional(customer, order));
 
-// 5. Dictionary / key-value pairs
+// 6. Dictionary / key-value pairs
 var map = new Dictionary<string, object?> { ["order"] = order, ["limit"] = 1000m };
 engine.Evaluate("Discount", RuleInput.From(map));
 ```
@@ -130,6 +133,11 @@ Use `RuleInput.Of<T>(name, value)` whenever:
 2. **The runtime concrete type varies** — for example, sometimes you pass a `List<Line>`, sometimes a `Line[]`, sometimes a LINQ iterator. Fixing the type to `IEnumerable<Line>` or `IReadOnlyList<Line>` avoids recompiling the workflow for every concrete type.
 
 > Note: `RuleInput.Of<T>` always exposes the static type `T` to expressions (even when the runtime object is a derived type).
+
+Use `RuleInput.Create(name, value)` instead when the value can be `null` *and* expressions need members of its derived runtime type. It exposes the runtime type of a non-null value, and `T` only for `null`. Two things to keep in mind:
+
+- The workflow is compiled again for each concrete type, so prefer `RuleInput.Of<T>` for collections and other values whose type varies.
+- When the value is `null`, only `T` is known. An expression that uses a member only the derived type has then fails to compile, even behind a null check.
 
 ### Working with `DataTable`, `DataRow`, Dictionaries, and `ExpandoObject`
 
@@ -148,6 +156,9 @@ var schema = new RowSchema(
 // Or infer directly from a DataTable (columns with AllowDBNull become Nullable<T>)
 var tableSchema = RowSchema.FromTable(dataTable);
 
+// Or treat every column as optional, if AllowDBNull cannot be trusted (ad-hoc SQL, CSV imports, pivoted tables)
+var lenientSchema = RowSchema.FromTable(dataTable, allColumnsNullable: true);
+
 // Validate without runtime data
 var errors = rules.Validate(schema.InputType("order"));
 
@@ -158,6 +169,21 @@ var rowResult = rules.Evaluate(tableSchema.Input("order", dataRow));
 ```
 
 `RowSchema` also converts compatible column values (such as string-to-enum or numeric conversions using `CultureInfo.InvariantCulture`), ignores extra columns not in the schema, and throws `ArgumentException` if a non-nullable column is missing or `DBNull`.
+
+If the columns are not known in advance (ad-hoc SQL, imports, pivoted tables), let the engine take them from each row's table instead:
+
+```csharp
+var options = new RuleEngineOptions().AddDataRowAdapter();
+var rules = new RuleSet(new[] { new Rule("Large", "order.Total > 100") }, options);
+
+var result = rules.Evaluate(("order", dataRow));
+var errors = rules.Validate(RowSchema.FromTable(dataTable, allColumnsNullable: true).InputType("order"));
+```
+
+- Tables with the same columns share the compiled rules. Different columns, or a different order, compile them again.
+- Every column can be `null`, whatever its `AllowDBNull` says. Write `order.OnHold == true` for a `bool` column.
+- `order["Total"]` no longer works for these rows; write `order.Total`.
+- Only a `DataRow` that is itself an input is converted, not a `DataTable` or a list of rows.
 
 ## Reading Results
 

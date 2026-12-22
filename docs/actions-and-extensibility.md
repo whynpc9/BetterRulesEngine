@@ -217,7 +217,7 @@ var options = new RuleEngineOptions()
 Notes:
 - Custom adapters run **before** the built-in `ExpandoObject` adapter.
 - Adapters must be thread-safe.
-- For `DataRow` and `IDictionary<string, object?>`, prefer the built-in [`RowSchema`](getting-started.md#working-with-datatable-datarow-dictionaries-and-expandoobject) instead of writing an adapter.
+- For `DataRow` and `IDictionary<string, object?>`, prefer the built-in [`RowSchema`](getting-started.md#working-with-datatable-datarow-dictionaries-and-expandoobject) instead of writing an adapter. For a `DataRow` whose columns are not known in advance, call `options.AddDataRowAdapter()`.
 
 ## Custom Expression Compiler (`ExpressionCompiler`)
 
