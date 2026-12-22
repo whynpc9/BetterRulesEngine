@@ -118,11 +118,12 @@ namespace BetterRulesEngine
             {
                 var type = queue.Dequeue();
                 if (!seen.Add(type)) continue;
-                var properties = type.GetProperties().Where(p => p.GetIndexParameters().Length == 0).ToArray();
+                var properties = type.GetProperties();
                 var fields = type.GetFields();
                 if (type.Name == typeName)
                 {
-                    foreach (var property in properties) yield return property.Name;
+                    // An indexer is not a name that can be written, but the type it returns is still walked below.
+                    foreach (var property in properties.Where(p => p.GetIndexParameters().Length == 0)) yield return property.Name;
                     foreach (var field in fields) yield return field.Name;
                     foreach (var method in GetMethodNames(type)) yield return method;
                 }

@@ -33,6 +33,15 @@ public class ToolingTests
         if (suggestion != null) Assert.EndsWith($"(at position {position}). Did you mean `{suggestion}`?", error.Message);
     }
 
+    public class Parts : List<Line>;
+
+    [Fact]
+    public void Members_reached_only_through_an_indexer_are_suggested()
+    {
+        var error = new RuleEngine().CheckExpression<bool>("parts[0].Skuu == null", RuleInput.OfType("parts", typeof(Parts)));
+        Assert.Equal("Sku", error.Suggestion);
+    }
+
     public class Catalog
     {
         public Line[] Array { get; set; }
