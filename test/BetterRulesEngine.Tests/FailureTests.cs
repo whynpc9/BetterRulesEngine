@@ -200,6 +200,22 @@ public class FailureTests
         }
     }
 
+    [Fact]
+    public void A_table_whose_cells_do_not_fail_again_is_not_run_a_third_time()
+    {
+        Probe.Calls = 0;
+        var workflow = new Workflow
+        {
+            WorkflowName = "T",
+            DecisionTable = new DecisionTable { Inputs = ["n"], Outputs = ["Cost"], Rows = [new DecisionRow(null, ["_ > 0 && Probe.FailOnce()"], ["1"])] },
+        };
+        var errors = Assert.Throws<AggregateException>(() => Engine(true, workflow).EvaluateTable("T", ("n", 4)));
+        var error = Assert.IsAssignableFrom<RuleException>(Assert.Single(errors.InnerExceptions));
+        Assert.Null(error.Failure);
+        Assert.Equal("boom", error.InnerException.Message);
+        Assert.Equal(2, Probe.Calls);
+    }
+
     /// <summary>x = null, then x.Length: running it again could change data.</summary>
     private sealed class AssigningLanguage : IExpressionLanguage
     {

@@ -443,9 +443,11 @@ namespace BetterRulesEngine
             }
         }
 
+        // A row's cells have already been run again, so its whole condition is not run a third time.
         private RuleException EvaluationError(object?[] frame, LazyCondition failed, Exception error) =>
             FindFailedCell(frame, false, error) ??
-            new ErrorCause(error, failed.Text, failed.Explain(frame, error)).ToException($"Error while executing rule : {Node.Rule.RuleName}", Node.Rule.RuleName);
+            new ErrorCause(error, failed.Text, Node.Row == null ? failed.Explain(frame, error) : null)
+                .ToException($"Error while executing rule : {Node.Rule.RuleName}", Node.Rule.RuleName);
 
         /// <summary>For a row of a decision table: the cell that failed, or null if that is not known.</summary>
         private DecisionCellException? FindFailedCell(object?[] frame, bool outputs, Exception error) =>
