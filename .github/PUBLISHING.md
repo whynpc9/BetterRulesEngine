@@ -2,9 +2,16 @@
 
 Run [Publish to NuGet](https://github.com/whynpc9/BetterRulesEngine/actions/workflows/publish.yml)
 manually on the commit's branch to rehearse a release. Enter the proposed tag,
-for example `v0.1.0` or `v0.2.0-rc.1`. The input sets the version only. The run
-builds the selected ref, runs the tests and uploads a `packages` artifact with
-the library and symbols. Manual runs skip NuGet login and publishing.
+for example `v0.1.0` or `v0.2.0-rc.1`. The input sets the version only. Manual
+runs skip NuGet login and publishing.
+
+Both manual runs and new release tags use the same checks on the selected commit.
+After tag validation, two jobs run in parallel. Publishing requires both to pass.
+
+- Windows runs the .NET Framework 4.8 tests against `netstandard2.0`.
+- Ubuntu runs the .NET 8 tests against `netstandard2.1` and packs both targets.
+  Before uploading the `packages` artifact, it compares each target's DLL and XML
+  in the `.nupkg` and PDB in the `.snupkg` with the corresponding Release files.
 
 To release, create a new tag on the tested commit and push that tag. **Pushing
 the tag publishes the package to nuget.org.** For example, for version 0.1.0,
