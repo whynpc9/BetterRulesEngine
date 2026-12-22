@@ -57,7 +57,7 @@ var hub = router.Evaluate(("order", order)).ThrowIfErrors().FirstPassed?.Output;
 - 使用 `FirstPassed` 时，命中规则之前的错误保留在 `result.Errors` 中。即使有规则通过，`ThrowIfErrors()` 也会因此抛出异常。
 - 未评估到的规则没有结果：如果前面的规则已使评估停止，`result["Standard"]` 会抛出 `KeyNotFoundException`。这些规则的动作也不会执行。
 - 被注入的规则排在工作流自身的规则之后，并统一采用当前运行的工作流的策略。
-- `DecisionTable` 使用[自己的 `HitPolicy`](decision-tables.md#命中策略hitpolicy)，默认为 `First`，且不支持 `FirstPassed`。
+- `DecisionTable` 使用[自己的 `HitPolicy`](decision-tables.md#命中策略hitpolicy)，默认为 `First`，且不支持 `FirstPassed`。若在包含 `DecisionTable` 的工作流上设置 `Workflow.HitPolicy`，会抛出 `WorkflowValidationException`。
 
 ## 规则属性详解
 
@@ -212,8 +212,8 @@ var rule = new Rule("LoyaltyDiscount", "customer.Points >= 1000")
 ```
 
 注入规则说明：
-- 被注入工作流的规则会追加到当前工作流之后。
-- 合并后的顶层规则名称必须唯一。
+- 被注入工作流的规则会追加到当前工作流之后，并统一遵循当前运行工作流的 `HitPolicy`（而非被注入工作流自身的策略）。
+- 合并后的顶层规则名称必须唯一（启用 `InvalidRuleMode.Fault` 时，后出现的重名规则会被标记为 `Faulted` 并记录在 `GetLoadErrors` 中）。
 - 循环注入以及注入 `DecisionTable` 工作流都会抛出 `WorkflowValidationException`。
 - 通过 `AddOrUpdateWorkflow` 更新被注入的工作流时，引用它的工作流缓存会自动失效并重建。
 
@@ -291,7 +291,7 @@ foreach (var hit in result.Passed)
 }
 ```
 
-两者适用于 `Passed` 和 `Failed` 结果。对 `Skipped` 或 `Faulted` 结果调用时会抛出 `InvalidOperationException`，因为该规则的参数可能尚未计算。
+两者适用于 `Passed` 和 `Failed` 结果。对 `Skipped` 或 `Faulted` 结果调用时会抛出 `InvalidOperationException`，因为该规则的参数可能尚未计算。对于 `engine.Format`、`ruleResult.Format` 和 `ruleResult.Evaluate<T>`，表达式无效时抛出 `RuleExpressionException`；运行时失败则抛出 `RuleException`，其中 `InnerException` 为原始异常，并附带[`Failure`](validation-and-tooling.md#定位表达式的失败原因) 定位信息。
 
 ### 2. `$(input)` 与 `$(input.Property)` —— `Rule.ErrorMessage`
 

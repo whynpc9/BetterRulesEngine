@@ -29,7 +29,7 @@ if (errors.Count > 0)
 - 内置动作与实现了 `Validate(ActionValidationContext)` 的自定义 `IRuleAction`
 - `DecisionTable` 的每个输入列、`When` 条件单元格与 `Then` 输出单元格（以 `DecisionCellException` 返回）
 
-对于 `DataTable` / 字典输入，传入 `RowSchema.InputType("order")` 即可。
+对于 `DataTable` / 字典输入，传入 `RowSchema.InputType("order")` 即可（使用 `AddDataRowAdapter()` 时传入 `RowSchema.FromTable(dataTable, allColumnsNullable: true).InputType("order")`）。
 
 ## 构建规则编辑器
 
@@ -240,10 +240,13 @@ Row 2 `Bulky`, input `order.Number`, cell `_.StartsWith("X")`: `order.Number` is
 var error = (RuleException)result["Gifts"].Exception!; // 消息、输出或动作出错时请使用 OutputException
 
 string? expression = error.Expression;      // 出错的表达式：条件、守卫、参数、输出或消息中的某一段
+string? reason = error.Failure?.Message;    // `l.Sku` is null for l = order.Lines[3], so `.StartsWith("G")` cannot be called.
 string? part = error.Failure?.Part;         // l.Sku.StartsWith("G")
 var values = error.Failure?.Values;         // l.Sku: null，l: 对应的订单行
 Exception? original = error.InnerException; // NullReferenceException
 ```
+
+`EvaluateExpression`、`Format`（包括 `RuleEngine`、`RuleResult` 与 `ActionContext` 上的方法）以及 `RuleResult.Evaluate<T>` 抛出的 `RuleException` 同样包含 `Failure`。
 
 - **不出错就没有开销。** 只有在表达式失败后，引擎才会逐步重新评估一次该表达式，因此**其中调用的方法会再次执行**。与不提供解释相比，一次失败的耗时大约翻倍。
 - **不做猜测。** 如果第二次评估没有以同样的方式失败，`Failure` 为 `null`，错误信息沿用原始异常的内容。含有赋值或循环的自定义语言，以及因超时或取消而失败的表达式也是如此。
@@ -256,7 +259,7 @@ Exception? original = error.InnerException; // NullReferenceException
 - **应用启动时预热：** 在启动阶段调用 `engine.Validate(workflow, RuleInput.OfType(...))`。编译生成的委托会直接留在缓存中，且大型工作流会自动多线程并行编译（除非替换了自定义 `ExpressionCompiler`）。
 - **避免输入类型引起的缓存抖动：**
   - 当输入可能为 `null` 或具体集合类型不固定（`List<T>`、`T[]`、LINQ 迭代器）时，使用 `RuleInput.Of<T>` 固定静态类型。
-  - 对于含可空列的 `DataRow` 和字典，优先使用 `RowSchema` 替代 `ExpandoObject`。
+  - 对于含可空列的 `DataRow` 和字典，优先使用 `RowSchema` 替代 `ExpandoObject`。如果无法预先得知 `DataRow` 有哪些列，`AddDataRowAdapter()` 也会在列相同的表之间共享编译计划。
 - **有界缓存：** `RuleEngineOptions.MaxCachedExpressions`（默认 `4096`）用于限制单个引擎中临时表达式和不同输入形状的缓存上限，防止动态生成表达式无限消耗内存。
 
 ## 已知限制与设计取舍
@@ -268,7 +271,7 @@ Exception? original = error.InnerException; // NullReferenceException
 | `row["Name"] == "abc"`（`row` 为 `Dictionary<string, object>`） | 即使文本相同也可能为 `false`：静态类型为 `object` 的值按引用比较。`string(row["Name"]) == "abc"` 才会比较文本。 |
 | `order.Totl == null`（`ExpandoObject` 中实际的成员是 `Total`） | `true`：拼写错误的成员为 `null`。 |
 
-这是有意的设计取舍。表达式在编译时就绑定到已知的类型，因此运行速度快，`Validate` 也能在没有数据的情况下发现错误；无类型的值则两者都无法提供。请使用类，或用 [`RowSchema`](getting-started.md#处理-datatabledatarow字典与-expandoobject) 描述数据：前一种错误不会发生，后一种会被报告。
+这是有意的设计取舍。表达式在编译时就绑定到已知的类型，因此运行速度快，`Validate` 也能在没有数据的情况下发现错误；无类型的值则两者都无法提供。请使用类，或用 [`RowSchema`](getting-started.md#处理-datatabledatarow字典与-expandoobject)（对 `DataRow` 也可用 `AddDataRowAdapter()`）描述数据：前一种错误不会发生，后一种会被报告。
 
 ## 安全与信任模型
 

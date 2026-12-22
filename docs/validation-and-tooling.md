@@ -29,7 +29,7 @@ What `Validate` checks:
 - Built-in actions and custom `IRuleAction` implementations that implement `Validate(ActionValidationContext)`
 - Every input column, `When` condition cell, and `Then` output cell of a `DecisionTable` (returned as `DecisionCellException`)
 
-For `DataTable` / dictionary inputs, pass `schema.InputType("order")` from `RowSchema`.
+For `DataTable` / dictionary inputs, pass `schema.InputType("order")` from `RowSchema` (or `RowSchema.FromTable(dataTable, allColumnsNullable: true).InputType("order")` when using `AddDataRowAdapter()`).
 
 ## Building a Rule Editor
 
@@ -240,10 +240,13 @@ The same details are available as properties:
 var error = (RuleException)result["Gifts"].Exception!; // or OutputException for a message, output, or action
 
 string? expression = error.Expression;      // the expression at fault: condition, guard, param, output, or part of a message
+string? reason = error.Failure?.Message;    // `l.Sku` is null for l = order.Lines[3], so `.StartsWith("G")` cannot be called.
 string? part = error.Failure?.Part;         // l.Sku.StartsWith("G")
 var values = error.Failure?.Values;         // l.Sku: null, l: the order line
 Exception? original = error.InnerException; // NullReferenceException
 ```
+
+`RuleException` thrown by `EvaluateExpression`, `Format` (on `RuleEngine`, `RuleResult`, and `ActionContext`), and `RuleResult.Evaluate<T>` carries `Failure` in the same way.
 
 - **No cost until something fails.** The failed expression is then evaluated once more, step by step, so **methods it calls run again**. A failure takes about twice as long as without the explanation.
 - **No guessing.** If the second run does not fail in the same way, `Failure` is `null` and the message is that of the original exception. The same goes for custom languages that assign variables or loop, and for expressions that timed out or were canceled.
@@ -256,7 +259,7 @@ Exception? original = error.InnerException; // NullReferenceException
 - **Warm up at startup:** Call `engine.Validate(workflow, RuleInput.OfType(...))` during application startup. Compiled delegates are retained in the engine's cache, and large workflows compile in parallel across CPU cores (unless `ExpressionCompiler` was replaced).
 - **Avoid input-type cache churn:**
   - Use `RuleInput.Of<T>` when an input may be `null` or have varying concrete collection types (`List<T>`, `T[]`, LINQ iterators).
-  - Use `RowSchema` instead of `ExpandoObject` for `DataRow` and dictionaries with nullable columns.
+  - Use `RowSchema` instead of `ExpandoObject` for `DataRow` and dictionaries with nullable columns. If `DataRow` columns are not known in advance, `AddDataRowAdapter()` shares compiled plans across tables with identical columns.
 - **Bounded memory:** `RuleEngineOptions.MaxCachedExpressions` (default `4096`) bounds per-engine caches for ad-hoc expressions and distinct input shapes so dynamically generated expressions cannot leak unbounded memory.
 
 ## Known Limitations & Design Choices
@@ -268,7 +271,7 @@ Exception? original = error.InnerException; // NullReferenceException
 | `row["Name"] == "abc"`, with a `Dictionary<string, object>` | Can be `false` although the text is equal: values typed as `object` are compared by reference. `string(row["Name"]) == "abc"` compares the text. |
 | `order.Totl == null`, with an `ExpandoObject` that has `Total` | `true`: a misspelled member is `null`. |
 
-This is by design. Expressions are bound to the types known when they are compiled, which is what makes them fast and lets `Validate` find mistakes without data; untyped values offer neither. Use classes, or describe the data with a [`RowSchema`](getting-started.md#working-with-datatable-datarow-dictionaries-and-expandoobject), which avoids the first mistake and reports the second.
+This is by design. Expressions are bound to the types known when they are compiled, which is what makes them fast and lets `Validate` find mistakes without data; untyped values offer neither. Use classes, or describe the data with a [`RowSchema`](getting-started.md#working-with-datatable-datarow-dictionaries-and-expandoobject) (or `AddDataRowAdapter()` for `DataRow`), which avoids the first mistake and reports the second.
 
 ## Security and Trust Model
 

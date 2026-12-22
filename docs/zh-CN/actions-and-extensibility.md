@@ -140,8 +140,8 @@ var options = new RuleEngineOptions()
 ### `ActionContext` 提供的能力
 
 - `context.Arguments.Get<T>(name)` / `TryGet<T>(name, out var value)`：不区分大小写地读取 `Context` 参数，并自动将 JSON 值反序列化为 `T`。
-- `context.Evaluate<T>(expression)`：在规则的输入、`GlobalParams` 和 `LocalParams` 作用域内求值表达式。**自动只编译一次并缓存。**
-- `context.Format(template)`：在当前规则作用域内格式化 `{expr}` / `{expr:format}` 模板。
+- `context.Evaluate<T>(expression)`：在规则的输入、`GlobalParams` 和 `LocalParams` 作用域内求值表达式。**自动只编译一次并缓存。** 表达式无效时抛出 `RuleExpressionException`，求值失败时抛出 `RuleException`（含 `Failure` 与 `InnerException`）；若动作未捕获该异常，这些定位信息会保留在 `RuleResult.OutputException` 上。
+- `context.Format(template)`：在当前规则作用域内格式化 `{expr}` / `{expr:format}` 模板（异常行为与 `Evaluate<T>` 相同）。
 - `context.Result`：触发该动作的 `RuleResult`。
 - `context.Engine`：所属的 `RuleEngine` 实例。
 - `context.CancellationToken`：传递给 `ExecuteAsync` 的取消令牌。
@@ -163,7 +163,7 @@ public sealed class SimpleKeyEqualsLanguage : IExpressionLanguage
     public Expression Parse(ExpressionSource source)
     {
         // 在返回的表达式树中引用 source.Parameters 里的 ParameterExpression 实例
-        // 遇到语法错误时建议抛出 ExpressionParseException(message, position, suggestion)
+        // 遇到语法错误时建议抛出 ExpressionParseException(message, position, suggestion) { Hint = ... }
         ...
     }
 }
@@ -189,6 +189,8 @@ var options = new RuleEngineOptions()
 - `Parameters`：当前可见的所有输入与参数对应的 `ParameterExpression`
 - `ResultType`：期望的返回类型（例如条件表达式为 `typeof(bool)`，无类型约束时为 `null`）
 - `Types`：共享的 `TypeSet`（`Types`、`CaseSensitive`），可直接用作解析缓存键
+
+> 注意：包含变量赋值或循环的表达式树可以正常运行，但[运行时错误定位](validation-and-tooling.md#定位表达式的失败原因)不会对其进行逐步追踪，而是直接保留原始异常信息。
 
 ## 自定义输入适配器（`IInputAdapter`）
 

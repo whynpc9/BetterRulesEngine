@@ -8,15 +8,15 @@
 [![Target Frameworks](https://img.shields.io/badge/targets-netstandard2.0%20%7C%20netstandard2.1-512BD4)](https://www.nuget.org/packages/BetterRulesEngine)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-一个高性能、轻量级的 .NET 规则引擎，直接兼容现有的 [microsoft/RulesEngine](https://github.com/microsoft/RulesEngine) 工作流配置 —— 评估速度**快约 10 倍**、内存分配**减少高达 15 倍**，并内置**决策表**、**前置守卫（Guard）**、**消息模板**、**静态校验**以及完整的 **.NET Framework** 支持（`netstandard2.0` 与 `netstandard2.1`）。
+一个高性能、轻量级的 .NET 规则引擎，直接兼容现有的 [microsoft/RulesEngine](https://github.com/microsoft/RulesEngine) 工作流配置 —— 评估速度**快约 10 倍**、内存分配**减少高达 15 倍**，并内置**决策表**、**命中策略**、**前置守卫（Guard）**、**消息模板**、**静态校验**、**运行时错误定位**以及完整的 **.NET Framework** 支持（`netstandard2.0` 与 `netstandard2.1`）。
 
 ## 为什么选择 BetterRulesEngine？
 
 - **无缝兼容 JSON 配置** —— 开箱运行现有的 `microsoft/RulesEngine` 工作流 JSON、Dynamic LINQ 表达式、`GlobalParams`/`LocalParams`、工作流注入、`OutputExpression` 与 `EvaluateRule`。
 - **内置决策表（Decision Tables）** —— 用表格清晰表达多条件业务逻辑，支持区间（`[100..1000)`）、列表（`"DE", "FR"`）、比较（`>= 1000`）与自定义谓词（`_.StartsWith("N")`），提供 `First` 和 `Collect` 两种命中策略。
-- **更简洁的规则编写体验** —— `Rule` 原生支持 `Guard`（前置守卫）、`Message`（模板消息 `{order.Total:F2}`）和 `Output`（输出表达式）；还提供 `RuleSet` 直接执行平铺规则列表，无需冗余的工作流包装。
-- **规则编辑器友好** —— 无需运行时数据即可静态校验规则，拼写错误直接提示位置与建议（`Did you mean Total?`），支持依赖字段引用分析，并随包附带 [JSON Schema](schema/workflow.schema.json)。
-- **生产级特性** —— 线程安全的编译缓存、针对 `DataRow`/字典的强类型 `RowSchema`、启动预热、`CancellationToken` 取消支持以及零开销的 `IRuleObserver` 可观测性钩子。
+- **更简洁的规则编写体验** —— `Rule` 原生支持 `Guard`（前置守卫，同时保护 `LocalParams`）、`Message`（模板消息 `{order.Total:F2}`）和 `Output`（输出表达式）；支持 `RuleSet` 以及工作流/规则集级 `HitPolicy`（`Collect`、`First`、`FirstPassed`），轻松实现按优先级命中。
+- **规则编辑器友好与清晰诊断** —— 无需运行时数据即可静态校验规则，拼写错误提示位置与建议（`Did you mean Total?`）以及写法提示（`Hint`）；运行时表达式失败可精准定位到空成员或集合元素（`ExplainErrors`）；支持依赖字段引用分析，并随包附带 [JSON Schema](schema/workflow.schema.json)。
+- **生产级特性** —— 线程安全的编译缓存、针对 `DataRow`/字典的强类型 `RowSchema` 与 `AddDataRowAdapter()`、无效规则容错加载（`InvalidRuleMode.Fault`）、启动预热、`CancellationToken` 取消支持以及零开销的 `IRuleObserver` 可观测性钩子。
 - **全平台 .NET 支持** —— 同时面向 `netstandard2.0` 与 `netstandard2.1`，支持 .NET 8/9/10、.NET Core 2.0+ 以及 .NET Framework 4.6.1+。
 
 ## 安装
@@ -123,10 +123,10 @@ object? discount = result.FirstPassed?.Output;
 | 文档 | 简体中文 | English |
 |---|---|---|
 | **快速入门** —— 安装、传参、`RowSchema`、结果处理、依赖注入与生命周期 | [getting-started.md](docs/zh-CN/getting-started.md) | [Getting Started](docs/getting-started.md) |
-| **工作流、规则与表达式** —— JSON/C#、`Guard`、`Message`、`Output`、参数、嵌套与注入 | [workflows-and-rules.md](docs/zh-CN/workflows-and-rules.md) | [Workflows, Rules & Expressions](docs/workflows-and-rules.md) |
+| **工作流、规则与表达式** —— JSON/C#、`HitPolicy`、`Guard`、`Message`、`Output`、参数、嵌套与注入 | [workflows-and-rules.md](docs/zh-CN/workflows-and-rules.md) | [Workflows, Rules & Expressions](docs/workflows-and-rules.md) |
 | **决策表** —— 单元格语法、`First`/`Collect` 策略、单元格级校验、独立表与工作流表 | [decision-tables.md](docs/zh-CN/decision-tables.md) | [Decision Tables](docs/decision-tables.md) |
 | **动作与扩展机制** —— 内置/自定义动作、自定义表达式语言、输入适配器与编译器 | [actions-and-extensibility.md](docs/zh-CN/actions-and-extensibility.md) | [Actions & Extensibility](docs/actions-and-extensibility.md) |
-| **校验、规则编辑器与生产实践** —— 静态校验、引用分析、JSON Schema、可观测性与安全 | [validation-and-tooling.md](docs/zh-CN/validation-and-tooling.md) | [Validation, Rule Editors & Production](docs/validation-and-tooling.md) |
+| **校验、规则编辑器与生产实践** —— 静态校验、写法提示、错误诊断、容错加载、引用分析、JSON Schema、可观测性与安全 | [validation-and-tooling.md](docs/zh-CN/validation-and-tooling.md) | [Validation, Rule Editors & Production](docs/validation-and-tooling.md) |
 | **从 microsoft/RulesEngine 迁移** —— API 对照表与有意设计的行为差异 | [migrating-from-rulesengine.md](docs/zh-CN/migrating-from-rulesengine.md) | [Migrating from RulesEngine](docs/migrating-from-rulesengine.md) |
 
 ## 性能基准
@@ -159,7 +159,7 @@ dotnet run -c Release --project benchmark/BetterRulesEngine.Benchmarks -- --filt
 
 ## 已知限制
 
-**请避免在表达式中使用无类型的值**（`object`、`Dictionary<string, object>`、`ExpandoObject`）：与 `microsoft/RulesEngine` 一样，将其与文本比较，或拼错 `ExpandoObject` 的成员名，可能得到错误的结果而不会报错。请使用类或 `RowSchema`。详见[已知限制与设计取舍](docs/zh-CN/validation-and-tooling.md#已知限制与设计取舍)。
+**请避免在表达式中使用无类型的值**（`object`、`Dictionary<string, object>`、`ExpandoObject`）：与 `microsoft/RulesEngine` 一样，将其与文本比较，或拼错 `ExpandoObject` 的成员名，可能得到错误的结果而不会报错。请使用类、`RowSchema`，或对 `DataRow` 使用 `AddDataRowAdapter()`。详见[已知限制与设计取舍](docs/zh-CN/validation-and-tooling.md#已知限制与设计取舍)。
 
 ## 安全说明
 

@@ -140,8 +140,8 @@ var options = new RuleEngineOptions()
 ### `ActionContext` Capabilities
 
 - `context.Arguments.Get<T>(name)` / `TryGet<T>(name, out var value)`: Case-insensitive lookup with automatic JSON deserialization to `T`.
-- `context.Evaluate<T>(expression)`: Evaluates an expression over the rule's inputs, `GlobalParams`, and `LocalParams`. **Compiled once and cached automatically.**
-- `context.Format(template)`: Formats a `{expr}` / `{expr:format}` template in the rule's scope.
+- `context.Evaluate<T>(expression)`: Evaluates an expression over the rule's inputs, `GlobalParams`, and `LocalParams`. **Compiled once and cached automatically.** Throws `RuleExpressionException` if invalid, or `RuleException` (with `Failure` and `InnerException`) if evaluation fails; if unhandled, those details are preserved on `RuleResult.OutputException`.
+- `context.Format(template)`: Formats a `{expr}` / `{expr:format}` template in the rule's scope (with the same exception behavior as `Evaluate<T>`).
 - `context.Result`: The `RuleResult` that triggered this action.
 - `context.Engine`: The owning `RuleEngine`.
 - `context.CancellationToken`: Cancellation token passed to `ExecuteAsync`.
@@ -163,7 +163,7 @@ public sealed class SimpleKeyEqualsLanguage : IExpressionLanguage
     public Expression Parse(ExpressionSource source)
     {
         // Reference the ParameterExpression instances from source.Parameters
-        // Throw ExpressionParseException(message, position, suggestion) on syntax errors
+        // Throw ExpressionParseException(message, position, suggestion) { Hint = ... } on syntax errors
         ...
     }
 }
@@ -189,6 +189,8 @@ var options = new RuleEngineOptions()
 - `Parameters`: the `ParameterExpression`s for all visible inputs and params
 - `ResultType`: expected result type (e.g., `typeof(bool)` for conditions, or `null` for untyped expressions)
 - `Types`: a shared `TypeSet` (`Types`, `CaseSensitive`) that you can also use as a cache key
+
+> Note: Expression trees that assign variables or loop work normally, but [runtime error explanation](validation-and-tooling.md#finding-out-why-an-expression-failed) skips tracing them and keeps the original exception message.
 
 ## Custom Input Adapters (`IInputAdapter`)
 

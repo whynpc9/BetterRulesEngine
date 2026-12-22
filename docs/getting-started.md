@@ -216,9 +216,9 @@ foreach (var err in result.Errors) { /* Every error across rules, children, mess
 | `RuleStatus.Passed` | Condition evaluated to `true`. `IsSuccess` is `true`. `Message` and `Output` are populated (if configured). |
 | `RuleStatus.Failed` | Condition evaluated normally to `false`. `ErrorMessage` is populated (if configured). |
 | `RuleStatus.Skipped` | The rule's `Guard` evaluated to `false`; the main expression was not evaluated. Not included in `result.Failed`. |
-| `RuleStatus.Faulted` | Compilation or runtime evaluation failed. See `result.Exception`. |
+| `RuleStatus.Faulted` | The rule definition is invalid (with `InvalidRuleMode.Fault`), or compilation/runtime evaluation failed. See `result.Exception`. |
 
-Note that if a rule **passes**, but evaluating its `Message`, `Output`, or action fails, the error is captured in `result.OutputException` (and surfaced in `result.Errors` with `RuleError.IsOutputError == true`).
+Note that if evaluating a rule's `Message`, `Output`, or action (`OnSuccess` or `OnFailure`) fails, the error is captured in `result.OutputException` (and surfaced in `result.Errors` with `RuleError.IsOutputError == true`).
 
 ## Lifecycle, Thread Safety & Dependency Injection
 
@@ -269,7 +269,7 @@ engine.ClearWorkflows();
 
 ## Next Steps
 
-- [Workflows, Rules & Expressions](workflows-and-rules.md) — learn about `Guard`, `Message`, `Output`, nested rules, params, and workflow injection.
+- [Workflows, Rules & Expressions](workflows-and-rules.md) — learn about `HitPolicy`, `Guard`, `Message`, `Output`, nested rules, params, and workflow injection.
 - [Decision Tables](decision-tables.md) — model tabular rules cleanly.
 - [Actions & Extensibility](actions-and-extensibility.md) — build custom actions, expression languages, and input adapters.
-- [Validation, Rule Editors & Production](validation-and-tooling.md) — validate rules without data, wire up JSON Schema, and add metrics/logging.
+- [Validation, Rule Editors & Production](validation-and-tooling.md) — validate rules without data, diagnose expression failures, load invalid rules leniently, wire up JSON Schema, and add metrics/logging.

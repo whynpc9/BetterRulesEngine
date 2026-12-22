@@ -106,6 +106,8 @@ var result = table.Evaluate(("order", order));
 | `HitPolicy.First` *（默认）* | 从上到下逐行评估，命中**第一行**即停止，后面的行不会被执行。 |
 | `HitPolicy.Collect` | 评估**所有行**，并按表格顺序返回全部命中的行。 |
 
+> 注意：`HitPolicy.FirstPassed` 仅适用于普通 `Workflow` 和 `RuleSet`，在 `DecisionTable` 上使用会抛出 `WorkflowValidationException`。对于包含 `DecisionTable` 的工作流，请在 `DecisionTable` 上设置 `HitPolicy`，而不是 `Workflow.HitPolicy`。
+
 ```csharp
 // 使用 HitPolicy.Collect 时，遍历全部命中行：
 DecisionResult result = engine.EvaluateTable("Promotions", ("order", order));
@@ -120,7 +122,7 @@ foreach (DecisionHit hit in result)
 
 - `EvaluateTable` 内部会调用 `ThrowIfErrors()`。如果任意被评估的行编译失败、求值异常或计算输出失败，都会抛出 `AggregateException`（启用 `ThrowOnError = true` 时则抛出 `RuleException`）。
 - 在 `HitPolicy.First` 模式下，如果某条命中行**上方**的行发生错误，`EvaluateTable` 会**直接抛出异常**，而不会静默跳过错误行去匹配下面的行。
-- 评估时失败的单元格会以 `DecisionCellException` 报告，与 [`Validate`](#校验决策表) 发现的单元格错误一致。若无法确定是哪个单元格，或设置了 `ExplainErrors = false`，则报告为该行的 `RuleException`。
+- 评估时失败的单元格会以 `DecisionCellException` 报告，与 [`Validate`](#校验决策表) 发现的单元格错误一致，并会填充 `Failure` 以提供[运行时失败定位信息](validation-and-tooling.md#定位表达式的失败原因)。若无法确定是哪个单元格，或设置了 `ExplainErrors = false`，则报告为该行的 `RuleException`。
 
 ## 从 `DecisionHit` 读取输出值
 
@@ -162,6 +164,11 @@ foreach (var error in errors)
         if (cell.Suggestion != null)
         {
             Console.WriteLine($"  你是不是想写: {cell.Suggestion}?");
+        }
+
+        if (cell.Hint != null)
+        {
+            Console.WriteLine($"  提示: {cell.Hint}");
         }
     }
 }

@@ -106,6 +106,8 @@ Each `When` cell is matched against the corresponding expression in `Inputs`:
 | `HitPolicy.First` *(default)* | Evaluates rows top-to-bottom and stops at the **first matching row**. Rows below the match are never evaluated. |
 | `HitPolicy.Collect` | Evaluates **every row** and returns all matching rows in table order. |
 
+> Note: `HitPolicy.FirstPassed` applies only to regular `Workflow`s and `RuleSet`s; using it on a `DecisionTable` throws `WorkflowValidationException`. For a workflow with a `DecisionTable`, set `HitPolicy` on `DecisionTable`, not on `Workflow.HitPolicy`.
+
 ```csharp
 // With HitPolicy.Collect, iterate all matching rows:
 DecisionResult result = engine.EvaluateTable("Promotions", ("order", order));
@@ -120,7 +122,7 @@ foreach (DecisionHit hit in result)
 
 - `EvaluateTable` calls `ThrowIfErrors()` internally, so if any evaluated row fails to compile, throws during evaluation, or fails while computing its outputs, `EvaluateTable` throws an `AggregateException` (or `RuleException` when `ThrowOnError = true`).
 - With `HitPolicy.First`, if a row **above** a matching row errors, `EvaluateTable` **throws** rather than silently skipping that row and matching a lower row.
-- A cell that fails during evaluation is reported as a `DecisionCellException`, like the cells [`Validate`](#validating-decision-tables) finds. If the failing cell cannot be determined, or with `ExplainErrors = false`, it is a `RuleException` for the row.
+- A cell that fails during evaluation is reported as a `DecisionCellException`, like the cells [`Validate`](#validating-decision-tables) finds, with `Failure` populated for [runtime error details](validation-and-tooling.md#finding-out-why-an-expression-failed). If the failing cell cannot be determined, or with `ExplainErrors = false`, it is a `RuleException` for the row.
 
 ## Reading Outputs from `DecisionHit`
 
@@ -162,6 +164,11 @@ foreach (var error in errors)
         if (cell.Suggestion != null)
         {
             Console.WriteLine($"  Did you mean: {cell.Suggestion}?");
+        }
+
+        if (cell.Hint != null)
+        {
+            Console.WriteLine($"  Hint: {cell.Hint}");
         }
     }
 }

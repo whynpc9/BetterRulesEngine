@@ -8,15 +8,15 @@ English | [简体中文](https://github.com/whynpc9/BetterRulesEngine/blob/main/
 [![Target Frameworks](https://img.shields.io/badge/targets-netstandard2.0%20%7C%20netstandard2.1-512BD4)](https://www.nuget.org/packages/BetterRulesEngine)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/whynpc9/BetterRulesEngine/blob/main/LICENSE)
 
-A fast, lightweight .NET rules engine that runs existing [microsoft/RulesEngine](https://github.com/microsoft/RulesEngine) workflow configurations — with **10× faster evaluation**, **up to 15× fewer allocations**, built-in **decision tables**, **guards**, **message templates**, **static validation**, and full **.NET Framework** support (`netstandard2.0` & `netstandard2.1`).
+A fast, lightweight .NET rules engine that runs existing [microsoft/RulesEngine](https://github.com/microsoft/RulesEngine) workflow configurations — with **10× faster evaluation**, **up to 15× fewer allocations**, built-in **decision tables**, **hit policies**, **guards**, **message templates**, **static validation**, **runtime error diagnostics**, and full **.NET Framework** support (`netstandard2.0` & `netstandard2.1`).
 
 ## Why BetterRulesEngine?
 
 - **Drop-in JSON compatibility** — Runs existing `microsoft/RulesEngine` workflow JSON, Dynamic LINQ expressions, `GlobalParams`/`LocalParams`, workflow injection, `OutputExpression`, and `EvaluateRule` out of the box.
 - **Built-in decision tables** — Express tabular business logic with ranges (`[100..1000)`), lists (`"DE", "FR"`), comparisons (`>= 1000`), and predicates (`_.StartsWith("N")`), with `First` and `Collect` hit policies.
-- **Simpler rule authoring** — First-class `Guard`, `Message` (`{order.Total:F2}`), and `Output` properties directly on `Rule`, plus `RuleSet` for flat rule lists without boilerplate workflows.
-- **Editor-friendly tooling** — Validate rules without runtime data, get typo suggestions (`Did you mean Total?`) with character positions, analyze referenced inputs/members, and use the bundled [JSON Schema](https://github.com/whynpc9/BetterRulesEngine/blob/main/schema/workflow.schema.json).
-- **Production-ready** — Thread-safe compiled caching, `RowSchema` for typed `DataRow`/dictionary inputs, startup warm-up, `CancellationToken` support, and zero-overhead `IRuleObserver` hooks.
+- **Simpler rule authoring** — First-class `Guard` (which also protects `LocalParams`), `Message` (`{order.Total:F2}`), and `Output` properties directly on `Rule`, plus `RuleSet` and workflow `HitPolicy` (`Collect`, `First`, `FirstPassed`) for prioritized rule lists.
+- **Editor-friendly tooling & clear diagnostics** — Validate rules without runtime data, get typo suggestions (`Did you mean Total?`) and actionable hints (`Hint`) with character positions, pinpoint the exact null member or list item when an expression fails at runtime (`ExplainErrors`), analyze referenced inputs/members, and use the bundled [JSON Schema](https://github.com/whynpc9/BetterRulesEngine/blob/main/schema/workflow.schema.json).
+- **Production-ready** — Thread-safe compiled caching, `RowSchema` and `AddDataRowAdapter()` for typed `DataRow`/dictionary inputs, lenient loading of invalid rules (`InvalidRuleMode.Fault`), startup warm-up, `CancellationToken` support, and zero-overhead `IRuleObserver` hooks.
 - **Runs everywhere** — Targets `netstandard2.0` and `netstandard2.1` (.NET 8/9/10, .NET Core 2.0+, and .NET Framework 4.6.1+).
 
 ## Installation
@@ -123,10 +123,10 @@ object? discount = result.FirstPassed?.Output;
 | Guide | English | 简体中文 |
 |---|---|---|
 | **Getting Started** — installation, inputs, `RowSchema`, results, DI & lifecycle | [getting-started.md](https://github.com/whynpc9/BetterRulesEngine/blob/main/docs/getting-started.md) | [快速入门](https://github.com/whynpc9/BetterRulesEngine/blob/main/docs/zh-CN/getting-started.md) |
-| **Workflows, Rules & Expressions** — JSON/C#, `Guard`, `Message`, `Output`, params, nesting, injection | [workflows-and-rules.md](https://github.com/whynpc9/BetterRulesEngine/blob/main/docs/workflows-and-rules.md) | [工作流、规则与表达式](https://github.com/whynpc9/BetterRulesEngine/blob/main/docs/zh-CN/workflows-and-rules.md) |
+| **Workflows, Rules & Expressions** — JSON/C#, `HitPolicy`, `Guard`, `Message`, `Output`, params, nesting, injection | [workflows-and-rules.md](https://github.com/whynpc9/BetterRulesEngine/blob/main/docs/workflows-and-rules.md) | [工作流、规则与表达式](https://github.com/whynpc9/BetterRulesEngine/blob/main/docs/zh-CN/workflows-and-rules.md) |
 | **Decision Tables** — cell syntax, `First`/`Collect`, validation, standalone & workflow tables | [decision-tables.md](https://github.com/whynpc9/BetterRulesEngine/blob/main/docs/decision-tables.md) | [决策表](https://github.com/whynpc9/BetterRulesEngine/blob/main/docs/zh-CN/decision-tables.md) |
 | **Actions & Extensibility** — built-in/custom actions, languages, input adapters, compilers | [actions-and-extensibility.md](https://github.com/whynpc9/BetterRulesEngine/blob/main/docs/actions-and-extensibility.md) | [动作与扩展机制](https://github.com/whynpc9/BetterRulesEngine/blob/main/docs/zh-CN/actions-and-extensibility.md) |
-| **Validation, Rule Editors & Production** — static checks, references, JSON Schema, observers, security | [validation-and-tooling.md](https://github.com/whynpc9/BetterRulesEngine/blob/main/docs/validation-and-tooling.md) | [校验、规则编辑器与生产实践](https://github.com/whynpc9/BetterRulesEngine/blob/main/docs/zh-CN/validation-and-tooling.md) |
+| **Validation, Rule Editors & Production** — static checks, hints, error diagnostics, lenient loading, references, JSON Schema, observers, security | [validation-and-tooling.md](https://github.com/whynpc9/BetterRulesEngine/blob/main/docs/validation-and-tooling.md) | [校验、规则编辑器与生产实践](https://github.com/whynpc9/BetterRulesEngine/blob/main/docs/zh-CN/validation-and-tooling.md) |
 | **Migrating from microsoft/RulesEngine** — API mapping table & behavioral differences | [migrating-from-rulesengine.md](https://github.com/whynpc9/BetterRulesEngine/blob/main/docs/migrating-from-rulesengine.md) | [从 RulesEngine 迁移](https://github.com/whynpc9/BetterRulesEngine/blob/main/docs/zh-CN/migrating-from-rulesengine.md) |
 
 ## Performance
@@ -159,7 +159,7 @@ The first run is dominated by parsing and compiling expressions; call `Validate`
 
 ## Known Limitations
 
-**Avoid untyped values in expressions** (`object`, `Dictionary<string, object>`, `ExpandoObject`): comparing one with text, or misspelling an `ExpandoObject` member, can give a wrong result instead of an error, as in `microsoft/RulesEngine`. Use classes or a `RowSchema`. See [Known Limitations & Design Choices](https://github.com/whynpc9/BetterRulesEngine/blob/main/docs/validation-and-tooling.md#known-limitations--design-choices).
+**Avoid untyped values in expressions** (`object`, `Dictionary<string, object>`, `ExpandoObject`): comparing one with text, or misspelling an `ExpandoObject` member, can give a wrong result instead of an error, as in `microsoft/RulesEngine`. Use classes, `RowSchema`, or `AddDataRowAdapter()` for `DataRow`. See [Known Limitations & Design Choices](https://github.com/whynpc9/BetterRulesEngine/blob/main/docs/validation-and-tooling.md#known-limitations--design-choices).
 
 ## Security Notice
 

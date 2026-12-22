@@ -216,9 +216,9 @@ foreach (var err in result.Errors) { /* 涵盖规则、子规则、Message、Out
 | `RuleStatus.Passed` | 条件求值为 `true`，`IsSuccess` 为 `true`，并计算 `Message` 和 `Output`（如已配置）。 |
 | `RuleStatus.Failed` | 条件正常求值为 `false`，并填充 `ErrorMessage`（如已配置）。 |
 | `RuleStatus.Skipped` | 规则的 `Guard` 求值为 `false`，主条件不会被执行；不会出现在 `result.Failed` 中。 |
-| `RuleStatus.Faulted` | 规则编译或运行时求值异常，详情见 `result.Exception`。 |
+| `RuleStatus.Faulted` | 规则定义无效（配合 `InvalidRuleMode.Fault`），或编译/运行时求值异常，详情见 `result.Exception`。 |
 
-如果规则本身**通过**，但在计算 `Message`、`Output` 或执行动作时发生异常，该异常会记录在 `result.OutputException` 中（同时出现在 `result.Errors` 中，且 `RuleError.IsOutputError == true`）。
+如果计算规则的 `Message`、`Output` 或执行动作（`OnSuccess` 或 `OnFailure`）时发生异常，该异常会记录在 `result.OutputException` 中（同时出现在 `result.Errors` 中，且 `RuleError.IsOutputError == true`）。
 
 ## 生命周期、线程安全与依赖注入
 
@@ -269,7 +269,7 @@ engine.ClearWorkflows();
 
 ## 下一步
 
-- [工作流、规则与表达式](workflows-and-rules.md) —— 深入了解 `Guard`、`Message`、`Output`、嵌套规则、参数与工作流注入。
+- [工作流、规则与表达式](workflows-and-rules.md) —— 深入了解 `HitPolicy`、`Guard`、`Message`、`Output`、嵌套规则、参数与工作流注入。
 - [决策表](decision-tables.md) —— 用表格方式清晰表达多条件业务规则。
 - [动作与扩展机制](actions-and-extensibility.md) —— 编写自定义动作、表达式语言与输入适配器。
-- [校验、规则编辑器与生产实践](validation-and-tooling.md) —— 无数据静态校验、JSON Schema、监控指标与安全实践。
+- [校验、规则编辑器与生产实践](validation-and-tooling.md) —— 无数据静态校验、定位表达式失败原因、容错加载无效规则、JSON Schema、监控指标与安全实践。

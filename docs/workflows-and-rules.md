@@ -57,7 +57,7 @@ For a workflow, set `Workflow.HitPolicy`, in JSON `"HitPolicy": "First"`.
 - With `FirstPassed`, the faults above the match are in `result.Errors`. `ThrowIfErrors()` throws for them even though a rule passed.
 - Rules that were not reached have no result, so `result["Standard"]` throws `KeyNotFoundException` if an earlier rule stopped the evaluation. Their actions do not run.
 - Injected rules come after the workflow's own. The policy of the workflow that is run applies to all of them.
-- A `DecisionTable` has [its own `HitPolicy`](decision-tables.md#hit-policies-hitpolicy), which is `First` by default and cannot be `FirstPassed`.
+- A `DecisionTable` has [its own `HitPolicy`](decision-tables.md#hit-policies-hitpolicy), which is `First` by default and cannot be `FirstPassed`. Setting `Workflow.HitPolicy` on a workflow with a `DecisionTable` throws `WorkflowValidationException`.
 
 ## Rule Anatomy
 
@@ -212,8 +212,8 @@ Compose shared workflows into another workflow using `WorkflowsToInject` (the le
 ```
 
 Notes on injection:
-- Injected workflows' rules are appended to the parent workflow.
-- Rule names across the combined workflow must be unique.
+- Injected workflows' rules are appended to the parent workflow and follow the outer workflow's `HitPolicy` (not their own).
+- Rule names across the combined workflow must be unique (with `InvalidRuleMode.Fault`, later duplicates become `Faulted` and appear in `GetLoadErrors`).
 - Circular injection and injecting a `DecisionTable` workflow are rejected with `WorkflowValidationException`.
 - Updating an injected workflow via `AddOrUpdateWorkflow` automatically invalidates cached plans of workflows that inject it.
 
@@ -291,7 +291,7 @@ foreach (var hit in result.Passed)
 }
 ```
 
-Both work on `Passed` and `Failed` results. On a `Skipped` or `Faulted` result they throw `InvalidOperationException`, because the rule's params may not have been computed.
+Both work on `Passed` and `Failed` results. On a `Skipped` or `Faulted` result they throw `InvalidOperationException`, because the rule's params may not have been computed. For `engine.Format`, `ruleResult.Format`, and `ruleResult.Evaluate<T>`, an invalid expression throws `RuleExpressionException`, and a runtime failure throws `RuleException` with the original exception as `InnerException` and [`Failure`](validation-and-tooling.md#finding-out-why-an-expression-failed) populated.
 
 ### 2. `$(input)` and `$(input.Property)` — `Rule.ErrorMessage`
 
