@@ -14,7 +14,53 @@ namespace BetterRulesEngine
         }
 
         public string? RuleName { get; }
+
+        /// <summary>
+        /// The expression at fault: the condition, guard, param, output or part of a message that failed. Null if that is
+        /// not known.
+        /// </summary>
         public string? Expression { get; }
+
+        /// <summary>
+        /// Which part of <see cref="Expression"/> failed and why, if it failed while it was evaluated. Null if it is invalid,
+        /// if the failure did not occur again, or if <see cref="RuleEngineOptions.ExplainErrors"/> is off.
+        /// </summary>
+        public ExpressionFailure? Failure { get; internal set; }
+
+        /// <summary>Whether this only adds the expression to the inner exception, so that a rule can report that one itself.</summary>
+        internal bool IsWrapper { get; private set; }
+
+        internal static RuleException ForExpression(string expression, Exception error, ExpressionFailure? failure) =>
+            new RuleException($"Error while evaluating expression `{expression}` - {failure?.Message ?? error.Message}", null, expression, error)
+            {
+                Failure = failure,
+                IsWrapper = true,
+            };
+    }
+
+    /// <summary>An error, and what is known about the expression that caused it.</summary>
+    internal sealed class ErrorCause
+    {
+        public ErrorCause(Exception error, string? expression, ExpressionFailure? failure = null, string? paramName = null)
+        {
+            Error = error;
+            Expression = expression;
+            Failure = failure;
+            Message = (paramName == null ? "" : $"param `{paramName}`: ") + (failure?.Message ?? error.Message);
+        }
+
+        public Exception Error { get; }
+        public string? Expression { get; }
+        public ExpressionFailure? Failure { get; }
+        public string Message { get; }
+
+        /// <summary>For errors from expressions that report themselves, such as those of messages and actions.</summary>
+        public static ErrorCause Of(Exception error) => error is RuleException { IsWrapper: true } wrapper
+            ? new ErrorCause(wrapper.InnerException!, wrapper.Expression, wrapper.Failure)
+            : new ErrorCause(error, (error as RuleExpressionException)?.Expression);
+
+        public RuleException ToException(string message, string? ruleName) =>
+            new RuleException($"{message} - {Message}", ruleName, Expression, Error) { Failure = Failure };
     }
 
     /// <summary>An expression is not valid for the given inputs.</summary>
@@ -47,7 +93,7 @@ namespace BetterRulesEngine
         }
     }
 
-    /// <summary>A cell or input column of a <see cref="DecisionTable"/> is invalid.</summary>
+    /// <summary>A cell or input column of a <see cref="DecisionTable"/> is invalid, or a cell could not be evaluated.</summary>
     public class DecisionCellException : RuleException
     {
         public DecisionCellException(string message, string? rowName, int? rowNumber, string column, bool isOutput, string? cell,

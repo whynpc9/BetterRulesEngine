@@ -82,9 +82,12 @@ namespace BetterRulesEngine
         internal int Depth { get; }
 
         /// <summary>Evaluates an expression over the rule's inputs and params. It is compiled only once.</summary>
+        /// <exception cref="RuleExpressionException">The expression is invalid.</exception>
+        /// <exception cref="RuleException">The expression failed. The inner exception is the original one.</exception>
         public T Evaluate<T>(string expression) => Result.Scope.Evaluate<T>(expression, Result.Frame);
 
         /// <summary>Fills in a template with {expression} and {expression:format} placeholders.</summary>
+        /// <inheritdoc cref="Evaluate{T}" path="/exception"/>
         public string Format(string template) => Result.Scope.Format(template, Result.Frame);
     }
 

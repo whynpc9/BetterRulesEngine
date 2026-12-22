@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Linq.Expressions;
 using System.Text.RegularExpressions;
+using System.Threading;
 
 namespace BetterRulesEngine
 {
@@ -21,6 +22,7 @@ namespace BetterRulesEngine
         private readonly ConcurrentDictionary<string, Template> _templates = new ConcurrentDictionary<string, Template>();
         private readonly ConcurrentDictionary<InputShape, ExpressionScope> _runtimeScopes =
             new ConcurrentDictionary<InputShape, ExpressionScope>();
+        private ConcurrentDictionary<(string Text, Type Result), TracedExpression?>? _traced; // created by the first failure
 
         public ExpressionScope(RuleEngineOptions options, IExpressionLanguage language, TypeSet types, IReadOnlyList<Slot> slots,
             ConditionCache? conditions = null)
@@ -64,7 +66,64 @@ namespace BetterRulesEngine
             return FrameLambda.Compile<T>(body, Slots, _options.ExpressionCompiler);
         }
 
-        public T Evaluate<T>(string text, object?[] frame) => Resolve<T>(text, frame, out _)(frame);
+        /// <exception cref="RuleExpressionException">The expression is invalid.</exception>
+        /// <exception cref="RuleException">The expression failed.</exception>
+        public T Evaluate<T>(string text, object?[] frame)
+        {
+            var compiled = Resolve<T>(text, frame, out _);
+            try
+            {
+                return compiled(frame);
+            }
+            catch (Exception ex) when (!(ex is OperationCanceledException))
+            {
+                throw RuleException.ForExpression(text, ex, ExplainLate<T>(text, frame, ex));
+            }
+        }
+
+        /// <summary>Finds out why an expression compiled in this scope has failed. Returns null if that is not possible.</summary>
+        public ExpressionFailure? Explain<T>(string text, object?[] frame, Exception error)
+        {
+            if (!_options.ExplainErrors || !TracedExpression.IsWorthRepeating(error)) return null;
+            var run = Trace<T>(text, frame);
+            return run?.Repeats(error) == true ? run.Failure : null;
+        }
+
+        /// <summary>As <see cref="Explain{T}"/>, for an expression obtained from <see cref="Resolve{T}(string, object[], out bool)"/>.</summary>
+        public ExpressionFailure? ExplainLate<T>(string text, object?[] frame, Exception error) =>
+            _options.ExplainErrors ? GetLateScope<T>(text, frame).Explain<T>(text, frame, error) : null;
+
+        /// <summary>Evaluates an expression step by step. Returns null if it is invalid or cannot be traced.</summary>
+        public TraceRun? Trace<T>(string text, object?[] frame)
+        {
+            var cache = _traced ?? Interlocked.CompareExchange(ref _traced,
+                new ConcurrentDictionary<(string, Type), TracedExpression?>(), null) ?? _traced;
+            var key = (text, typeof(T));
+            if (!cache.TryGetValue(key, out var traced))
+            {
+                try
+                {
+                    traced = TracedExpression.Create(text, Parse(text, typeof(T) == typeof(object) ? null : typeof(T)), typeof(T), Slots);
+                }
+                catch (RuleExpressionException)
+                {
+                    traced = null;
+                }
+
+                Trim(cache);
+                cache[key] = traced;
+            }
+
+            return traced?.Run(frame);
+        }
+
+        /// <summary>The scope whose types <see cref="Resolve{T}(string, object[], out bool)"/> uses for these values.</summary>
+        public ExpressionScope GetLateScope<T>(string text, object?[] frame)
+        {
+            if (!HasUntypedSlots && Lookup<T>(text).Delegate != null) return this;
+            var runtime = GetRuntimeScope(frame);
+            return runtime?.Lookup<T>(text).Delegate != null ? runtime : this;
+        }
 
         public string Format(string template, object?[] frame) => GetTemplate(template).Format(this, frame);
 
@@ -197,7 +256,10 @@ namespace BetterRulesEngine
 
         /// <param name="scope">Must be the same each time.</param>
         /// <param name="frame">The current values.</param>
-        public object? Evaluate(ExpressionScope scope, object?[] frame)
+        /// <param name="explain">False if the caller looks for the cause of a failure itself.</param>
+        /// <exception cref="RuleExpressionException">The expression is invalid.</exception>
+        /// <exception cref="RuleException">The expression failed.</exception>
+        public object? Evaluate(ExpressionScope scope, object?[] frame, bool explain = true)
         {
             var compiled = _compiled;
             if (compiled == null)
@@ -206,7 +268,14 @@ namespace BetterRulesEngine
                 if (isFixed) _compiled = compiled;
             }
 
-            return compiled(frame);
+            try
+            {
+                return compiled(frame);
+            }
+            catch (Exception ex) when (!(ex is OperationCanceledException))
+            {
+                throw RuleException.ForExpression(Text, ex, explain ? scope.ExplainLate<object?>(Text, frame, ex) : null);
+            }
         }
     }
 

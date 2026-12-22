@@ -120,6 +120,7 @@ foreach (DecisionHit hit in result)
 
 - `EvaluateTable` 内部会调用 `ThrowIfErrors()`。如果任意被评估的行编译失败、求值异常或计算输出失败，都会抛出 `AggregateException`（启用 `ThrowOnError = true` 时则抛出 `RuleException`）。
 - 在 `HitPolicy.First` 模式下，如果某条命中行**上方**的行发生错误，`EvaluateTable` 会**直接抛出异常**，而不会静默跳过错误行去匹配下面的行。
+- 评估时失败的单元格会以 `DecisionCellException` 报告，与 [`Validate`](#校验决策表) 发现的单元格错误一致。若无法确定是哪个单元格，或设置了 `ExplainErrors = false`，则报告为该行的 `RuleException`。
 
 ## 从 `DecisionHit` 读取输出值
 

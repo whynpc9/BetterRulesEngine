@@ -131,7 +131,7 @@ namespace BetterRulesEngine
             node.Member.Name == "Key" && node.Expression is { Type: { IsGenericType: true } type } &&
             type.GetGenericTypeDefinition() == typeof(IGrouping<,>);
 
-        private static Type? GetItemType(Type type)
+        public static Type? GetItemType(Type type)
         {
             if (type == typeof(string)) return null;
             return type.GetInterfaces().Append(type)

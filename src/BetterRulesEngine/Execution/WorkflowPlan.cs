@@ -68,7 +68,7 @@ namespace BetterRulesEngine
         /// The rows of a First table up to the first that passes or faults. A faulted row stops it too, as skipping it
         /// could pick a row it should have preceded.
         /// </summary>
-        private RuleResult[] EvaluateUntilHit(object?[] frame, Exception? fault, CancellationToken cancellationToken)
+        private RuleResult[] EvaluateUntilHit(object?[] frame, ErrorCause? fault, CancellationToken cancellationToken)
         {
             var results = new List<RuleResult>(Math.Min(_rules.Length, 8));
             foreach (var rule in _rules)
@@ -91,7 +91,7 @@ namespace BetterRulesEngine
             return Evaluate(rule, frame, fault, cancellationToken);
         }
 
-        private RuleResult Evaluate(RuleProgram rule, object?[] frame, Exception? globalsFault, CancellationToken cancellationToken)
+        private RuleResult Evaluate(RuleProgram rule, object?[] frame, ErrorCause? globalsFault, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var started = Observers.GetTimestamp(_options.Observers);
@@ -183,7 +183,7 @@ namespace BetterRulesEngine
             return frame;
         }
 
-        private Exception? RunGlobals(object?[] frame)
+        private ErrorCause? RunGlobals(object?[] frame)
         {
             try
             {
@@ -192,7 +192,7 @@ namespace BetterRulesEngine
             }
             catch (Exception ex)
             {
-                return ex;
+                return _globals.Explain(frame, ex);
             }
         }
     }
@@ -232,6 +232,7 @@ namespace BetterRulesEngine
         private List<Slot>? _allSlots; // including outer ones hidden by a param, which may be computed from them
         private RuleExpressionException? _error;
         private volatile Action<object?[]>? _assign;
+        private volatile TracedExpression?[]? _traced; // created by the first failure
 
         public ParamsProgram(PlanBuilder builder, string language, ScopedParam[] parameters, Func<ExpressionScope> outer)
         {
@@ -278,6 +279,31 @@ namespace BetterRulesEngine
             if (_params.Length == 0 && _scope != null) return;
             Compile();
             _assign!(frame);
+        }
+
+        /// <summary>Finds the param that made <see cref="Run"/> throw, and why.</summary>
+        public ErrorCause Explain(object?[] frame, Exception error)
+        {
+            if (error is RuleExpressionException || _assign == null) return ErrorCause.Of(error);
+            var assignments = _assignments!;
+            if (_builder.Options.ExplainErrors && TracedExpression.IsWorthRepeating(error))
+            {
+                var traced = _traced ??= assignments.Select((a, i) => TracedExpression.Create(_params[i].Expression ?? "", a.Item2, a.Item1.Type, _allSlots!)).ToArray();
+                frame = (object?[])frame.Clone();
+                for (var i = 0; i < traced.Length; i++)
+                {
+                    var index = assignments[i].Item1.Index;
+                    if (frame[index] != null) continue; // it had been computed before the error
+                    var run = traced[i]?.Run(frame);
+                    if (run == null || run.Error != null && !run.Repeats(error)) break;
+                    if (run.Error != null) return new ErrorCause(error, _params[i].Expression, run.Failure, _params[i].Name);
+                    frame[index] = run.Value;
+                }
+            }
+
+            return assignments.Count == 1
+                ? new ErrorCause(error, _params[0].Expression, null, _params[0].Name)
+                : new ErrorCause(error, null);
         }
 
         private void Bind()
@@ -358,13 +384,15 @@ namespace BetterRulesEngine
             }
             catch (Exception ex)
             {
-                return Fault(frame, $"Error while executing scoped params for rule `{Node.Rule.RuleName}` - {ex.Message}", ex);
+                return Fault(frame, _locals.Explain(frame, ex).ToException($"Error while executing scoped params for rule `{Node.Rule.RuleName}`", Node.Rule.RuleName));
             }
 
             RuleResult result;
+            var current = _guard;
             try
             {
                 if (_guard != null && !_guard.Get()(frame)) return Result(RuleStatus.Skipped, frame);
+                current = _condition;
                 result = Node.Operator != RuleOperator.None
                     ? EvaluateChildren(frame, cancellationToken)
                     : Result(_condition.Get()(frame) ? RuleStatus.Passed : RuleStatus.Failed, frame);
@@ -379,7 +407,7 @@ namespace BetterRulesEngine
             }
             catch (Exception ex) when (Node.Operator == RuleOperator.None || !(ex is RuleException))
             {
-                return Fault(frame, $"Error while executing rule : {Node.Rule.RuleName} - {ex.Message}", ex);
+                return Fault(frame, EvaluationError(frame, current!, ex));
             }
 
             if (result.IsSuccess) AddMessageAndOutput(result);
@@ -404,20 +432,30 @@ namespace BetterRulesEngine
                 {
                     var expression = _output;
                     if (expression == null || !ReferenceEquals(expression.Text, output)) _output = expression = new LateExpression(output!);
-                    result.Output = expression.Evaluate(Scope, result.Frame);
+                    result.Output = expression.Evaluate(Scope, result.Frame, explain: Node.Row == null);
                 }
             }
             catch (Exception ex)
             {
-                result.OutputException = new RuleException(
-                    $"Error in the message or output of rule `{Node.Rule.RuleName}` - {ex.Message}",
-                    Node.Rule.RuleName, (ex as RuleExpressionException)?.Expression, ex);
+                var cause = ErrorCause.Of(ex);
+                result.OutputException = FindFailedCell(result.Frame, true, cause.Error) ??
+                    cause.ToException($"Error in the message or output of rule `{Node.Rule.RuleName}`", Node.Rule.RuleName);
             }
         }
 
+        private RuleException EvaluationError(object?[] frame, LazyCondition failed, Exception error) =>
+            FindFailedCell(frame, false, error) ??
+            new ErrorCause(error, failed.Text, failed.Explain(frame, error)).ToException($"Error while executing rule : {Node.Rule.RuleName}", Node.Rule.RuleName);
+
+        /// <summary>For a row of a decision table: the cell that failed, or null if that is not known.</summary>
+        private DecisionCellException? FindFailedCell(object?[] frame, bool outputs, Exception error) =>
+            Node.Row == null || !_options.ExplainErrors || error is RuleExpressionException || !TracedExpression.IsWorthRepeating(error)
+                ? null
+                : Node.Row.FindFailedCell(Scope, frame, outputs, error);
+
         /// <summary>The result for a rule whose global params failed.</summary>
-        public RuleResult Fault(object?[] frame, Exception globalsError) => Fault(frame,
-            $"Error in global params for rule `{Node.Rule.RuleName}` - {globalsError.Message}", globalsError);
+        public RuleResult Fault(object?[] frame, ErrorCause globalsError) =>
+            Fault(frame, globalsError.ToException($"Error in global params for rule `{Node.Rule.RuleName}`", Node.Rule.RuleName));
 
         public void Validate(List<RuleException> errors, ICollection<int>? invalidInputs = null)
         {
@@ -564,9 +602,6 @@ namespace BetterRulesEngine
 
         private RuleResult CompileFault(object?[] frame, RuleExpressionException ex) => Fault(frame, CompileError(ex));
 
-        private RuleResult Fault(object?[] frame, string message, Exception inner) =>
-            Fault(frame, new RuleException(message, Node.Rule.RuleName, Node.Rule.Expression, inner));
-
         private RuleResult Fault(object?[] frame, RuleException exception)
         {
             if (_options.ThrowOnError) throw exception;
@@ -588,6 +623,10 @@ namespace BetterRulesEngine
                 _params = parameters;
                 _text = text;
             }
+
+            public string? Text => _text;
+
+            public ExpressionFailure? Explain(object?[] frame, Exception error) => _params.Scope.Explain<bool>(_text ?? "", frame, error);
 
             public Func<object?[], bool> Get() => _compiled ??= _params.Scope.Conditions.Get(_params.Scope, _text ?? "");
         }

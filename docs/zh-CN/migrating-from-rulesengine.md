@@ -127,3 +127,5 @@ foreach (var r in result.Passed)
    子规则中无效的 `LocalParams` 只会让该子规则标记为失败/故障，而不会导致整个顶层规则直接崩溃。
 9. **支持小写逻辑运算符。**
    除了 PascalCase 外，`"and"`、`"andalso"`、`"or"`、`"orelse"` 均可正常识别。
+10. **表达式失败时会重新评估一次，以解释原因。**
+    其中调用的方法会再次执行，详见[定位表达式的失败原因](validation-and-tooling.md#定位表达式的失败原因)。`EvaluateExpression` 与 `Format` 会抛出 `RuleException`，原始异常位于 `InnerException`。

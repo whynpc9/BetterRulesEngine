@@ -190,6 +190,33 @@ BetterRulesEngine supports two error-handling styles:
    - Throws `RuleException` immediately when a rule cannot be compiled or evaluated.
    - Note: Action errors are always captured in `RuleResult.OutputException` (and `result.Errors`).
 
+## Finding Out Why an Expression Failed
+
+A `null` somewhere in a long condition is reported with the part that is null and, inside a lambda, the list item it happened on:
+
+```text
+Error while executing rule : Region - `order.Customer.Address` is null, so `.Country` cannot be read.
+Error while executing rule : Gifts - `l.Sku` is null for l = order.Lines[3], so `.StartsWith("G")` cannot be called.
+Error in global params for rule `Rate` - param `share`: `100 / order.Quantity` failed: Attempted to divide by zero.
+Row 2 `Bulky`, input `order.Number`, cell `_.StartsWith("X")`: `order.Number` is null, so `.StartsWith("X")` cannot be called.
+```
+
+The same details are available as properties:
+
+```csharp
+var error = (RuleException)result["Gifts"].Exception!; // or OutputException for a message, output, or action
+
+string? expression = error.Expression;      // the expression at fault: condition, guard, param, output, or part of a message
+string? part = error.Failure?.Part;         // l.Sku.StartsWith("G")
+var values = error.Failure?.Values;         // l.Sku: null, l: the order line
+Exception? original = error.InnerException; // NullReferenceException
+```
+
+- **No cost until something fails.** The failed expression is then evaluated once more, step by step, so **methods it calls run again**. A failure takes about twice as long as without the explanation.
+- **No guessing.** If the second run does not fail in the same way, `Failure` is `null` and the message is that of the original exception. The same goes for custom languages that assign variables or loop, and for expressions that timed out or were canceled.
+- **Data stays out of the explanation.** It names what was read but adds no values. `Failure.Values` holds the data itself, so take care before you log it.
+- Set `RuleEngineOptions.ExplainErrors = false` to turn this off.
+
 ## Warm-Up & Caching Best Practices
 
 - **Reuse `RuleEngine` / `RuleSet`:** Keep them as singletons or long-lived cached instances.

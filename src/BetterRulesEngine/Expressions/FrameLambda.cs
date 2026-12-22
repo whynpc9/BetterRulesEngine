@@ -166,7 +166,7 @@ namespace BetterRulesEngine
             Func<object?[], TOuter, T, TResult> function, object?[] frame, TOuter outer) =>
             item => function(frame, outer, item);
 
-        private sealed class FreeVariables : ExpressionVisitor
+        internal sealed class FreeVariables : ExpressionVisitor
         {
             private readonly HashSet<ParameterExpression> _bound = new HashSet<ParameterExpression>();
 
