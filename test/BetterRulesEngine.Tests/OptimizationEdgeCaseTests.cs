@@ -456,8 +456,11 @@ public class OptimizationEdgeCaseTests
         var engine = new RuleEngine();
         var m = new NumericModel { Nd = null, Ndb = null, Nf = null, Nl = null, Ni = -2147483648, Obj = null, S = 7 };
 
+#if !NETFRAMEWORK
+        // .NET Framework's own LambdaCompiler throws ArgumentException ("Unhandled convert: System.Decimal") for decimal? ?? int.
         Assert.True(engine.EvaluateExpression<bool>("(m.Nd ?? 100) >= 100", ("m", m)));
         Assert.Equal(1m, engine.EvaluateExpression<decimal>("m.Nd ?? 1", ("m", m)));
+#endif
         Assert.True(engine.EvaluateExpression<bool>("(m.Ndb ?? 1) > 0.5", ("m", m)));
         Assert.Equal(2f, engine.EvaluateExpression<float>("m.Nf ?? 2", ("m", m)));
         Assert.Equal(-2147483648L, engine.EvaluateExpression<long?>("m.Nl ?? m.Ni", ("m", m)));
