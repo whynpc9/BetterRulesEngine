@@ -68,7 +68,7 @@ public class WarmUpTests
     public void Ignored_columns_may_repeat_and_equal_schemas_share_a_type()
     {
         RowSchema Schema() => new(("Quantity", typeof(int)));
-        var pairs = new[] { KeyValuePair.Create("Quantity", (object)3), KeyValuePair.Create("Extra", (object)1), KeyValuePair.Create("Extra", (object)2) };
+        var pairs = new KeyValuePair<string, object>[] { new("Quantity", 3), new("Extra", 1), new("Extra", 2) };
 
         Assert.True(new RuleEngine().EvaluateExpression<bool>("row.Quantity == 3", Schema().Input("row", pairs)));
         Assert.Same(Schema().InputType("row").DeclaredType, Schema().InputType("row").DeclaredType);

@@ -1,6 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFrameworks>net8.0</TargetFrameworks>
+    <!-- Tests the netstandard2.0 build. Runs on Windows only; TestNetFramework=true builds it elsewhere. -->
+    <TargetFrameworks Condition="$([MSBuild]::IsOSPlatform('Windows')) Or '$(TestNetFramework)' == 'true'">net8.0;net48</TargetFrameworks>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>disable</Nullable>
     <IsPackable>false</IsPackable>
@@ -14,6 +16,10 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
     <!-- The original engine: the reference the compatibility tests compare against. -->
     <PackageReference Include="RulesEngine" Version="6.0.1" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
+    <!-- The types that newer C# syntax needs. -->
+    <PackageReference Include="PolySharp" Version="1.14.1" PrivateAssets="all" />
   </ItemGroup>
   <ItemGroup>
     <None Update="PublicApi.txt" CopyToOutputDirectory="PreserveNewest" />
