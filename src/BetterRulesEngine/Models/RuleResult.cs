@@ -142,15 +142,23 @@ namespace BetterRulesEngine
 
         /// <summary>
         /// Whether the rule might have passed but for a fault, in itself or in a child. A group that fails whatever its
-        /// faulted children would have given is decided.
+        /// faulted children would have given is decided. Children that were not evaluated are not taken into account.
         /// </summary>
         internal bool IsUndecided
         {
             get
             {
                 if (Status != RuleStatus.Failed) return Status == RuleStatus.Faulted;
-                return Array.Exists(_children, c => c.IsUndecided) &&
-                    (Node.Operator == RuleOperator.Or || Array.TrueForAll(_children, c => c.IsSuccess || c.IsUndecided));
+                // Looks at each child once, as doing so twice would double the work with each level.
+                var undecided = false;
+                foreach (var child in _children)
+                {
+                    if (child.IsSuccess) continue;
+                    if (child.IsUndecided) undecided = true;
+                    else if (Node.Operator == RuleOperator.And) return false;
+                }
+
+                return undecided;
             }
         }
 

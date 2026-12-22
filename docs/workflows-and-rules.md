@@ -53,7 +53,7 @@ For a workflow, set `Workflow.HitPolicy`, in JSON `"HitPolicy": "First"`.
 | `FirstPassed` | stops | goes on | Any match will do. `result.FirstPassed` is the rule that `Collect` would give. |
 
 - With `First`, `FirstPassed` is `null` both if nothing matched and if a rule faulted. `ThrowIfErrors()` tells them apart.
-- `First` also stops at an `And` / `Or` group that did not pass if a faulted child might have made the difference.
+- `First` also stops at an `And` / `Or` group that did not pass if a faulted child might have made the difference. With `NestedRuleExecutionMode.Performance`, an `And` group ends at the faulted child, so `First` stops there even if a later child would have failed.
 - With `FirstPassed`, the faults above the match are in `result.Errors`. `ThrowIfErrors()` throws for them even though a rule passed.
 - Rules that were not reached have no result, so `result["Standard"]` throws `KeyNotFoundException` if an earlier rule stopped the evaluation. Their actions do not run.
 - Injected rules come after the workflow's own. The policy of the workflow that is run applies to all of them.

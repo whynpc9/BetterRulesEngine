@@ -72,6 +72,26 @@ public class HitPolicyTests
     }
 
     [Fact]
+    public async Task A_fault_below_many_groups_is_found_in_one_pass()
+    {
+        var rule = new Rule("Broken", Fault);
+        for (var i = 0; i < 40; i++) rule = new Rule { RuleName = "G" + i, Operator = "And", Rules = [rule] };
+        var run = Task.Run(() => Run(HitPolicy.First, rule, new Rule("Standard", "true")));
+        Assert.True(await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(10))) == run, "The time doubles with each level.");
+        Assert.Single(await run);
+    }
+
+    [Theory]
+    [InlineData(NestedRuleExecutionMode.All, 2)]
+    [InlineData(NestedRuleExecutionMode.Performance, 1)] // the second child, which decides the group, is not evaluated
+    public void Children_that_are_not_evaluated_leave_a_group_undecided(NestedRuleExecutionMode mode, int count)
+    {
+        var rules = new RuleSet([Group("And", Fault, "false"), new Rule("Standard", "true")],
+            new RuleEngineOptions { NestedRuleExecutionMode = mode }, HitPolicy.First);
+        Assert.Equal(count, rules.Evaluate(("order", Order.Sample())).Count);
+    }
+
+    [Fact]
     public void A_group_whose_children_are_all_disabled_does_not_stop_First()
     {
         var group = new Rule { RuleName = "Group", Operator = "And", Rules = [new Rule("C", "true") { Enabled = false }] };

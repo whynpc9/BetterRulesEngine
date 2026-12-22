@@ -53,7 +53,7 @@ var hub = router.Evaluate(("order", order)).ThrowIfErrors().FirstPassed?.Output;
 | `FirstPassed` | 停止 | 继续 | 命中任意一条即可。`result.FirstPassed` 与使用 `Collect` 时得到的规则相同。 |
 
 - 使用 `First` 时，没有规则命中和有规则出错都会使 `FirstPassed` 为 `null`，可用 `ThrowIfErrors()` 区分。
-- 如果 `And` / `Or` 规则组未通过，而某条出错的子规则可能改变其结果，`First` 也会在此停止。
+- 如果 `And` / `Or` 规则组未通过，而某条出错的子规则可能改变其结果，`First` 也会在此停止。使用 `NestedRuleExecutionMode.Performance` 时，`And` 规则组在出错的子规则处即结束，因此即使后面的子规则不会通过，`First` 也会停止。
 - 使用 `FirstPassed` 时，命中规则之前的错误保留在 `result.Errors` 中。即使有规则通过，`ThrowIfErrors()` 也会因此抛出异常。
 - 未评估到的规则没有结果：如果前面的规则已使评估停止，`result["Standard"]` 会抛出 `KeyNotFoundException`。这些规则的动作也不会执行。
 - 被注入的规则排在工作流自身的规则之后，并统一采用当前运行的工作流的策略。
