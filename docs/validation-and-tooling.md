@@ -1,0 +1,216 @@
+# Validation, Rule Editors & Production Guide
+
+English | [简体中文](zh-CN/validation-and-tooling.md)
+
+This guide covers building rich rule-authoring experiences (static validation, inline error diagnostics, reference tracking, JSON Schema) and running BetterRulesEngine reliably in production (observability, cancellation, caching, warm-up, and security).
+
+## Static Validation Without Runtime Data
+
+Validate workflows at startup, in CI pipelines, or before saving edits from a UI — without needing real data objects:
+
+```csharp
+var errors = engine.Validate(
+    "Discount",
+    RuleInput.OfType("customer", typeof(Customer)),
+    RuleInput.OfType("order", typeof(Order)));
+
+if (errors.Count > 0)
+{
+    foreach (var error in errors)
+    {
+        Console.WriteLine($"[{error.RuleName}] {error.Message}");
+    }
+}
+```
+
+What `Validate` checks:
+- `GlobalParams` and `LocalParams`
+- Every rule's `Guard`, `Expression`, `Message`, `Output`, and nested child rules
+- Built-in actions and custom `IRuleAction` implementations that implement `Validate(ActionValidationContext)`
+- Every input column, `When` condition cell, and `Then` output cell of a `DecisionTable` (returned as `DecisionCellException`)
+
+For `DataTable` / dictionary inputs, pass `schema.InputType("order")` from `RowSchema`.
+
+## Building a Rule Editor
+
+### Checking Single Expressions with Position & Suggestions
+
+Use `CheckExpression<T>` to give users instant feedback as they type:
+
+```csharp
+RuleExpressionException? error = engine.CheckExpression<bool>(
+    "order.Totl > 100",
+    RuleInput.OfType("order", typeof(Order)));
+
+if (error != null)
+{
+    Console.WriteLine(error.Message);
+    // Exception while parsing expression `order.Totl > 100` - No property or field 'Totl' exists in type 'Order' (at position 6). Did you mean `Total`?
+
+    int? pos = error.Position;          // 6 (0-based index into expression)
+    string? suggestion = error.Suggestion; // "Total"
+}
+```
+
+`CheckExpression<T>` returns `null` when the expression is valid.
+
+### Dependency & Impact Analysis (`GetRuleReferences` / `GetExpressionReferences`)
+
+Find out which inputs and member paths a rule or expression actually reads — including paths traversed through lambdas (`order.Lines.Any(l => l.Sku == "A")`), `GlobalParams`, `LocalParams`, `Message`, `Output`, `ErrorMessage`, decision table cells, and validated actions:
+
+```csharp
+// For a single expression
+ExpressionReferences exprRefs = engine.GetExpressionReferences(
+    "order.Lines.Any(l => l.Sku == \"ABC\") && customer.Tier == \"Gold\"",
+    RuleInput.OfType("order", typeof(Order)),
+    RuleInput.OfType("customer", typeof(Customer)));
+
+// exprRefs.Inputs  -> ["customer", "order"]
+// exprRefs.Members -> ["customer.Tier", "order.Lines", "order.Lines.Sku"]
+
+// For an entire workflow (or RuleSet)
+IReadOnlyList<RuleReferences> workflowRefs = engine.GetRuleReferences(
+    "Discount",
+    RuleInput.OfType("order", typeof(Order)),
+    RuleInput.OfType("customer", typeof(Customer)));
+
+foreach (var ruleRef in workflowRefs)
+{
+    Console.WriteLine($"{ruleRef.RuleName}: reads {string.Join(", ", ruleRef.Members)}");
+    // ruleRef.Errors lists any expressions in this rule that failed to parse
+}
+```
+
+This is useful for:
+- Finding which rules are impacted before renaming or deprecating a model property
+- Loading only the database columns / projections that active rules actually reference
+- Auditing which fields business rules depend on
+
+### JSON Schema for Editors
+
+The NuGet package includes `schema/workflow.schema.json` (also available in the repository at [`schema/workflow.schema.json`](../schema/workflow.schema.json)). It covers single workflows, workflow arrays, rules, guards, messages, actions, and decision tables.
+
+In **VS Code**, map your rule files in `.vscode/settings.json`:
+
+```json
+{
+  "json.schemas": [
+    {
+      "fileMatch": ["rules/**/*.json"],
+      "url": "https://raw.githubusercontent.com/whynpc9/BetterRulesEngine/main/schema/workflow.schema.json"
+    }
+  ]
+}
+```
+
+Or add `$schema` directly at the top of a single-workflow JSON file:
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/whynpc9/BetterRulesEngine/main/schema/workflow.schema.json",
+  "WorkflowName": "Shipping",
+  "Rules": []
+}
+```
+
+> Note: The schema expects PascalCase property names as documented, although `RuleEngine` itself parses JSON case-insensitively.
+
+## Observability (`IRuleObserver`)
+
+Attach one or more `IRuleObserver` instances via `RuleEngineOptions.AddObserver` to emit metrics, structured logs, or traces for every top-level rule evaluation and every executed action. When no observer is registered, no timestamps are recorded (zero overhead).
+
+```csharp
+using System.Diagnostics.Metrics;
+using BetterRulesEngine;
+
+public sealed class RuleMetricsObserver : IRuleObserver
+{
+    private readonly Histogram<double> _ruleDuration;
+    private readonly Histogram<double> _actionDuration;
+
+    public RuleMetricsObserver(IMeterFactory meterFactory)
+    {
+        var meter = meterFactory.Create("BetterRulesEngine");
+        _ruleDuration = meter.CreateHistogram<double>("rules.evaluation.duration", "ms");
+        _actionDuration = meter.CreateHistogram<double>("rules.action.duration", "ms");
+    }
+
+    public void OnRuleEvaluated(RuleEvent e)
+    {
+        _ruleDuration.Record(e.Duration.TotalMilliseconds,
+            new("workflow", e.WorkflowName),
+            new("rule", e.Result.RuleName),
+            new("status", e.Result.Status.ToString()));
+    }
+
+    public void OnActionExecuted(RuleEvent e)
+    {
+        _actionDuration.Record(e.Duration.TotalMilliseconds,
+            new("workflow", e.WorkflowName),
+            new("rule", e.Result.RuleName),
+            new("error", e.Exception != null));
+    }
+}
+
+var options = new RuleEngineOptions()
+    .AddObserver(new RuleMetricsObserver(meterFactory));
+```
+
+Key behaviors of `IRuleObserver`:
+- `OnRuleEvaluated` is called for every evaluated **top-level** rule (inspect child results via `e.Result.Children`). It is not called if `ThrowOnError = true` aborted the rule with an exception.
+- `OnActionExecuted` is called for every executed action on both top-level and child rules.
+- `e.Duration` includes expression compilation time on the first run for a new input shape.
+- Observers run synchronously on the evaluation thread, so keep them fast, thread-safe, and non-throwing.
+- On `.NET Framework` (`netstandard2.0`), both `OnRuleEvaluated` and `OnActionExecuted` must be implemented explicitly (leave empty if unused).
+
+## Cancellation
+
+`Evaluate`, `EvaluateTable`, `ExecuteAsync`, and `ExecuteRuleAsync` all accept a `CancellationToken`:
+
+```csharp
+var result = await engine.ExecuteAsync(
+    "Discount",
+    new RuleInput[] { ("order", order), ("customer", customer) },
+    cancellationToken);
+```
+
+- The token is checked before every rule (or decision table row) and before every action, and is forwarded to `ActionContext.CancellationToken`.
+- A single expression already executing on the CPU cannot be interrupted mid-expression.
+
+## Error Handling Modes
+
+BetterRulesEngine supports two error-handling styles:
+
+1. **Result-based *(default, `ThrowOnError = false`)*:**
+   - Rules that fail to compile or throw at runtime produce `RuleStatus.Faulted` with `RuleResult.Exception` set.
+   - Other rules in the workflow continue evaluating.
+   - Check `result.Errors` or call `result.ThrowIfErrors()` to throw an `AggregateException` if anything failed at any depth (including messages, outputs, and actions).
+
+2. **Fail-fast (`ThrowOnError = true`):**
+   - Throws `RuleException` immediately when a rule cannot be compiled or evaluated.
+   - Note: Action errors are always captured in `RuleResult.OutputException` (and `result.Errors`).
+
+## Warm-Up & Caching Best Practices
+
+- **Reuse `RuleEngine` / `RuleSet`:** Keep them as singletons or long-lived cached instances.
+- **Warm up at startup:** Call `engine.Validate(workflow, RuleInput.OfType(...))` during application startup. Compiled delegates are retained in the engine's cache, and large workflows compile in parallel across CPU cores (unless `ExpressionCompiler` was replaced).
+- **Avoid input-type cache churn:**
+  - Use `RuleInput.Of<T>` when an input may be `null` or have varying concrete collection types (`List<T>`, `T[]`, LINQ iterators).
+  - Use `RowSchema` instead of `ExpandoObject` for `DataRow` and dictionaries with nullable columns.
+- **Bounded memory:** `RuleEngineOptions.MaxCachedExpressions` (default `4096`) bounds per-engine caches for ad-hoc expressions and distinct input shapes so dynamically generated expressions cannot leak unbounded memory.
+
+## Security and Trust Model
+
+**Rule authors must be trusted.**
+
+BetterRulesEngine compiles and executes expressions directly on the CLR:
+- Expressions can call public methods on input objects, registered types (`AddTypes`), types marked `[DynamicLinqType]`, and core primitives such as `Math` — including methods with side effects.
+- Expression CPU time and memory allocation are not sandboxed.
+- **Do not run rules written by untrusted end users.**
+
+Built-in safeguards and hardening options:
+- **Restrict callable types:** Set `AutoRegisterInputTypes = false` so expressions can only call static/constructor methods on types you explicitly pass to `AddTypes(...)` (note: instance methods on input objects themselves remain callable).
+- **Pass minimal DTOs:** Pass dedicated read-only DTOs / records as rule inputs instead of domain entities with services, `DbContext`, or mutating methods attached.
+- **Read-only dictionaries:** Mutating calls on dictionaries (such as `Remove` or `TryAdd`) are rejected automatically.
+- **Nesting depth limit:** Expressions nested more than 128 levels deep are rejected to prevent stack overflow crashes.
+- **Action cycle limit:** `EvaluateRule` chaining is capped at 64 levels deep.

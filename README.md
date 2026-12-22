@@ -1,34 +1,66 @@
 # BetterRulesEngine
 
-Runs existing [microsoft/RulesEngine](https://github.com/microsoft/RulesEngine) workflow configurations, faster and
-behind a simpler API. Targets `netstandard2.0` and `netstandard2.1`, so it also
-runs on .NET Framework.
+English | [简体中文](https://github.com/whynpc9/BetterRulesEngine/blob/main/README.zh-CN.md)
 
-## Rules from a table or an editor
+[![NuGet Version](https://img.shields.io/nuget/v/BetterRulesEngine.svg)](https://www.nuget.org/packages/BetterRulesEngine)
+[![NuGet Downloads](https://img.shields.io/nuget/dt/BetterRulesEngine.svg)](https://www.nuget.org/packages/BetterRulesEngine)
+[![CI](https://github.com/whynpc9/BetterRulesEngine/actions/workflows/ci.yml/badge.svg)](https://github.com/whynpc9/BetterRulesEngine/actions/workflows/ci.yml)
+[![Target Frameworks](https://img.shields.io/badge/targets-netstandard2.0%20%7C%20netstandard2.1-512BD4)](https://www.nuget.org/packages/BetterRulesEngine)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/whynpc9/BetterRulesEngine/blob/main/LICENSE)
 
-```csharp
-var rules = new RuleSet(rows.Select(r => new Rule(r.Name, r.Condition)
-{
-    Guard = r.Guard,      // order.Lines != null && order.Lines.Any()        skips the rule if false
-    Message = r.Message,  // Order {order.Number}: {order.Total:F2} is over {limit}
-}));
+A fast, lightweight .NET rules engine that runs existing [microsoft/RulesEngine](https://github.com/microsoft/RulesEngine) workflow configurations — with **10× faster evaluation**, **up to 15× fewer allocations**, built-in **decision tables**, **guards**, **message templates**, **static validation**, and full **.NET Framework** support (`netstandard2.0` & `netstandard2.1`).
 
-foreach (var hit in rules.Evaluate(("order", order), ("limit", 1000m)).ThrowIfErrors().Passed)
-{
-    Console.WriteLine($"{hit.RuleName}: {hit.Message}");
-}
+## Why BetterRulesEngine?
+
+- **Drop-in JSON compatibility** — Runs existing `microsoft/RulesEngine` workflow JSON, Dynamic LINQ expressions, `GlobalParams`/`LocalParams`, workflow injection, `OutputExpression`, and `EvaluateRule` out of the box.
+- **Built-in decision tables** — Express tabular business logic with ranges (`[100..1000)`), lists (`"DE", "FR"`), comparisons (`>= 1000`), and predicates (`_.StartsWith("N")`), with `First` and `Collect` hit policies.
+- **Simpler rule authoring** — First-class `Guard`, `Message` (`{order.Total:F2}`), and `Output` properties directly on `Rule`, plus `RuleSet` for flat rule lists without boilerplate workflows.
+- **Editor-friendly tooling** — Validate rules without runtime data, get typo suggestions (`Did you mean Total?`) with character positions, analyze referenced inputs/members, and use the bundled [JSON Schema](https://github.com/whynpc9/BetterRulesEngine/blob/main/schema/workflow.schema.json).
+- **Production-ready** — Thread-safe compiled caching, `RowSchema` for typed `DataRow`/dictionary inputs, startup warm-up, `CancellationToken` support, and zero-overhead `IRuleObserver` hooks.
+- **Runs everywhere** — Targets `netstandard2.0` and `netstandard2.1` (.NET 8/9/10, .NET Core 2.0+, and .NET Framework 4.6.1+).
+
+## Installation
+
+```bash
+dotnet add package BetterRulesEngine
 ```
 
-A rule can also compute a value with `Output = "order.Total * 0.9m"`. To pick the first rule that applies, use
-`rules.Evaluate(...).FirstPassed?.Output`.
+Or add directly to your `.csproj`:
 
-These are ordinary rule properties, so they work in workflow JSON too. With RulesEngine the same takes a parent rule
-with two child rules, plus a custom action configured through `Actions.OnSuccess.Context`.
+```xml
+<PackageReference Include="BetterRulesEngine" Version="0.1.0" />
+```
 
-## Decision tables
+## Quick Start
 
-Rows of conditions and outputs, for logic that business users maintain as a table. Each row becomes an ordinary rule,
-so cells are ordinary expressions.
+### 1. Inline rules with `RuleSet`
+
+Ideal when rules come from a database table or admin editor:
+
+```csharp
+using BetterRulesEngine;
+
+var rules = new RuleSet(rows.Select(r => new Rule(r.Name, r.Condition)
+{
+    Guard = r.Guard,      // e.g. "order.Lines != null && order.Lines.Any()" — skips rule if false
+    Message = r.Message,  // e.g. "Order {order.Number}: {order.Total:F2} is over {limit}"
+    Output = r.Output,    // e.g. "order.Total * 0.9m"
+}));
+
+var result = rules.Evaluate(("order", order), ("limit", 1000m)).ThrowIfErrors();
+
+foreach (var hit in result.Passed)
+{
+    Console.WriteLine($"{hit.RuleName}: {hit.Message} (Output: {hit.Output})");
+}
+
+// Or pick the first matching rule's computed value:
+var discounted = result.FirstPassed?.Output;
+```
+
+### 2. Decision tables
+
+Model multi-column business rules cleanly in JSON or C#:
 
 ```json
 {
@@ -48,211 +80,87 @@ so cells are ordinary expressions.
 ```
 
 ```csharp
-var hit = engine.EvaluateTable("Shipping", ("order", order)).FirstHit;   // null if no row matches
-hit.Row                     // "Bulky"
-hit.Get<decimal>("Cost")     // 25.00
+var engine = RuleEngine.FromJson(json);
+
+var hit = engine.EvaluateTable("Shipping", ("order", order)).FirstHit; // null if no row matches
+var carrier = hit?.Get<string>("Carrier"); // "Bulky"
+var cost = hit?.Get<decimal>("Cost");      // 25.00m
 ```
 
-| Cell | Matches when the column's value |
-|---|---|
-| empty or `-` | is anything |
-| `>= 1000`, `!= 0` | compares so |
-| `[100..1000)` | is in the range; `[ ]` include the ends, `( )` exclude them |
-| `"DE", "FR"`, `1, 2, > 20` | matches any item of the list |
-| `_.StartsWith("N")` | makes the condition true, `_` standing for the value |
-| anything else | equals it |
-
-Text keeps its quotes, so a misspelled name is reported rather than taken as text. A column's expression is
-evaluated wherever a cell uses it, twice for a range, so compute a costly one once in `GlobalParams`. An input column `true` takes
-conditions on anything, such as `order.Lines.Any(l => l.IsGift)`.
-
-`First` returns the first matching row and does not evaluate the rows below it. If a row above the match cannot be
-evaluated, `EvaluateTable` throws rather than skip it. `Collect` returns every matching row.
-
-`Validate` reports errors by cell, also as `DecisionCellException` with `RowNumber`, `Column` and `Suggestion`:
-
-```text
-Row 2 `Bulky`, output `Cost`, cell `order.Totl`: No property or field 'Totl' exists in type 'Order'. Did you mean `Total`?
-```
-
-A table workflow can have `GlobalParams`, and `Evaluate`, `ExecuteAsync` and `GetRuleReferences` treat its rows as
-rules. In C#, build a `DecisionTable` with `DecisionRow`s, or read one with `DecisionTable.FromJson`, and call
-`table.Evaluate(...)` directly. Such a table is compiled on first use; to change it, make a new one.
-
-## Workflows from RulesEngine JSON
-
-```csharp
-var engine = RuleEngine.FromJson(json, new RuleEngineOptions().AddTypes(typeof(Regex), typeof(MyHelpers)));
-
-var result = await engine.ExecuteAsync("Discount", ("customer", customer), ("order", order));
-
-result["GiveDiscount10"].IsSuccess
-result.FirstPassed?.Output        // the rule's Output, or what its action returned
-result.Failed                     // condition not met; see ErrorMessage (skipped rules are not listed)
-result.Errors                     // everything that broke, at any depth
-result.ThrowIfErrors();
-```
-
-## At a glance
-
-| Need | Call |
-|---|---|
-| Rules and their actions | `await engine.ExecuteAsync(workflow, inputs)` |
-| Rules only, synchronously | `engine.Evaluate(workflow, inputs)` |
-| The matching rows of a decision table | `engine.EvaluateTable(workflow, inputs)` |
-| One expression | `engine.EvaluateExpression<bool>("order.Quantity > 18", ("order", order))` |
-| A message | `engine.Format("Shipped {order.ShippedAt:yyyy-MM-dd}", ("order", order))` |
-| Find broken rules before they run, without data | `engine.Validate(workflow, RuleInput.OfType("order", typeof(Order)))` |
-| Check what a user typed | `engine.CheckExpression<bool>(text, RuleInput.OfType("order", typeof(Order)))` |
-| Find the rules that read `order.Total` | `engine.GetRuleReferences(workflow, RuleInput.OfType("order", typeof(Order)))` |
-
-`RuleEngine` and `RuleSet` are thread-safe and keep compiled code, so **create them once and reuse them**.
-
-An input is typed by its value. If the value may be null, or its concrete type varies (list, array, LINQ query),
-fix the type with `RuleInput.Of<Order>("order", order)`.
-
-### Rows
-
-Describe rows from a `DataTable` or a dictionary with a schema, once. Rules can then use the columns as typed members,
-and are not compiled again when other columns are null, as they are for an `ExpandoObject`.
-
-```csharp
-var schema = new RowSchema(("Number", typeof(string)), ("Total", typeof(decimal?)));   // or RowSchema.FromTable(table)
-
-rules.Validate(schema.InputType("order"));
-rules.Evaluate(schema.Input("order", row));
-```
-
-### Warm-up
-
-The first run for new input types compiles the rules. To do that at startup, call `Validate`: it reports broken rules
-and uses several threads (one if you replace `ExpressionCompiler`). For 2,000 different rules it took about 0.35 s
-instead of 1.5 s.
-
-## Building a rule editor
-
-An error says where it is and what was probably meant, both in its message and as properties:
-
-```csharp
-var error = engine.CheckExpression<bool>("order.Totl > 1", RuleInput.OfType("order", typeof(Order)));
-// ... No property or field 'Totl' exists in type 'Order' (at position 6). Did you mean `Total`?
-error.Position    // 6
-error.Suggestion  // "Total"
-```
-
-`GetExpressionReferences` and `GetRuleReferences` list the inputs and members that are read, such as `order.Lines.Sku`,
-also through lambdas and params.
-
-[schema/workflow.schema.json](schema/workflow.schema.json) describes the JSON format, for completion and checks in
-editors. In VS Code, map your rule files to it with the `json.schemas` setting. It expects property names in the casing
-shown here, although the engine itself ignores case.
-
-## Performance
-
-20 rules, each a guard and a condition, on .NET 8. Reproduce with
-`dotnet run -c Release --project benchmark/BetterRulesEngine.Benchmarks -- --filter '*'`.
-
-| | RulesEngine 6.0.1 | BetterRulesEngine |
-|---|---:|---:|
-| Comparisons | 13.6 µs, 42 KB | 1.3 µs, 6 KB |
-| Nested lambdas, `Any(i => ...)` | 51 µs, 69 KB | 4.8 µs, 6 KB |
-| Rules with an output expression | 45 µs, 108 KB | 3.0 µs, 7 KB |
-| New engine and first run | 23 ms | 15 ms |
-
-A decision table of 20 rows with three conditions each, where the 14th row is the first match, takes 0.6 µs.
-
-The same on .NET Framework 4.8, where the decision table takes 1.0 µs:
-
-| | RulesEngine 6.0.1 | BetterRulesEngine |
-|---|---:|---:|
-| Comparisons | 16.6 µs, 49 KB | 1.6 µs, 6 KB |
-| Nested lambdas, `Any(i => ...)` | 71 µs, 76 KB | 11.9 µs, 6 KB |
-| Rules with an output expression | 42 µs, 118 KB | 7.0 µs, 7 KB |
-| New engine and first run | 23 ms | 13 ms |
-
-The first run is dominated by parsing and compiling expressions, which both engines have to do. RulesEngine
-versions from 5.0.1 to 6.0.0 also recompile action expressions on every execution, which takes milliseconds per run.
-
-## Migrating from RulesEngine
-
-**Configurations** need no change: JSON, Dynamic LINQ literals, params, nesting, injection, and the `OutputExpression`
-and `EvaluateRule` actions. The parser is the same library, and the tests run both engines side by side.
-A custom action takes one line: `AddAction("MyTemplate", c => c.Format(c.Arguments.Get<string>("template")))`.
-
-**Code** changes as follows. `Workflow`, `Rule`, `ScopedParam`, `RuleActions` and `ActionInfo` keep their shape, so
-code that builds rules only needs a different `using`.
-
-| RulesEngine | BetterRulesEngine |
-|---|---|
-| `using RulesEngine.Models;` | `using BetterRulesEngine;` |
-| `new RulesEngine(workflows, reSettings)` | `new RuleEngine(workflows, options)` |
-| `new RuleParameter("order", order)` | `("order", order)` or `new RuleInput("order", order)` |
-| `RuleParameter.Create("order", order)` | `RuleInput.Of("order", order)` |
-| unnamed inputs `input1`, `input2` | `RuleInput.Positional(a, b)` |
-| `ExecuteAllRulesAsync` | `ExecuteAsync` |
-| `ExecuteActionWorkflowAsync` | `ExecuteRuleAsync` |
-| `new RuleExpressionParser(s).Evaluate<T>(...)` | `engine.EvaluateExpression<T>(...)` |
-| `ChildResults` (may be null) | `Children` (never null) |
-| `ActionResult.Output`, `ActionResult.Exception` | `Output`, `OutputException` |
-| `ExceptionMessage` | `Exception` for errors, `ErrorMessage` for the configured message |
-| guard and condition as two child rules under `And` | `Guard` and `Expression` on one rule |
-| a custom action that builds a message | `Message` on the rule, `Message` on the result |
-| `CustomTypes`, `CustomActions` | `AddTypes`, `AddAction` |
-| `EnableExceptionAsErrorMessage = false` | `ThrowOnError = true` |
-| `UseFastExpressionCompiler` | `ExpressionCompiler = e => e.CompileFast()` |
-
-Deliberate differences:
-
-- `RuleInput.Of<T>` always types the input as `T`. `RuleParameter.Create<T>` did so only for null values, so members of
-  a derived type need `new RuleInput(...)` or a more specific `T`.
-- Unknown actions, repeated rule names and similar mistakes are reported when a workflow is added, all at once.
-- Global params are computed once per execution, not once per rule.
-- `$(input.Property)` with a null or unknown member is left as is; RulesEngine before 6.0.1 dropped the `$`.
-- Expressions can read a dictionary but not change it: calls such as `Remove` or `TryAdd` are rejected.
-- Expressions nested more than 128 levels deep are rejected, as they could overflow the stack and end the process.
-  Long flat conditions are not affected.
-- `EvaluateRule` reports a failure of the chained rule instead of ignoring it, and stops rules that trigger each other.
-- An invalid local param of a child rule faults that child, not the whole top-level rule.
-- Lower-case operators (`and`, `or`) work.
-
-## Extending
+### 3. Existing `microsoft/RulesEngine` workflows
 
 ```csharp
 var options = new RuleEngineOptions()
-    .AddAction("Notify", context => bus.Send(context.Evaluate<string>(context.Arguments.Get<string>("to"))))
-    .AddAsyncAction("Save", async context => await db.SaveAsync(context.Result, context.CancellationToken))
-    .AddLanguage("JsonLogic", new JsonLogicLanguage())   // selected by a rule's RuleExpressionType
-    .AddInputAdapter(new DataRowAdapter());              // gives untyped inputs typed members
+    .AddTypes(typeof(Regex), typeof(MyHelpers))
+    .AddAction("Notify", ctx => notifier.Send(ctx.Format(ctx.Arguments.Get<string>("template"))));
+
+var engine = RuleEngine.FromJson(json, options);
+
+var result = await engine.ExecuteAsync("Discount", ("customer", customer), ("order", order));
+
+bool applied = result["GiveDiscount10"].IsSuccess;
+object? discount = result.FirstPassed?.Output;
 ```
 
-- `IRuleAction`: what happens after a rule. Expressions evaluated through the context are compiled once. Implement
-  `Validate` to have `engine.Validate` check the action's configuration. On .NET Framework, `Validate` and both methods
-  of `IRuleObserver` are required, but may be empty.
-- `IExpressionLanguage`: text to expression tree. Compilation, caching and params come from the engine.
-- `IInputAdapter`: input conversion. `ExpandoObject` is supported out of the box.
-- `ExpressionCompiler`: expression tree to delegate.
+> **Tip:** `RuleEngine` and `RuleSet` are thread-safe and cache compiled delegates. **Create them once (e.g., as a singleton) and reuse them.**
 
-## In production
+## API at a Glance
 
-An observer is told about every evaluated top-level rule and executed action, with the time taken and any error. Without one, nothing is measured.
+| Need | Call |
+|---|---|
+| Evaluate rules and run actions | `await engine.ExecuteAsync(workflow, inputs)` |
+| Evaluate a single rule and its action | `await engine.ExecuteRuleAsync(workflow, ruleName, inputs)` |
+| Evaluate rules synchronously (no actions) | `engine.Evaluate(workflow, inputs)` |
+| Evaluate a decision table | `engine.EvaluateTable(workflow, inputs)` |
+| Evaluate one expression | `engine.EvaluateExpression<bool>("order.Quantity > 18", ("order", order))` |
+| Format a message template | `engine.Format("Shipped {order.ShippedAt:yyyy-MM-dd}", ("order", order))` |
+| Validate & warm up without runtime data | `engine.Validate(workflow, RuleInput.OfType("order", typeof(Order)))` |
+| Check a single expression (with suggestions) | `engine.CheckExpression<bool>(text, RuleInput.OfType("order", typeof(Order)))` |
+| Find inputs & members read by rules | `engine.GetRuleReferences(workflow, RuleInput.OfType("order", typeof(Order)))` |
 
-```csharp
-class Metrics : IRuleObserver
-{
-    public void OnRuleEvaluated(RuleEvent e) => histogram.Record(e.Duration.TotalMilliseconds,
-        new("workflow", e.WorkflowName), new("rule", e.Result.RuleName), new("status", e.Result.Status));
-}
+## Documentation
 
-new RuleEngineOptions().AddObserver(new Metrics());
+| Guide | English | 简体中文 |
+|---|---|---|
+| **Getting Started** — installation, inputs, `RowSchema`, results, DI & lifecycle | [getting-started.md](https://github.com/whynpc9/BetterRulesEngine/blob/main/docs/getting-started.md) | [快速入门](https://github.com/whynpc9/BetterRulesEngine/blob/main/docs/zh-CN/getting-started.md) |
+| **Workflows, Rules & Expressions** — JSON/C#, `Guard`, `Message`, `Output`, params, nesting, injection | [workflows-and-rules.md](https://github.com/whynpc9/BetterRulesEngine/blob/main/docs/workflows-and-rules.md) | [工作流、规则与表达式](https://github.com/whynpc9/BetterRulesEngine/blob/main/docs/zh-CN/workflows-and-rules.md) |
+| **Decision Tables** — cell syntax, `First`/`Collect`, validation, standalone & workflow tables | [decision-tables.md](https://github.com/whynpc9/BetterRulesEngine/blob/main/docs/decision-tables.md) | [决策表](https://github.com/whynpc9/BetterRulesEngine/blob/main/docs/zh-CN/decision-tables.md) |
+| **Actions & Extensibility** — built-in/custom actions, languages, input adapters, compilers | [actions-and-extensibility.md](https://github.com/whynpc9/BetterRulesEngine/blob/main/docs/actions-and-extensibility.md) | [动作与扩展机制](https://github.com/whynpc9/BetterRulesEngine/blob/main/docs/zh-CN/actions-and-extensibility.md) |
+| **Validation, Rule Editors & Production** — static checks, references, JSON Schema, observers, security | [validation-and-tooling.md](https://github.com/whynpc9/BetterRulesEngine/blob/main/docs/validation-and-tooling.md) | [校验、规则编辑器与生产实践](https://github.com/whynpc9/BetterRulesEngine/blob/main/docs/zh-CN/validation-and-tooling.md) |
+| **Migrating from microsoft/RulesEngine** — API mapping table & behavioral differences | [migrating-from-rulesengine.md](https://github.com/whynpc9/BetterRulesEngine/blob/main/docs/migrating-from-rulesengine.md) | [从 RulesEngine 迁移](https://github.com/whynpc9/BetterRulesEngine/blob/main/docs/zh-CN/migrating-from-rulesengine.md) |
+
+## Performance
+
+20 rules, each with a guard and a condition. Reproduce with:
+
+```bash
+dotnet run -c Release --project benchmark/BetterRulesEngine.Benchmarks -- --filter '*'
 ```
 
-`Evaluate` and `ExecuteAsync` accept a `CancellationToken`, which is checked before every rule. A running expression
-cannot be interrupted.
+**.NET 8** (a 20-row decision table with 3 conditions per row, matching on row 14, takes **0.6 µs**):
 
-**Rule authors must be trusted.** Expressions can call methods of the inputs, of the types you register or mark
-`[DynamicLinqType]`, and of a few basic ones such as `Math`, including methods with side effects. Nothing limits the
-time or memory an expression takes. Do not run rules written by the public.
+| Scenario | RulesEngine 6.0.1 | BetterRulesEngine |
+|---|---:|---:|
+| Comparisons | 13.6 µs, 42 KB | **1.3 µs, 6 KB** |
+| Nested lambdas, `Any(i => ...)` | 51 µs, 69 KB | **4.8 µs, 6 KB** |
+| Rules with an output expression | 45 µs, 108 KB | **3.0 µs, 7 KB** |
+| New engine and first run | 23 ms | **15 ms** |
+
+**.NET Framework 4.8** (the same 20-row decision table takes **1.0 µs**):
+
+| Scenario | RulesEngine 6.0.1 | BetterRulesEngine |
+|---|---:|---:|
+| Comparisons | 16.6 µs, 49 KB | **1.6 µs, 6 KB** |
+| Nested lambdas, `Any(i => ...)` | 71 µs, 76 KB | **11.9 µs, 6 KB** |
+| Rules with an output expression | 42 µs, 118 KB | **7.0 µs, 7 KB** |
+| New engine and first run | 23 ms | **13 ms** |
+
+The first run is dominated by parsing and compiling expressions; call `Validate` at startup to warm up rules in parallel (2,000 distinct rules warm up in ~0.35 s vs 1.5 s single-threaded).
+
+## Security Notice
+
+**Rule authors must be trusted.** Expressions can invoke methods on input objects, registered types (or `[DynamicLinqType]` types), and built-in primitives such as `Math`, including methods with side effects, and execution time/memory is not sandboxed. Do not execute untrusted rules submitted by end users. See the [Production & Security Guide](https://github.com/whynpc9/BetterRulesEngine/blob/main/docs/validation-and-tooling.md#security-and-trust-model) for hardening options.
 
 ## License
 
-MIT; see the LICENSE file.
+MIT — see [LICENSE](https://github.com/whynpc9/BetterRulesEngine/blob/main/LICENSE).

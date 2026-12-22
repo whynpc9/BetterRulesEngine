@@ -1,0 +1,182 @@
+# 决策表（Decision Tables）
+
+[English](../decision-tables.md) | 简体中文
+
+决策表以行和列的形式表达多条件、多输出的业务逻辑，非常适合阶梯定价、运费计算、路由分发、准入矩阵以及由业务人员维护的规则表。
+
+在底层，决策表的每一行都会编译为一条普通规则，因此能够享有与常规工作流完全一致的编译性能、缓存、`GlobalParams` 和静态校验能力。
+
+## 定义决策表
+
+### 在工作流 JSON 中定义
+
+在 `Workflow` 中使用 `DecisionTable`（替代 `Rules`）：
+
+```json
+{
+  "WorkflowName": "Shipping",
+  "GlobalParams": [
+    { "Name": "itemCount", "Expression": "order.Lines.Count()" }
+  ],
+  "DecisionTable": {
+    "HitPolicy": "First",
+    "Inputs":  ["order.Total", "order.Country", "itemCount"],
+    "Outputs": ["Carrier", "Cost"],
+    "Rows": [
+      { "Name": "Large", "When": [">= 1000", "\"DE\", \"FR\"", ""],         "Then": ["\"Express\"", "0m"] },
+      { "Name": "Bulky", "When": ["[100..1000)", "", "> 10"],               "Then": ["\"Freight\"", "order.Total * 0.05m"] },
+      { "Name": "North", "When": ["", "_.StartsWith(\"N\")", "1, 2, > 20"], "Then": ["\"Post\"", "9.9m"] },
+      { "Name": "Other", "When": ["", "", ""],                              "Then": ["\"Standard\"", "4.9m"] }
+    ]
+  }
+}
+```
+
+使用 `RuleEngine.EvaluateTable` 进行评估：
+
+```csharp
+var engine = RuleEngine.FromJson(json);
+
+DecisionResult result = engine.EvaluateTable("Shipping", ("order", order));
+DecisionHit? hit = result.FirstHit; // 无匹配行时为 null
+
+if (hit != null)
+{
+    string rowName = hit.Row;                  // 例如 "Bulky"
+    int rowNumber = hit.RowNumber;             // 从 1 开始的行号，例如 2
+    string carrier = hit.Get<string>("Carrier");
+    decimal cost = hit.Get<decimal>("Cost");
+}
+```
+
+### 在 C# 或独立 JSON 中直接使用
+
+如果只需要一张独立决策表而无需完整的 `RuleEngine`，可以直接构造 `DecisionTable` 或通过 `DecisionTable.FromJson` 加载：
+
+```csharp
+var table = new DecisionTable
+{
+    HitPolicy = HitPolicy.First,
+    Inputs = { "order.Total", "order.Country" },
+    Outputs = { "Carrier", "Cost" },
+    Rows =
+    {
+        new DecisionRow("FreeEU", new[] { ">= 500m", "\"DE\", \"FR\"" }, new[] { "\"Express\"", "0m" }),
+        new DecisionRow("Default", new[] { "-", "-" }, new[] { "\"Standard\"", "9.9m" }),
+    },
+};
+
+var hit = table.Evaluate(("order", order)).FirstHit;
+```
+
+或加载独立的决策表 JSON（根节点直接包含 `HitPolicy`、`Inputs`、`Outputs`、`Rows`）：
+
+```csharp
+var table = DecisionTable.FromJson(tableJson);
+var result = table.Evaluate(("order", order));
+```
+
+> **注意：** 独立 `DecisionTable` 会在首次调用 `Evaluate` 或 `Validate` 时完成编译，之后再修改该对象的属性不会生效。如果需要自定义 `RuleEngineOptions`、`GlobalParams` 或运行时热更新（`AddOrUpdateWorkflow`），请将决策表放入 `RuleEngine` 的 `Workflow.DecisionTable` 中。
+
+## 条件单元格语法（`When`）
+
+每个 `When` 单元格都会与对应位置的 `Inputs` 列表达式进行匹配：
+
+| 单元格写法 | 含义 | 示例 |
+|---|---|---|
+| 空字符串 `""` 或 `"-"` | 通配 —— 匹配任意值 | `""`、`"-"` |
+| 比较运算符（`>`、`>=`、`<`、`<=`、`==`、`!=`、`<>`、`=`） | 将列值与表达式进行比较 | `>= 1000`、`!= "US"` |
+| 区间 `[a..b]`、`(a..b)`、`[a..b)`、`(a..b]` | 区间判断；`[`/`]` 为闭区间（含端点），`(`/`)` 为开区间（不含端点） | `[100..1000)`、`(0..10]` |
+| 逗号分隔列表 | 命中列表中的**任意一项**即匹配（每项可以是值、比较或区间） | `"DE", "FR"`、`1, 2, > 20`、`[1..5], >= 100` |
+| 占位符 `_` | 自定义布尔表达式，`_` 代表当前列的值 | `_.StartsWith("N")`、`_ % 2 == 0` |
+| 其他任意表达式 | 相等匹配（`column == (cell)`） | `"DE"`、`42`、`true`、`OrderStatus.Paid` |
+
+### 编写技巧
+
+- **字符串请保留引号。** 单元格本质上是表达式，因此字符串字面量必须带引号（例如 `"DE"`，在 JSON 中写作 `"\"DE\""`）。这样做可以确保拼写错误的标识符（如 `order.Totl`）会被报错，而不会被默默当成字符串处理。
+- **自由条件列。** 将某个输入列写成 `"true"`，即可在该列的单元格中编写任意布尔条件，例如 `order.Lines.Any(l => l.IsGift)`（会展开为 `true == (order.Lines.Any(...))`）。
+- **避免重复计算高开销输入列。** 输入列表达式会展开到每个使用它的单元格中（区间如 `[100..1000)` 会计算两次）。如果表达式开销较高（如 `order.Lines.Sum(...)`），建议先在 `GlobalParams` 中计算一次，再在 `Inputs` 中引用该参数名。
+- **输出单元格（`Then`）。** 每个 `Then` 单元格都是普通表达式（字符串保留引号）。空单元格 `""` 或 `"-"` 表示该输出为 `null`。输出列名必须是合法标识符（`[A-Za-z_][A-Za-z0-9_]*`）且不区分大小写唯一。
+- **行名称。** `Name` 可选，未设置时默认为 `"Row 1"`、`"Row 2"` 等。
+
+## 命中策略（`HitPolicy`）
+
+| 策略 | 行为 |
+|---|---|
+| `HitPolicy.First` *（默认）* | 从上到下逐行评估，命中**第一行**即停止，后面的行不会被执行。 |
+| `HitPolicy.Collect` | 评估**所有行**，并按表格顺序返回全部命中的行。 |
+
+```csharp
+// 使用 HitPolicy.Collect 时，遍历全部命中行：
+DecisionResult result = engine.EvaluateTable("Promotions", ("order", order));
+
+foreach (DecisionHit hit in result)
+{
+    Console.WriteLine($"Row {hit.RowNumber} ({hit.Row}): {hit.Get<string>("Code")} -> {hit.Get<decimal>("Discount")}");
+}
+```
+
+### 错误处理行为
+
+- `EvaluateTable` 内部会调用 `ThrowIfErrors()`。如果任意被评估的行编译失败、求值异常或计算输出失败，都会抛出 `AggregateException`（启用 `ThrowOnError = true` 时则抛出 `RuleException`）。
+- 在 `HitPolicy.First` 模式下，如果某条命中行**上方**的行发生错误，`EvaluateTable` 会**直接抛出异常**，而不会静默跳过错误行去匹配下面的行。
+
+## 从 `DecisionHit` 读取输出值
+
+```csharp
+DecisionHit hit = result.FirstHit!;
+
+// 强类型读取（输出名不区分大小写）
+// 兼容类型会自动使用 InvariantCulture 转换（例如 decimal -> double）
+decimal cost = hit.Get<decimal>("Cost");
+string? note = hit.Get<string?>("Note"); // 引用类型或 Nullable<T> 允许 null
+
+// 原始 object 读取
+object? raw = hit["Cost"];
+
+// 全部输出值的字典（键不区分大小写）
+IReadOnlyDictionary<string, object?> allValues = hit.Values;
+
+// 访问底层 RuleResult 和 WorkflowResult
+RuleResult ruleResult = hit.Result;
+WorkflowResult allEvaluatedRows = result.Results;
+```
+
+## 校验决策表
+
+`Validate` 无需运行时数据即可逐列、逐单元格检查输入表达式、条件单元格与输出单元格，并以 `DecisionCellException` 精确报告行号、列名与纠错建议：
+
+```csharp
+var errors = engine.Validate("Shipping", RuleInput.OfType("order", typeof(Order)));
+
+foreach (var error in errors)
+{
+    if (error is DecisionCellException cell)
+    {
+        Console.WriteLine(
+            $"Row {cell.RowNumber} ({cell.RuleName}), " +
+            $"{(cell.IsOutput ? "output" : "input")} '{cell.Column}', " +
+            $"cell '{cell.Expression}': {cell.Message}");
+
+        if (cell.Suggestion != null)
+        {
+            Console.WriteLine($"  你是不是想写: {cell.Suggestion}?");
+        }
+    }
+}
+```
+
+示例错误输出：
+
+```text
+Row 2 `Bulky`, output `Cost`, cell `order.Totl`: No property or field 'Totl' exists in type 'Order'. Did you mean `Total`?
+```
+
+若 `Inputs` 中的输入列表达式本身有误（例如把 `order.Total` 写成 `order.Totl`），`DecisionCellException.RowNumber` 为 `null`，`Column` 为出错的输入列表达式。
+
+## 与其他引擎 API 互操作
+
+由于决策表工作流会被编译为标准规则：
+- 调用 `engine.Evaluate("Shipping", ...)` 可获取底层 `WorkflowResult`（便于查看未命中的行或不抛异常地处理错误）。
+- 调用 `engine.GetRuleReferences("Shipping", ...)` 可列出每一行读取的输入与属性。
+- `engine.EvaluateTable("Shipping", new[] { ("order", order) }, cancellationToken)` 支持在行与行之间响应取消令牌。

@@ -1,0 +1,216 @@
+# 校验、规则编辑器与生产实践
+
+[English](../validation-and-tooling.md) | 简体中文
+
+本指南介绍如何构建友好的规则编辑体验（静态校验、错误位置与拼写建议、字段依赖分析、JSON Schema），以及如何在生产环境中稳定运行 BetterRulesEngine（可观测性、取消控制、缓存、启动预热与安全模型）。
+
+## 无需运行时数据的静态校验
+
+在应用启动时、CI 流水线中或规则管理后台保存前，你可以仅传入类型信息（无需真实数据实例）完成全量校验：
+
+```csharp
+var errors = engine.Validate(
+    "Discount",
+    RuleInput.OfType("customer", typeof(Customer)),
+    RuleInput.OfType("order", typeof(Order)));
+
+if (errors.Count > 0)
+{
+    foreach (var error in errors)
+    {
+        Console.WriteLine($"[{error.RuleName}] {error.Message}");
+    }
+}
+```
+
+`Validate` 会检查：
+- `GlobalParams` 与 `LocalParams`
+- 每条规则的 `Guard`、`Expression`、`Message`、`Output` 以及所有嵌套子规则
+- 内置动作与实现了 `Validate(ActionValidationContext)` 的自定义 `IRuleAction`
+- `DecisionTable` 的每个输入列、`When` 条件单元格与 `Then` 输出单元格（以 `DecisionCellException` 返回）
+
+对于 `DataTable` / 字典输入，传入 `RowSchema.InputType("order")` 即可。
+
+## 构建规则编辑器
+
+### 实时检查单条表达式（含位置与拼写建议）
+
+使用 `CheckExpression<T>` 在用户输入表达式时提供即时校验反馈：
+
+```csharp
+RuleExpressionException? error = engine.CheckExpression<bool>(
+    "order.Totl > 100",
+    RuleInput.OfType("order", typeof(Order)));
+
+if (error != null)
+{
+    Console.WriteLine(error.Message);
+    // Exception while parsing expression `order.Totl > 100` - No property or field 'Totl' exists in type 'Order' (at position 6). Did you mean `Total`?
+
+    int? pos = error.Position;             // 6（表达式内从 0 开始的字符索引）
+    string? suggestion = error.Suggestion; // "Total"
+}
+```
+
+表达式合法时，`CheckExpression<T>` 返回 `null`。
+
+### 依赖与影响分析（`GetRuleReferences` / `GetExpressionReferences`）
+
+无需运行规则，即可列出表达式或工作流实际读取了哪些输入和属性路径 —— 覆盖 Lambda 内部路径（如 `order.Lines.Any(l => l.Sku == "A")`）、`GlobalParams`、`LocalParams`、`Message`、`Output`、`ErrorMessage`、决策表单元格以及实现了 `Validate` 的动作：
+
+```csharp
+// 分析单个表达式
+ExpressionReferences exprRefs = engine.GetExpressionReferences(
+    "order.Lines.Any(l => l.Sku == \"ABC\") && customer.Tier == \"Gold\"",
+    RuleInput.OfType("order", typeof(Order)),
+    RuleInput.OfType("customer", typeof(Customer)));
+
+// exprRefs.Inputs  -> ["customer", "order"]
+// exprRefs.Members -> ["customer.Tier", "order.Lines", "order.Lines.Sku"]
+
+// 分析整个工作流（或 RuleSet）
+IReadOnlyList<RuleReferences> workflowRefs = engine.GetRuleReferences(
+    "Discount",
+    RuleInput.OfType("order", typeof(Order)),
+    RuleInput.OfType("customer", typeof(Customer)));
+
+foreach (var ruleRef in workflowRefs)
+{
+    Console.WriteLine($"{ruleRef.RuleName}: reads {string.Join(", ", ruleRef.Members)}");
+    // ruleRef.Errors 包含该规则中无法解析的表达式错误
+}
+```
+
+典型应用场景：
+- 重命名或下线领域模型字段前，快速定位受影响的规则
+- 按规则实际引用的字段裁剪数据库查询列（投影优化）
+- 审计业务规则对各数据字段的依赖关系
+
+### 编辑器 JSON Schema 补全与校验
+
+NuGet 包内自带 `schema/workflow.schema.json`（仓库路径：[`schema/workflow.schema.json`](../../schema/workflow.schema.json)），覆盖单个工作流、工作流数组、规则、守卫、消息模板、动作以及决策表。
+
+在 **VS Code** 的 `.vscode/settings.json` 中关联规则文件：
+
+```json
+{
+  "json.schemas": [
+    {
+      "fileMatch": ["rules/**/*.json"],
+      "url": "https://raw.githubusercontent.com/whynpc9/BetterRulesEngine/main/schema/workflow.schema.json"
+    }
+  ]
+}
+```
+
+或直接在单个工作流 JSON 文件顶部声明 `$schema`：
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/whynpc9/BetterRulesEngine/main/schema/workflow.schema.json",
+  "WorkflowName": "Shipping",
+  "Rules": []
+}
+```
+
+> 说明：JSON Schema 校验要求使用文档中的 PascalCase 属性名，而 `RuleEngine` 运行时解析 JSON 本身不区分大小写。
+
+## 可观测性（`IRuleObserver`）
+
+通过 `RuleEngineOptions.AddObserver` 注册一个或多个 `IRuleObserver`，即可为每条顶层规则评估和每次动作执行采集指标、结构化日志或链路追踪。未注册观察者时不会记录时间戳，无额外开销。
+
+```csharp
+using System.Diagnostics.Metrics;
+using BetterRulesEngine;
+
+public sealed class RuleMetricsObserver : IRuleObserver
+{
+    private readonly Histogram<double> _ruleDuration;
+    private readonly Histogram<double> _actionDuration;
+
+    public RuleMetricsObserver(IMeterFactory meterFactory)
+    {
+        var meter = meterFactory.Create("BetterRulesEngine");
+        _ruleDuration = meter.CreateHistogram<double>("rules.evaluation.duration", "ms");
+        _actionDuration = meter.CreateHistogram<double>("rules.action.duration", "ms");
+    }
+
+    public void OnRuleEvaluated(RuleEvent e)
+    {
+        _ruleDuration.Record(e.Duration.TotalMilliseconds,
+            new("workflow", e.WorkflowName),
+            new("rule", e.Result.RuleName),
+            new("status", e.Result.Status.ToString()));
+    }
+
+    public void OnActionExecuted(RuleEvent e)
+    {
+        _actionDuration.Record(e.Duration.TotalMilliseconds,
+            new("workflow", e.WorkflowName),
+            new("rule", e.Result.RuleName),
+            new("error", e.Exception != null));
+    }
+}
+
+var options = new RuleEngineOptions()
+    .AddObserver(new RuleMetricsObserver(meterFactory));
+```
+
+`IRuleObserver` 关键行为：
+- `OnRuleEvaluated` 会在每条**顶层规则**评估完成后触发（子规则结果位于 `e.Result.Children`）。若启用了 `ThrowOnError = true` 且规则抛异常中止，则不会触发。
+- `OnActionExecuted` 会在顶层规则与子规则的每一次动作执行结束后触发。
+- 首次遇到新输入类型时，`e.Duration` 包含表达式编译耗时。
+- 观察者在规则评估线程上同步调用，因此实现必须轻量、线程安全且避免抛出异常。
+- 在 `.NET Framework`（`netstandard2.0`）上，`OnRuleEvaluated` 和 `OnActionExecuted` 均需显式实现（不需要的留空即可）。
+
+## 取消支持（`CancellationToken`）
+
+`Evaluate`、`EvaluateTable`、`ExecuteAsync` 与 `ExecuteRuleAsync` 均支持传入 `CancellationToken`：
+
+```csharp
+var result = await engine.ExecuteAsync(
+    "Discount",
+    new RuleInput[] { ("order", order), ("customer", customer) },
+    cancellationToken);
+```
+
+- 引擎会在每条规则（或决策表每一行）以及每个动作执行前检查取消状态，并将令牌传入 `ActionContext.CancellationToken`。
+- 已经在 CPU 上运行中的单个表达式无法在其执行中途被打断。
+
+## 错误处理模式
+
+BetterRulesEngine 提供两种错误处理方式：
+
+1. **结果收集模式 *（默认，`ThrowOnError = false`）*：**
+   - 编译或运行时出错的规则会返回 `RuleStatus.Faulted`，异常保存在 `RuleResult.Exception`。
+   - 工作流中的其余规则会继续评估。
+   - 可检查 `result.Errors` 或调用 `result.ThrowIfErrors()`，在任意层级（含消息模板、输出表达式和动作）出错时统一抛出 `AggregateException`。
+
+2. **快速失败模式（`ThrowOnError = true`）：**
+   - 当某条规则无法编译或评估异常时立即抛出 `RuleException`。
+   - 注意：动作执行中的异常始终记录在 `RuleResult.OutputException`（以及 `result.Errors`）中。
+
+## 启动预热与缓存最佳实践
+
+- **复用 `RuleEngine` / `RuleSet`：** 将其注册为单例或长期缓存实例，避免按请求反复创建。
+- **应用启动时预热：** 在启动阶段调用 `engine.Validate(workflow, RuleInput.OfType(...))`。编译生成的委托会直接留在缓存中，且大型工作流会自动多线程并行编译（除非替换了自定义 `ExpressionCompiler`）。
+- **避免输入类型引起的缓存抖动：**
+  - 当输入可能为 `null` 或具体集合类型不固定（`List<T>`、`T[]`、LINQ 迭代器）时，使用 `RuleInput.Of<T>` 固定静态类型。
+  - 对于含可空列的 `DataRow` 和字典，优先使用 `RowSchema` 替代 `ExpandoObject`。
+- **有界缓存：** `RuleEngineOptions.MaxCachedExpressions`（默认 `4096`）用于限制单个引擎中临时表达式和不同输入形状的缓存上限，防止动态生成表达式无限消耗内存。
+
+## 安全与信任模型
+
+**规则编写者必须是受信任的。**
+
+BetterRulesEngine 会将表达式直接编译为 CLR 委托并执行：
+- 表达式可以调用输入对象、`AddTypes` 注册的类型、标注了 `[DynamicLinqType]` 的类型以及 `Math` 等基础类型上的公开方法（包括可能产生副作用的方法）。
+- 引擎不对表达式的 CPU 执行时间或内存占用进行沙箱隔离。
+- **切勿直接运行不可信终端用户编写的规则。**
+
+内置防护与加固建议：
+- **收敛可调用类型：** 将 `AutoRegisterInputTypes` 设为 `false`，这样表达式只能调用通过 `AddTypes(...)` 显式注册类型的静态方法/构造函数（注意：输入对象自身的实例方法仍可被调用）。
+- **传入精简的只读 DTO：** 向规则传入专门的只读 DTO / `record`，不要直接传入挂载了服务、`DbContext` 或修改方法的领域实体。
+- **字典只读保护：** 表达式中对字典的修改调用（如 `Remove`、`TryAdd`）会被自动拒绝。
+- **嵌套深度限制：** 超过 128 层嵌套的表达式会被拒绝，避免引发进程级 `StackOverflowException`。
+- **动作递归限制：** `EvaluateRule` 链式调用深度限制为 64 层。
