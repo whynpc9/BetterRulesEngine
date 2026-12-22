@@ -5,6 +5,9 @@
     <Description>A fast, developer-friendly rules engine that runs existing microsoft/RulesEngine workflow configurations.</Description>
     <Authors>BetterRulesEngine contributors</Authors>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/whynpc9/BetterRulesEngine</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/whynpc9/BetterRulesEngine.git</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>rules;rules-engine;business-rules;expressions;dynamic-linq</PackageTags>
     <IncludeSymbols>true</IncludeSymbols>
