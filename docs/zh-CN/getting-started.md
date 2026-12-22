@@ -15,7 +15,7 @@ dotnet add package BetterRulesEngine
 或在 `.csproj` 中添加 `PackageReference`：
 
 ```xml
-<PackageReference Include="BetterRulesEngine" Version="0.2.0" />
+<PackageReference Include="BetterRulesEngine" Version="0.2.1" />
 ```
 
 `BetterRulesEngine` 同时面向 **`netstandard2.0`** 与 **`netstandard2.1`**，支持：

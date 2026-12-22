@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFrameworks>netstandard2.0;netstandard2.1</TargetFrameworks>
-    <Version>0.2.0</Version>
+    <Version>0.2.1</Version>
     <Description>Fast, lightweight .NET rules engine compatible with microsoft/RulesEngine JSON workflows, with built-in decision tables, hit policies, guards, message templates, static validation, runtime error diagnostics, and .NET Framework support (netstandard2.0 &amp; netstandard2.1).</Description>
     <Authors>BetterRulesEngine contributors</Authors>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
