@@ -69,7 +69,7 @@ public class CompatibilityTests
             }
             catch (Exception ex)
             {
-                return "error: " + (ex is RuleExpressionException { InnerException: var inner } ? inner : ex).Message;
+                return "error: " + (ex is RuleExpressionException or RuleException ? ex.InnerException : ex).Message;
             }
         }
     }

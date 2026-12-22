@@ -261,3 +261,5 @@ decimal fee = engine.EvaluateExpression<decimal>(
     "order.Total * 0.025m",
     ("order", order));
 ```
+
+表达式无效时抛出 `RuleExpressionException`；评估过程中失败则抛出 `RuleException`，原始异常位于 `InnerException`。

@@ -31,6 +31,7 @@ namespace BetterRulesEngine
     {
         public DecisionCellException(string message, string? rowName, int? rowNumber, string column, bool isOutput, string? cell, System.Exception? inner = null) { }
         public string Column { get; }
+        public string? Hint { get; }
         public bool IsOutput { get; }
         public int? RowNumber { get; }
         public string? Suggestion { get; }
@@ -80,9 +81,17 @@ namespace BetterRulesEngine
         public static readonly BetterRulesEngine.DynamicLinqLanguage Instance;
         public System.Linq.Expressions.Expression Parse(BetterRulesEngine.ExpressionSource source) { }
     }
+    public sealed class ExpressionFailure
+    {
+        public string Message { get; }
+        public string Part { get; }
+        public System.Collections.Generic.IReadOnlyDictionary<string, object?> Values { get; }
+        public override string ToString() { }
+    }
     public class ExpressionParseException : System.Exception
     {
         public ExpressionParseException(string message, int? position = default, string? suggestion = null, System.Exception? inner = null) { }
+        public string? Hint { get; set; }
         public int? Position { get; }
         public string? Suggestion { get; }
     }
@@ -198,6 +207,7 @@ namespace BetterRulesEngine
         public RuleEngineOptions() { }
         public bool AutoRegisterInputTypes { get; set; }
         public bool CaseSensitive { get; set; }
+        public bool ExplainErrors { get; set; }
         public System.Func<System.Linq.Expressions.LambdaExpression, System.Delegate> ExpressionCompiler { get; set; }
         public int MaxCachedExpressions { get; set; }
         public BetterRulesEngine.NestedRuleExecutionMode NestedRuleExecutionMode { get; set; }
@@ -228,12 +238,14 @@ namespace BetterRulesEngine
     {
         public RuleException(string message, string? ruleName, string? expression, System.Exception? inner = null) { }
         public string? Expression { get; }
+        public BetterRulesEngine.ExpressionFailure? Failure { get; }
         public string? RuleName { get; }
     }
     public class RuleExpressionException : System.Exception
     {
         public RuleExpressionException(string expression, System.Exception inner) { }
         public string Expression { get; }
+        public string? Hint { get; }
         public int? Position { get; }
         public string? Suggestion { get; }
     }

@@ -120,6 +120,7 @@ foreach (DecisionHit hit in result)
 
 - `EvaluateTable` calls `ThrowIfErrors()` internally, so if any evaluated row fails to compile, throws during evaluation, or fails while computing its outputs, `EvaluateTable` throws an `AggregateException` (or `RuleException` when `ThrowOnError = true`).
 - With `HitPolicy.First`, if a row **above** a matching row errors, `EvaluateTable` **throws** rather than silently skipping that row and matching a lower row.
+- A cell that fails during evaluation is reported as a `DecisionCellException`, like the cells [`Validate`](#validating-decision-tables) finds. If the failing cell cannot be determined, or with `ExplainErrors = false`, it is a `RuleException` for the row.
 
 ## Reading Outputs from `DecisionHit`
 

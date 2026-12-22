@@ -53,11 +53,13 @@ public class FrameLinqTests
         var engine = new RuleEngine();
         var expected = Assert.Throws<ArgumentNullException>(() => ((IEnumerable<int>)null).Any(x => x > 1));
 
-        var error = Assert.Throws<ArgumentNullException>(() => engine.EvaluateExpression<object>($"xs.{method}(x => x > 1)", RuleInput.Of<List<int>>("xs", null)));
+        var error = Assert.IsType<ArgumentNullException>(Assert.Throws<RuleException>(
+            () => engine.EvaluateExpression<object>($"xs.{method}(x => x > 1)", RuleInput.Of<List<int>>("xs", null))).InnerException);
         Assert.Equal(expected.Message, error.Message);
 
         var negate = method == "All" ? "!" : "";
-        Assert.Throws<InvalidOperationException>(() => engine.EvaluateExpression<object>($"g.Items.{method}(x => {negate}g.Grow())", ("g", new Growing())));
+        Assert.IsType<InvalidOperationException>(Assert.Throws<RuleException>(
+            () => engine.EvaluateExpression<object>($"g.Items.{method}(x => {negate}g.Grow())", ("g", new Growing()))).InnerException);
     }
 
     [Fact]

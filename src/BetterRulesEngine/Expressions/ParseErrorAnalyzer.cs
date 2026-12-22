@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Linq.Dynamic.Core.Exceptions;
+using System.Linq.Expressions;
 using System.Reflection;
 using System.Text.RegularExpressions;
 
@@ -19,19 +20,25 @@ namespace BetterRulesEngine
         private static readonly Regex UnknownSequenceMethod = new Regex(@"^No (?:generic method '(?<name>\w+)'|method '(?<name>\w+)' exists) on type ");
         private static readonly Regex UnknownRoot = new Regex(@"^(?:Type '(?<name>\w+)[^']*' not found|Unknown identifier '(?<name>\w+)')$");
 
+        private static readonly Regex InvalidIndex = new Regex(@"^(?:No applicable indexer exists|Array index must be|Indexing of multi-dimensional arrays)");
+
         private static readonly string[] SequenceMethods =
             typeof(Enumerable).GetMethods(BindingFlags.Public | BindingFlags.Static).Select(m => m.Name).Distinct().ToArray();
 
-        public static ExpressionParseException Analyze(Exception error, ExpressionSource source)
+        public static ExpressionParseException Analyze(Exception error, ExpressionSource source,
+            Func<string, IEnumerable<ParameterExpression>, Expression> parse)
         {
             var position = (error as ParseException)?.Position;
             string? suggestion = null;
+            Hint? hint = null;
+            var hints = new AccessHints(source, parse);
             Match match;
             if ((match = UnknownMember.Match(error.Message)).Success)
             {
                 var candidates = GetMembers(source, match.Groups["type"].Value);
                 if (position is int start && !FollowsDot(source.Text, start)) candidates = candidates.Concat(GetRootNames(source));
                 suggestion = FindClosest(match.Groups["name"].Value, candidates);
+                hint = FindHint(() => hints.ForMember(match.Groups["name"].Value, position ?? 0, suggestion));
             }
             else if ((match = UnknownSequenceMethod.Match(error.Message)).Success)
             {
@@ -39,15 +46,41 @@ namespace BetterRulesEngine
                 position = Locate(source.Text, match.Groups["name"].Value);
                 var methods = source.Types.Types.Append(typeof(string)).SelectMany(GetMethodNames);
                 suggestion = FindClosest(match.Groups["name"].Value, SequenceMethods.Concat(methods));
+                hint = FindHint(() => hints.ForMember(match.Groups["name"].Value, position ?? 0, suggestion));
             }
             else if ((match = UnknownRoot.Match(error.Message)).Success)
             {
                 // The reported position is that of the token where the parser gave up.
                 position = Locate(source.Text, match.Groups["name"].Value) ?? position;
                 suggestion = FindClosest(match.Groups["name"].Value, GetRootNames(source));
+                hint = FindHint(() => position is int start && FollowsDot(source.Text, start)
+                    ? hints.ForMember(match.Groups["name"].Value, start, null)
+                    : hints.ForKey(match.Groups["name"].Value, position ?? 0));
+            }
+            else if (InvalidIndex.IsMatch(error.Message))
+            {
+                hint = FindHint(() => hints.ForIndex(position ?? 0));
+            }
+            else
+            {
+                hint = FindHint(() => hints.ForUntypedValue(error.Message, position));
             }
 
-            return new ExpressionParseException(error.Message, position, suggestion, error);
+            if (suggestion == null && hint == null) hint = FindHint(() => hints.ForSyntax(error.Message, position));
+            if (hint != null) suggestion = hint.Suggestion;
+            return new ExpressionParseException(error.Message, hint?.Position ?? position, suggestion, error) { Hint = hint?.Text };
+        }
+
+        private static Hint? FindHint(Func<Hint?> find)
+        {
+            try
+            {
+                return find();
+            }
+            catch (Exception)
+            {
+                return null; // must not hide the error itself
+            }
         }
 
         private static bool FollowsDot(string text, int position)
@@ -89,7 +122,8 @@ namespace BetterRulesEngine
                 var fields = type.GetFields();
                 if (type.Name == typeName)
                 {
-                    foreach (var property in properties) yield return property.Name;
+                    // An indexer is not a name that can be written, but the type it returns is still walked below.
+                    foreach (var property in properties.Where(p => p.GetIndexParameters().Length == 0)) yield return property.Name;
                     foreach (var field in fields) yield return field.Name;
                     foreach (var method in GetMethodNames(type)) yield return method;
                 }

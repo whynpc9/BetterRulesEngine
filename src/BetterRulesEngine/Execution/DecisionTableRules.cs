@@ -66,6 +66,32 @@ namespace BetterRulesEngine
 
             return errors;
         }
+
+        /// <summary>The cell that fails with <paramref name="error"/> when the cells are evaluated in turn, or null.</summary>
+        public DecisionCellException? FindFailedCell(ExpressionScope scope, object?[] frame, bool outputs, Exception error)
+        {
+            var count = outputs ? Then.Length : When.Length;
+            for (var i = 0; i < count; i++)
+            {
+                var text = outputs ? Then[i] : Conditions[i];
+                if (text == null || DecisionTableRules.IsEmpty(text)) continue;
+                var run = outputs ? scope.GetLateScope<object?>(text, frame).Trace<object?>(text, frame) : scope.Trace<bool>(text, frame);
+                if (run == null) return null;
+                if (run.Error == null)
+                {
+                    if (!outputs && !Equals(run.Value, true)) return null; // the row would have ended here
+                    continue;
+                }
+
+                if (!run.Repeats(error)) return null;
+                var column = outputs ? Table.Outputs[i] : Table.Inputs[i];
+                var cell = outputs ? Then[i] : When[i];
+                return new DecisionCellException($"{DecisionTableRules.CellLabel(Name, Number, column, outputs, cell)}: {run.Failure?.Message ?? error.Message}",
+                    Name, Number, column, outputs, cell, error) { Failure = run.Failure };
+            }
+
+            return null;
+        }
     }
 
     /// <summary>Turns the rows of a decision table into rules.</summary>
@@ -142,15 +168,19 @@ namespace BetterRulesEngine
 
         public static string Label(string name, int number) => name == $"Row {number}" ? name : $"Row {number} `{name}`";
 
+        public static string CellLabel(string rowName, int rowNumber, string column, bool isOutput, string? cell) =>
+            $"{Label(rowName, rowNumber)}, {(isOutput ? "output" : "input")} `{column}`, cell `{cell}`";
+
         public static DecisionCellException CellError(string? rowName, int? rowNumber, string column, bool isOutput, string? cell,
             RuleExpressionException error)
         {
             var where = rowNumber == null
                 ? $"Input `{column}`"
-                : $"{Label(rowName!, rowNumber.Value)}, {(isOutput ? "output" : "input")} `{column}`, cell `{cell}`";
+                : CellLabel(rowName!, rowNumber.Value, column, isOutput, cell);
             var cause = (error.InnerException?.Message ?? error.Message).TrimEnd();
             if (!cause.EndsWith(".", StringComparison.Ordinal)) cause += ".";
             var suggestion = error.Suggestion == null ? "" : $" Did you mean `{error.Suggestion}`?";
+            if (error.Hint != null) suggestion += " " + error.Hint;
             return new DecisionCellException($"{where}: {cause}{suggestion}", rowName, rowNumber, column, isOutput, cell, error);
         }
 

@@ -54,6 +54,18 @@ if (error != null)
 
 表达式合法时，`CheckExpression<T>` 返回 `null`。
 
+有时问题不在于名称拼写，而是 `.` 或 `[ ]` 不适用于该值，此时 `error.Hint` 会说明应该怎么写。提示同时包含在错误信息中，`DecisionCellException` 也提供该属性：
+
+| 表达式 | `Hint` |
+|---|---|
+| `order.Lines.Sku == "A"` | `order.Lines` is a list. Use `order.Lines[0].Sku` for its first item, or `order.Lines.Any(x => x.Sku == ...)` to look for one that matches. |
+| `order["Total"] > 1` | Use `order.Total`. |
+| `order.Tags[region] == "EU"` | A key that is text needs quotes: `order.Tags["region"]`. |
+| `order.ShippedAt.Year > 2020` | `order.ShippedAt` may be null. Check `order.ShippedAt != null`, then use `order.ShippedAt.Value.Year`. |
+| `row["Total"] > 1`（`row` 为 `Dictionary<string, object>`） | The type of `row["Total"]` is not known in advance. Convert it first: `int(row["Total"])`. |
+
+自定义表达式语言可以在抛出的 `ExpressionParseException` 上设置 `Hint`。
+
 ### 依赖与影响分析（`GetRuleReferences` / `GetExpressionReferences`）
 
 无需运行规则，即可列出表达式或工作流实际读取了哪些输入和属性路径 —— 覆盖 Lambda 内部路径（如 `order.Lines.Any(l => l.Sku == "A")`）、`GlobalParams`、`LocalParams`、`Message`、`Output`、`ErrorMessage`、决策表单元格以及实现了 `Validate` 的动作：
@@ -190,6 +202,33 @@ BetterRulesEngine 提供两种错误处理方式：
    - 当某条规则无法编译或评估异常时立即抛出 `RuleException`。
    - 注意：动作执行中的异常始终记录在 `RuleResult.OutputException`（以及 `result.Errors`）中。
 
+## 定位表达式的失败原因
+
+当一个很长的条件中某处为 `null` 时，错误信息会指出具体是哪一部分为 null；如果发生在 Lambda 内部，还会指出是列表中的哪一项：
+
+```text
+Error while executing rule : Region - `order.Customer.Address` is null, so `.Country` cannot be read.
+Error while executing rule : Gifts - `l.Sku` is null for l = order.Lines[3], so `.StartsWith("G")` cannot be called.
+Error in global params for rule `Rate` - param `share`: `100 / order.Quantity` failed: Attempted to divide by zero.
+Row 2 `Bulky`, input `order.Number`, cell `_.StartsWith("X")`: `order.Number` is null, so `.StartsWith("X")` cannot be called.
+```
+
+同样的信息也可以通过属性读取：
+
+```csharp
+var error = (RuleException)result["Gifts"].Exception!; // 消息、输出或动作出错时请使用 OutputException
+
+string? expression = error.Expression;      // 出错的表达式：条件、守卫、参数、输出或消息中的某一段
+string? part = error.Failure?.Part;         // l.Sku.StartsWith("G")
+var values = error.Failure?.Values;         // l.Sku: null，l: 对应的订单行
+Exception? original = error.InnerException; // NullReferenceException
+```
+
+- **不出错就没有开销。** 只有在表达式失败后，引擎才会逐步重新评估一次该表达式，因此**其中调用的方法会再次执行**。与不提供解释相比，一次失败的耗时大约翻倍。
+- **不做猜测。** 如果第二次评估没有以同样的方式失败，`Failure` 为 `null`，错误信息沿用原始异常的内容。含有赋值或循环的自定义语言，以及因超时或取消而失败的表达式也是如此。
+- **解释中不含数据。** 它只说明读取了什么，不会附带具体的值。`Failure.Values` 保存的是数据本身，写入日志前请谨慎处理。
+- 将 `RuleEngineOptions.ExplainErrors` 设为 `false` 可关闭此功能。
+
 ## 启动预热与缓存最佳实践
 
 - **复用 `RuleEngine` / `RuleSet`：** 将其注册为单例或长期缓存实例，避免按请求反复创建。
@@ -198,6 +237,17 @@ BetterRulesEngine 提供两种错误处理方式：
   - 当输入可能为 `null` 或具体集合类型不固定（`List<T>`、`T[]`、LINQ 迭代器）时，使用 `RuleInput.Of<T>` 固定静态类型。
   - 对于含可空列的 `DataRow` 和字典，优先使用 `RowSchema` 替代 `ExpandoObject`。
 - **有界缓存：** `RuleEngineOptions.MaxCachedExpressions`（默认 `4096`）用于限制单个引擎中临时表达式和不同输入形状的缓存上限，防止动态生成表达式无限消耗内存。
+
+## 已知限制与设计取舍
+
+**请避免在表达式中使用无类型的值**（`object`、`Dictionary<string, object>`、`ExpandoObject`）。与 `microsoft/RulesEngine` 一样，某些误用不会报错，而是得到错误的结果：
+
+| 表达式 | 结果 |
+|---|---|
+| `row["Name"] == "abc"`（`row` 为 `Dictionary<string, object>`） | 即使文本相同也可能为 `false`：静态类型为 `object` 的值按引用比较。`string(row["Name"]) == "abc"` 才会比较文本。 |
+| `order.Totl == null`（`ExpandoObject` 中实际的成员是 `Total`） | `true`：拼写错误的成员为 `null`。 |
+
+这是有意的设计取舍。表达式在编译时就绑定到已知的类型，因此运行速度快，`Validate` 也能在没有数据的情况下发现错误；无类型的值则两者都无法提供。请使用类，或用 [`RowSchema`](getting-started.md#处理-datatabledatarow字典与-expandoobject) 描述数据：前一种错误不会发生，后一种会被报告。
 
 ## 安全与信任模型
 

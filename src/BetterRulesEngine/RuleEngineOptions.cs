@@ -49,6 +49,7 @@ namespace BetterRulesEngine
             CaseSensitive = other.CaseSensitive;
             AutoRegisterInputTypes = other.AutoRegisterInputTypes;
             ThrowOnError = other.ThrowOnError;
+            ExplainErrors = other.ExplainErrors;
             ExpressionCompiler = other.ExpressionCompiler;
             MaxCachedExpressions = other.MaxCachedExpressions;
         }
@@ -75,6 +76,12 @@ namespace BetterRulesEngine
         /// <see cref="RuleStatus.Faulted"/> result. Default false. Action errors are always reported on the result.
         /// </summary>
         public bool ThrowOnError { get; set; }
+
+        /// <summary>
+        /// Find out which part of an expression failed, for <see cref="RuleException.Failure"/> and the message. Default true.
+        /// It costs nothing until an expression fails. That one is then evaluated once more, so methods it calls run again.
+        /// </summary>
+        public bool ExplainErrors { get; set; } = true;
 
         /// <summary>Turns expression trees into delegates. Replace it to use e.g. FastExpressionCompiler. Threads that run
         /// different rules for the first time call it at the same time, but <see cref="RuleEngine.Validate"/> then uses one thread.</summary>

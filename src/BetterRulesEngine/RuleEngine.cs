@@ -166,6 +166,7 @@ namespace BetterRulesEngine
 
         /// <summary>Evaluates a single expression. It is compiled only once per set of input types.</summary>
         /// <exception cref="RuleExpressionException">The expression is invalid.</exception>
+        /// <exception cref="RuleException">The expression failed. The inner exception is the original one.</exception>
         public T EvaluateExpression<T>(string expression, params RuleInput[] inputs)
         {
             var scope = GetAdHocScope(inputs, out var values);
@@ -197,6 +198,7 @@ namespace BetterRulesEngine
 
         /// <summary>Fills in a template: <c>engine.Format("Shipped {order.ShippedAt:yyyy-MM-dd}", ("order", order))</c>.</summary>
         /// <exception cref="RuleExpressionException">An expression in the template is invalid.</exception>
+        /// <exception cref="RuleException">An expression in the template failed. The inner exception is the original one.</exception>
         public string Format(string template, params RuleInput[] inputs)
         {
             var scope = GetAdHocScope(inputs, out var values);
@@ -232,9 +234,8 @@ namespace BetterRulesEngine
             }
             catch (Exception ex)
             {
-                result.OutputException = error = new RuleException(
-                    $"Error while executing action `{action.Arguments.ActionName}` of rule `{result.RuleName}` - {ex.Message}",
-                    result.RuleName, (ex as RuleExpressionException)?.Expression, ex);
+                result.OutputException = error = ErrorCause.Of(ex).ToException(
+                    $"Error while executing action `{action.Arguments.ActionName}` of rule `{result.RuleName}`", result.RuleName);
             }
 
             Observers.ActionExecuted(_options.Observers, workflowName, result, error, started);

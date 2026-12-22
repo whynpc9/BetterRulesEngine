@@ -91,7 +91,7 @@ public class DecisionTableTests
 
         var error = Assert.Throws<AggregateException>(() => table.Evaluate(("order", Make(1, null, 0))));
 
-        var inner = Assert.IsType<RuleException>(Assert.Single(error.InnerExceptions));
+        var inner = Assert.IsType<DecisionCellException>(Assert.Single(error.InnerExceptions));
         Assert.Equal("Prefix", inner.RuleName);
         Assert.IsType<NullReferenceException>(inner.InnerException);
 

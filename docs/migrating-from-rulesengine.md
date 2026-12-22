@@ -127,3 +127,5 @@ Keep these intentional differences in mind when migrating:
    An invalid `LocalParams` expression on a child rule faults that child rule instead of faulting the entire top-level rule.
 9. **Lowercase logical operators are accepted.**
    `"and"`, `"andalso"`, `"or"`, and `"orelse"` work in addition to PascalCase.
+10. **A failing expression is explained, by evaluating it once more.**
+    Methods it calls run again; see [Finding Out Why an Expression Failed](validation-and-tooling.md#finding-out-why-an-expression-failed). `EvaluateExpression` and `Format` throw a `RuleException` with the original exception as `InnerException`.

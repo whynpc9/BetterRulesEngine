@@ -20,5 +20,11 @@ namespace BetterRulesEngine
 
         /// <summary>The name that was probably meant, if there is a likely one.</summary>
         public string? Suggestion { get; }
+
+        /// <summary>
+        /// A sentence that says what to write instead, if a different name is not enough, such as
+        /// <c>Use `order.Total`.</c> for <c>order["Total"]</c>.
+        /// </summary>
+        public string? Hint { get; set; }
     }
 }

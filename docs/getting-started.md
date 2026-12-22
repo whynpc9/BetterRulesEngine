@@ -133,6 +133,8 @@ Use `RuleInput.Of<T>(name, value)` whenever:
 
 ### Working with `DataTable`, `DataRow`, Dictionaries, and `ExpandoObject`
 
+> Prefer typed inputs. Untyped values can give wrong results without an error; see [Known Limitations](validation-and-tooling.md#known-limitations--design-choices).
+
 - **`ExpandoObject`** works out of the box — properties are adapted to typed members automatically. However, if different rows have `null` in different columns, each null pattern produces a different dynamic shape and triggers recompilation.
 - **`RowSchema`** solves this for `DataRow` and `IDictionary<string, object?>` rows by defining column names and types once:
 
