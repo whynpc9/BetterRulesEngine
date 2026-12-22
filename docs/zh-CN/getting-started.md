@@ -133,6 +133,8 @@ engine.Evaluate("Discount", RuleInput.From(map));
 
 ### 处理 `DataTable`、`DataRow`、字典与 `ExpandoObject`
 
+> 请优先使用强类型输入。无类型的值可能在不报错的情况下得到错误结果，详见[已知限制与设计取舍](validation-and-tooling.md#已知限制与设计取舍)。
+
 - **`ExpandoObject`** 开箱即用，属性会自动适配为强类型成员。但如果不同数据行里为 `null` 的列组合各不相同，每种组合都会生成不同的动态类型并触发重新编译。
 - **`RowSchema`** 专门解决 `DataRow` 和 `IDictionary<string, object?>` 的这个问题：只需定义一次列名与列类型即可：
 

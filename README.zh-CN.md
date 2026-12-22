@@ -157,6 +157,10 @@ dotnet run -c Release --project benchmark/BetterRulesEngine.Benchmarks -- --filt
 
 首次运行的耗时主要来自表达式解析与编译；在应用启动时调用 `Validate` 可自动并行预热规则（2,000 条不同规则预热约 0.35 秒，对比单线程约 1.5 秒）。
 
+## 已知限制
+
+**请避免在表达式中使用无类型的值**（`object`、`Dictionary<string, object>`、`ExpandoObject`）：与 `microsoft/RulesEngine` 一样，将其与文本比较，或拼错 `ExpandoObject` 的成员名，可能得到错误的结果而不会报错。请使用类或 `RowSchema`。详见[已知限制与设计取舍](docs/zh-CN/validation-and-tooling.md#已知限制与设计取舍)。
+
 ## 安全说明
 
 **规则编写者必须是受信任的。** 表达式可以调用输入对象、已注册类型（或标记 `[DynamicLinqType]` 的类型）以及 `Math` 等基础类型上的方法（包括具有副作用的方法），且引擎不限制表达式的执行时间与内存占用。切勿直接执行不可信终端用户提交的规则。更多加固建议请参阅[校验、规则编辑器与生产实践](docs/zh-CN/validation-and-tooling.md#安全与信任模型)。

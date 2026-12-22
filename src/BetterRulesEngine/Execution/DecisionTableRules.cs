@@ -180,6 +180,7 @@ namespace BetterRulesEngine
             var cause = (error.InnerException?.Message ?? error.Message).TrimEnd();
             if (!cause.EndsWith(".", StringComparison.Ordinal)) cause += ".";
             var suggestion = error.Suggestion == null ? "" : $" Did you mean `{error.Suggestion}`?";
+            if (error.Hint != null) suggestion += " " + error.Hint;
             return new DecisionCellException($"{where}: {cause}{suggestion}", rowName, rowNumber, column, isOutput, cell, error);
         }
 

@@ -31,6 +31,7 @@ namespace BetterRulesEngine
     {
         public DecisionCellException(string message, string? rowName, int? rowNumber, string column, bool isOutput, string? cell, System.Exception? inner = null) { }
         public string Column { get; }
+        public string? Hint { get; }
         public bool IsOutput { get; }
         public int? RowNumber { get; }
         public string? Suggestion { get; }
@@ -90,6 +91,7 @@ namespace BetterRulesEngine
     public class ExpressionParseException : System.Exception
     {
         public ExpressionParseException(string message, int? position = default, string? suggestion = null, System.Exception? inner = null) { }
+        public string? Hint { get; set; }
         public int? Position { get; }
         public string? Suggestion { get; }
     }
@@ -243,6 +245,7 @@ namespace BetterRulesEngine
     {
         public RuleExpressionException(string expression, System.Exception inner) { }
         public string Expression { get; }
+        public string? Hint { get; }
         public int? Position { get; }
         public string? Suggestion { get; }
     }

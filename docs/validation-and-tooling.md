@@ -54,6 +54,18 @@ if (error != null)
 
 `CheckExpression<T>` returns `null` when the expression is valid.
 
+Where another name is not enough, because `.` or `[ ]` does not fit the value, `error.Hint` says what to write instead. It is also part of the message, and `DecisionCellException` has it too:
+
+| Expression | `Hint` |
+|---|---|
+| `order.Lines.Sku == "A"` | `order.Lines` is a list. Use `order.Lines[0].Sku` for its first item, or `order.Lines.Any(x => x.Sku == ...)` to look for one that matches. |
+| `order["Total"] > 1` | Use `order.Total`. |
+| `order.Tags[region] == "EU"` | A key that is text needs quotes: `order.Tags["region"]`. |
+| `order.ShippedAt.Year > 2020` | `order.ShippedAt` may be null. Check `order.ShippedAt != null`, then use `order.ShippedAt.Value.Year`. |
+| `row["Total"] > 1`, with a `Dictionary<string, object>` | The type of `row["Total"]` is not known in advance. Convert it first: `int(row["Total"])`. |
+
+A custom language can set `Hint` on the `ExpressionParseException` it throws.
+
 ### Dependency & Impact Analysis (`GetRuleReferences` / `GetExpressionReferences`)
 
 Find out which inputs and member paths a rule or expression actually reads — including paths traversed through lambdas (`order.Lines.Any(l => l.Sku == "A")`), `GlobalParams`, `LocalParams`, `Message`, `Output`, `ErrorMessage`, decision table cells, and validated actions:
@@ -225,6 +237,17 @@ Exception? original = error.InnerException; // NullReferenceException
   - Use `RuleInput.Of<T>` when an input may be `null` or have varying concrete collection types (`List<T>`, `T[]`, LINQ iterators).
   - Use `RowSchema` instead of `ExpandoObject` for `DataRow` and dictionaries with nullable columns.
 - **Bounded memory:** `RuleEngineOptions.MaxCachedExpressions` (default `4096`) bounds per-engine caches for ad-hoc expressions and distinct input shapes so dynamically generated expressions cannot leak unbounded memory.
+
+## Known Limitations & Design Choices
+
+**Avoid untyped values in expressions** (`object`, `Dictionary<string, object>`, `ExpandoObject`). Some mistakes with them give a wrong result rather than an error, as they do in `microsoft/RulesEngine`:
+
+| Expression | Result |
+|---|---|
+| `row["Name"] == "abc"`, with a `Dictionary<string, object>` | Can be `false` although the text is equal: values typed as `object` are compared by reference. `string(row["Name"]) == "abc"` compares the text. |
+| `order.Totl == null`, with an `ExpandoObject` that has `Total` | `true`: a misspelled member is `null`. |
+
+This is by design. Expressions are bound to the types known when they are compiled, which is what makes them fast and lets `Validate` find mistakes without data; untyped values offer neither. Use classes, or describe the data with a [`RowSchema`](getting-started.md#working-with-datatable-datarow-dictionaries-and-expandoobject), which avoids the first mistake and reports the second.
 
 ## Security and Trust Model
 

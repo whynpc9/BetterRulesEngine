@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Text.Json;
 using NJsonSchema;
 
 namespace BetterRulesEngine.Tests;
@@ -30,6 +31,140 @@ public class ToolingTests
 
         Assert.Equal((position, suggestion), (error.Position, error.Suggestion));
         if (suggestion != null) Assert.EndsWith($"(at position {position}). Did you mean `{suggestion}`?", error.Message);
+    }
+
+    public class Catalog
+    {
+        public Line[] Array { get; set; }
+        public List<Line> List { get; set; }
+        public IEnumerable<Line> Sequence { get; set; }
+        public Dictionary<string, string> Tags { get; set; }
+        public Dictionary<int, Line> ById { get; set; }
+        public DateTime? Date { get; set; }
+        public string Name { get; set; }
+        public int Size { get; set; }
+    }
+
+    public class Line
+    {
+        public string Sku { get; set; }
+        public List<string> Tags { get; set; }
+        public List<Line> Parts { get; set; }
+    }
+
+    private const string Json = "`json` is a JsonElement, whose fields are not members. Use `json.GetProperty(\"total\")` and then";
+
+    [Theory]
+    [InlineData("c.List.Sku == \"A\"", 7, "`c.List` is a list. Use `c.List[0].Sku` for its first item, or `c.List.Any(x => x.Sku == ...)` to look for one that matches.")]
+    [InlineData("c.Array.sku == \"A\"", 8, "`c.Array` is a list. Use `c.Array[0].Sku` for")]
+    [InlineData("c.Sequence.Skuu == \"A\"", 11, "`c.Sequence` is a list. Use `c.Sequence.First().Sku` for")]
+    [InlineData("c.List.Sku.StartsWith(\"A\")", 7, "`c.List` is a list. Use `c.List[0].Sku` for")]
+    [InlineData("c.List.Any(x => x.Parts.Sku == \"A\")", 24, "`x.Parts` is a list. Use `x.Parts[0].Sku` for its first item, or `x.Parts.Any(i => i.Sku == ...)` to")]
+    [InlineData("c.List.Any(l => l.Parts.Where(p => p.Sku == null).Sku == null)", 50, "`l.Parts.Where(p => p.Sku == null)` is a list.")]
+    [InlineData("c.Date.Year > 1", 7, "`c.Date` may be null. Check `c.Date != null`, then use `c.Date.Value.Year`.")]
+    [InlineData("c.Date.AddDays(1) > c.Date", 7, "`c.Date` may be null. Check `c.Date != null`, then use `c.Date.Value.AddDays(...)`.")]
+    [InlineData("c.Name.length() > 1", 7, "`Length` is not a method, so leave out the parentheses: `c.Name.Length`.")]
+    [InlineData("c[\"Name\"] == \"A\"", 1, "Use `c.Name`.")]
+    [InlineData("c.List.Any(l => l[\"Sku\"] == \"A\")", 17, "Use `l.Sku`.")]
+    [InlineData("c[Name] == \"A\"", 1, "Use `c.Name`.")]
+    [InlineData("c.Size[0] > 1", 6, "`[ ]` is for lists and dictionaries, and `c.Size` is of type Int32.")]
+    [InlineData("c.List[\"0\"].Sku == \"A\"", 6, "The index is a number, so leave out the quotes: `c.List[0]`.")]
+    [InlineData("c.Array[\"0\"].Sku == \"A\"", 7, "The index is a number, so leave out the quotes: `c.Array[0]`.")]
+    [InlineData("c.List[\"A\"].Sku == \"A\"", 6, "The index must be a whole number, as in `c.List[0]`. To find an item by its content, use `c.List.First(x => ...)`.")]
+    [InlineData("c.List[0, 1].Sku == \"A\"", 6, "`c.List` takes a single index, as in `c.List[0]`.")]
+    [InlineData("c.Sequence[2].Sku == \"A\"", 10, "The items of `c.Sequence` have no index. Use `c.Sequence.Skip(2).First()`.")]
+    [InlineData("c.Tags[region] == \"EU\"", 7, "A key that is text needs quotes: `c.Tags[\"region\"]`.")]
+    [InlineData("c.Tags['region'] == \"EU\"", 7, "Text needs double quotes: `\"region\"`.")]
+    [InlineData("c.Tags[0] == \"EU\"", 6, "The keys of `c.Tags` are text: `c.Tags[\"0\"]`.")]
+    [InlineData("c.ById[\"1\"].Sku == \"A\"", 6, "The keys of `c.ById` are numbers, so leave out the quotes: `c.ById[1]`.")]
+    [InlineData("c.List.0.Sku == \"A\"", 7, "Use `c.List[0]`.")]
+    [InlineData("c.Tags.0 == \"A\"", 7, "Use `c.Tags[\"0\"]`.")]
+    [InlineData("c.List.[0].Sku == \"A\"", 6, "There must be no `.` before `[`.")]
+    [InlineData("c.List?[0].Sku == \"A\"", 6, "`?[` is not supported. Put `np(...)` around the whole path instead.")]
+    [InlineData("c.List[].Sku == \"A\"", 6, "The index is missing between `[` and `]`.")]
+    [InlineData("c.List[0.Sku == \"A\"", 6, "This `[` has no matching `]`.")]
+    [InlineData("c.List[0]Sku == \"A\"", 9, "There must be a `.` between `]` and a name.")]
+    [InlineData("c..Name == \"A\"", 1, "There is a `.` too many.")]
+    [InlineData("c.Name. == \"A\"", 6, "There must be a name after this `.`.")]
+    [InlineData("row[\"Total\"] > 1", 0, "The type of `row[\"Total\"]` is not known in advance. Convert it first: `int(row[\"Total\"])`.")]
+    [InlineData("row[\"a > b\"] != null && 1.5 < row.Total", 30, "The type of `row.Total` is not known in advance. Convert it first: `double(row.Total)`.")]
+    [InlineData("c.List.Any(l => l.Tags.Count < row[\"Total\"])", 31, "The type of `row[\"Total\"]` is not known in advance. Convert it first: `int(row[\"Total\"])`.")]
+    [InlineData("row[\"A\"] == row[\"B\"] && row[\"C\"] == true", 24, "The type of `row[\"C\"]` is not known in advance. Convert it first: `bool(row[\"C\"])`.")]
+    [InlineData("row[\"Paid\"]", 0, "The type of `row[\"Paid\"]` is not known in advance. Convert it first: `bool(row[\"Paid\"])`.")]
+    [InlineData("json.total > 1", 5, Json)]
+    [InlineData("json[\"total\"] > 1", 4, Json)]
+    [InlineData("c.Size == \"[] .. .0\"", null, null)] // what is in quotes is not code
+    [InlineData("c.Size > > 1", 9, null)]
+    public void Wrong_access_is_explained(string expression, int? position, string hint)
+    {
+        RuleInput[] inputs = [RuleInput.OfType("c", typeof(Catalog)), RuleInput.OfType("row", typeof(Dictionary<string, object>)), RuleInput.OfType("json", typeof(JsonElement))];
+
+        var error = new RuleEngine().CheckExpression<bool>(expression, inputs);
+
+        Assert.Equal(position, error.Position);
+        Assert.Null(error.Suggestion);
+        if (hint == null) Assert.Null(error.Hint);
+        else Assert.StartsWith(hint, error.Hint);
+        if (hint != null) Assert.EndsWith(" " + error.Hint, error.Message);
+    }
+
+    [Theory]
+    [InlineData("c.List.Length > 1", "Count")]
+    [InlineData("c.List.Any(l => l.Tags.Length > 1)", "Count")]
+    [InlineData("c.Array.Count > 1", "Length")]
+    [InlineData("c.Sequence.size > 1", "Count()")]
+    [InlineData("json.GetPropertyy(\"a\") == null", "GetProperty")]
+    public void A_wrong_name_is_a_suggestion_rather_than_a_hint(string expression, string suggestion)
+    {
+        var error = new RuleEngine().CheckExpression<bool>(expression, RuleInput.OfType("c", typeof(Catalog)), RuleInput.OfType("json", typeof(JsonElement)));
+        Assert.Equal((suggestion, null), (error.Suggestion, error.Hint));
+    }
+
+    /// <summary>Hints are of no use if what they say does not work.</summary>
+    [Theory]
+    [InlineData("c.List[0].Sku == \"A\" && c.List.Any(x => x.Sku == \"A\") && c.Array[0].Sku == \"A\"")]
+    [InlineData("c.Sequence.First().Sku == \"A\" && c.Sequence.Skip(0).First().Sku == \"A\" && c.List.First(x => x.Sku == \"A\") != null")]
+    [InlineData("c.Date.Value.Year == 2024 && c.Name.Length == 1 && c.Tags[\"0\"] == \"EU\" && c.ById[1].Sku == \"A\" && np(c.List[0].Sku) == \"A\"")]
+    [InlineData("int(row[\"Int32\"]) == 1 && long(row[\"Int64\"]) == 1 && decimal(row[\"Decimal\"]) == 1 && double(row[\"Double\"]) == 1 && float(row[\"Single\"]) == 1")]
+    [InlineData("bool(row[\"Boolean\"]) && string(row[\"String\"]) == \"A\" && DateTime(row[\"DateTime\"]) == c.Date && TimeSpan(row[\"TimeSpan\"]) == TimeSpan(row[\"TimeSpan\"])")]
+    [InlineData("Guid(row[\"Guid\"]) == Guid(row[\"Guid\"]) && DateTimeOffset(row[\"DateTimeOffset\"]) == DateTimeOffset(row[\"DateTimeOffset\"])")]
+    [InlineData("json.GetProperty(\"total\").GetDecimal() == 5")]
+    public void What_hints_say_works(string expression)
+    {
+        var line = new Line { Sku = "A" };
+        var date = new DateTime(2024, 3, 9);
+        var catalog = new Catalog { Array = [line], List = [line], Sequence = [line], Tags = new() { ["0"] = "EU" }, ById = new() { [1] = line }, Date = date, Name = "A" };
+        var row = new object[] { 1, 1L, 1m, 1d, 1f, true, new string('A', 1), date, TimeSpan.Zero, Guid.Empty, new DateTimeOffset(date) }.ToDictionary(v => v.GetType().Name);
+        Assert.True(new RuleEngine().EvaluateExpression<bool>(expression, ("c", catalog), ("row", row), ("json", JsonDocument.Parse("{\"total\":5}").RootElement)));
+    }
+
+    [Fact]
+    public void A_hint_avoids_the_names_of_inputs()
+    {
+        var error = new RuleEngine().CheckExpression<bool>("c.List.Sku == null", RuleInput.OfType("c", typeof(Catalog)), RuleInput.OfType("X", typeof(int)));
+        Assert.Contains("c.List.Any(i => i.Sku == ...)", error.Hint);
+    }
+
+    [Fact]
+    public void A_table_cell_has_the_hint_too()
+    {
+        var table = new DecisionTable { Inputs = ["c.List"], Outputs = ["A"], Rows = [new DecisionRow(null, ["_.Sku == \"A\""], ["c[\"Name\"]"])] };
+        var errors = table.Validate(RuleInput.OfType("c", typeof(Catalog))).Cast<DecisionCellException>().ToList();
+        Assert.StartsWith("`c.List` is a list. Use `c.List[0].Sku`", errors[0].Hint);
+        Assert.EndsWith(errors[0].Hint, errors[0].Message);
+    }
+
+    [Fact]
+    public void Large_invalid_expressions_are_analyzed_in_reasonable_time()
+    {
+        var nested = string.Concat(Enumerable.Range(0, 30).Select(i => (i == 0 ? "c.List" : $"l{i - 1}.Parts") + $".Any(l{i} => ")) + "l29.Parts.Sku == null" + new string(')', 30);
+        var flat = string.Join(" && ", Enumerable.Repeat("row[\"A\"] != null", 500)) + " && row[\"B\"] > 1";
+        RuleInput[] inputs = [RuleInput.OfType("c", typeof(Catalog)), RuleInput.OfType("row", typeof(Dictionary<string, object>))];
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+
+        Assert.StartsWith("`l29.Parts` is a list.", new RuleEngine().CheckExpression<bool>(nested, inputs).Hint);
+        Assert.Contains("int(row[\"B\"])", new RuleEngine().CheckExpression<bool>(flat, inputs).Hint);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), watch.Elapsed.ToString());
     }
 
     [Theory]

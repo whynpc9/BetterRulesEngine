@@ -157,6 +157,10 @@ dotnet run -c Release --project benchmark/BetterRulesEngine.Benchmarks -- --filt
 
 The first run is dominated by parsing and compiling expressions; call `Validate` at startup to warm up rules in parallel (2,000 distinct rules warm up in ~0.35 s vs 1.5 s single-threaded).
 
+## Known Limitations
+
+**Avoid untyped values in expressions** (`object`, `Dictionary<string, object>`, `ExpandoObject`): comparing one with text, or misspelling an `ExpandoObject` member, can give a wrong result instead of an error, as in `microsoft/RulesEngine`. Use classes or a `RowSchema`. See [Known Limitations & Design Choices](https://github.com/whynpc9/BetterRulesEngine/blob/main/docs/validation-and-tooling.md#known-limitations--design-choices).
+
 ## Security Notice
 
 **Rule authors must be trusted.** Expressions can invoke methods on input objects, registered types (or `[DynamicLinqType]` types), and built-in primitives such as `Math`, including methods with side effects, and execution time/memory is not sandboxed. Do not execute untrusted rules submitted by end users. See the [Production & Security Guide](https://github.com/whynpc9/BetterRulesEngine/blob/main/docs/validation-and-tooling.md#security-and-trust-model) for hardening options.

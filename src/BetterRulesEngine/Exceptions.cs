@@ -71,11 +71,13 @@ namespace BetterRulesEngine
         private RuleExpressionException(string expression, Exception inner, ExpressionParseException? details)
             : base($"Exception while parsing expression `{expression}` - {inner.Message}" +
                    (details?.Position == null ? "" : $" (at position {details.Position}).") +
-                   (details?.Suggestion == null ? "" : $" Did you mean `{details.Suggestion}`?"), inner)
+                   (details?.Suggestion == null ? "" : $" Did you mean `{details.Suggestion}`?") +
+                   (details?.Hint == null ? "" : " " + details.Hint), inner)
         {
             Expression = expression;
             Position = details?.Position;
             Suggestion = details?.Suggestion;
+            Hint = details?.Hint;
         }
 
         public string Expression { get; }
@@ -85,6 +87,9 @@ namespace BetterRulesEngine
 
         /// <summary>The name that was probably meant, if there is a likely one.</summary>
         public string? Suggestion { get; }
+
+        /// <summary>What to write instead, if a different name is not enough and it is known.</summary>
+        public string? Hint { get; }
 
         private static ExpressionParseException? FindDetails(Exception? exception)
         {
@@ -104,6 +109,7 @@ namespace BetterRulesEngine
             Column = column;
             IsOutput = isOutput;
             Suggestion = (inner as RuleExpressionException)?.Suggestion;
+            Hint = (inner as RuleExpressionException)?.Hint;
         }
 
         /// <summary>The row's position from 1, or null if the input column itself is invalid.</summary>
@@ -116,6 +122,9 @@ namespace BetterRulesEngine
 
         /// <summary>The name that was probably meant, if there is a likely one.</summary>
         public string? Suggestion { get; }
+
+        /// <summary>What to write instead, if a different name is not enough and it is known.</summary>
+        public string? Hint { get; }
     }
 
     /// <summary>A workflow definition is structurally invalid. Lists every problem found.</summary>
