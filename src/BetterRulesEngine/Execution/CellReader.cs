@@ -172,8 +172,8 @@ namespace BetterRulesEngine
             }
 
             if (type == typeof(decimal)) return AroundNumbers(values.Select(v => (decimal)v), decimal.MinValue, decimal.MaxValue, false).Cast<object>().ToList();
-            if (type == typeof(double)) return AroundDoubles(values, v => v);
-            if (type == typeof(float)) return AroundDoubles(values, v => (float)v).Select(v => (object)(float)(double)v).ToList();
+            if (type == typeof(double)) return AroundDoubles(values, v => v, double.MaxValue);
+            if (type == typeof(float)) return AroundDoubles(values, v => (float)v, float.MaxValue)?.Select(v => (object)(float)(double)v).ToList();
             if (type == typeof(DateTime)) return AroundTicks(values.Select(v => ((DateTime)v).Ticks), t => new DateTime(t));
             if (type == typeof(DateTimeOffset)) return AroundTicks(values.Select(v => ((DateTimeOffset)v).UtcTicks), t => new DateTimeOffset(t, TimeSpan.Zero));
             if (type == typeof(TimeSpan)) return AroundNumbers(values.Select(v => (decimal)((TimeSpan)v).Ticks), long.MinValue, long.MaxValue, true).Select(v => (object)new TimeSpan((long)v)).ToList();
@@ -224,27 +224,32 @@ namespace BetterRulesEngine
         private static List<object> AroundTicks(IEnumerable<long> ticks, Func<long, object> create) =>
             AroundNumbers(ticks.Select(t => (decimal)t), DateTime.MinValue.Ticks, DateTime.MaxValue.Ticks, true).Select(v => create((long)v)).ToList();
 
-        private static List<object>? AroundDoubles(IReadOnlyCollection<object> values, Func<double, double> round)
+        private static List<object>? AroundDoubles(IReadOnlyCollection<object> values, Func<double, double> convert, double max)
         {
             var points = values.Select(v => Convert.ToDouble(v, null)).Distinct().OrderBy(v => v).ToList();
             if (points.Any(p => double.IsNaN(p) || double.IsInfinity(p))) return null;
             if (points.Count == 0) return new List<object> { 0d };
             var result = new List<object>();
-            Add(points[0] - Math.Max(1, Math.Abs(points[0])), double.NegativeInfinity, points[0]);
+            var below = Round(points[0] - Math.Max(1, Math.Abs(points[0])));
+            result.Add(below < points[0] ? below : double.NegativeInfinity);
             for (var i = 0; i < points.Count; i++)
             {
-                if (i > 0) Add(points[i - 1] / 2 + points[i] / 2, points[i - 1], points[i]);
-                if (round(points[i]) == points[i]) result.Add(points[i]);
+                if (i > 0)
+                {
+                    var middle = Round(points[i - 1] / 2 + points[i] / 2);
+                    if (middle > points[i - 1] && middle < points[i]) result.Add(middle);
+                }
+
+                if (Round(points[i]) == points[i]) result.Add(points[i]);
             }
 
-            Add(points[points.Count - 1] + Math.Max(1, Math.Abs(points[points.Count - 1])), points[points.Count - 1], double.PositiveInfinity);
+            var last = points[points.Count - 1];
+            var above = Round(last + Math.Max(1, Math.Abs(last)));
+            result.Add(above > last ? above : double.PositiveInfinity);
             return result;
 
-            void Add(double value, double above, double below)
-            {
-                value = round(value);
-                if (value > above && value < below) result.Add(value);
-            }
+            // The nearest finite value of the column's type.
+            double Round(double value) => Math.Max(-max, Math.Min(max, convert(value)));
         }
 
         private static List<object> AroundText(IReadOnlyCollection<object> values)

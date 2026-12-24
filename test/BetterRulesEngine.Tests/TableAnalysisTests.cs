@@ -92,6 +92,17 @@ public class TableAnalysisTests
     }
 
     [Fact]
+    public void Numbers_near_the_limits_of_their_type_are_not_overlooked()
+    {
+        foreach (var cell in new[] { "> 1e308", "< -1e308", "> 1e-300", "> 1.7976931348623157e308" }) Assert.DoesNotContain(AnalyzeColumn<double>(HitPolicy.Unique, null, cell), f => !f.StartsWith("Gap"));
+        foreach (var cell in new[] { "> 3e38", "< -3e38", "(1e30..1e300)", "> 1e300" }) Assert.DoesNotContain(AnalyzeColumn<float>(HitPolicy.Unique, null, cell), f => !f.StartsWith("Gap"));
+        Assert.Empty(AnalyzeColumn<double>(HitPolicy.Unique, null, "<= 1e308", "> 1e308"));
+        Assert.Single(AnalyzeColumn<double>(HitPolicy.Unique, null, "<= 1e308"), f => f.StartsWith("Gap"));
+        Assert.Empty(AnalyzeColumn<decimal>(HitPolicy.Unique, null, "< decimal.MaxValue", "decimal.MaxValue"));
+        Assert.Single(AnalyzeColumn<ulong>(HitPolicy.Unique, null, "> 18446744073709551614"));
+    }
+
+    [Fact]
     public void Conditions_on_the_column_may_be_written_in_any_way()
     {
         Assert.Empty(AnalyzeColumn<int>(HitPolicy.Unique, null, "_ > 5 && !(_ >= 2 * 5)", "5 >= _", "[10..20), 20", "_ > 20 ? true : false"));
