@@ -69,6 +69,7 @@ BetterRulesEngine 内置了与 `microsoft/RulesEngine` 兼容的两个动作：
 - `InputFilter` *（可选）*：需要透传的输入/参数名称列表；省略时透传当前作用域内的全部输入与参数。
 - `AdditionalInputs` *（可选）*：附加的 `{ "Name", "Expression" }` 列表，会在当前规则作用域内求值并传给目标规则。
 - **安全与错误处理：** 链式调用深度上限为 **64 层**（防止互相触发造成栈溢出），且被链式调用规则中的任何错误都会作为动作错误向上传播，而不会被静默忽略。
+- **运行期间的更新：** 即使中途调用了 `AddOrUpdateWorkflow` 或 `RemoveWorkflow`，被链式调用的规则也与触发它的规则来自同一份定义。参见[在规则运行期间更改工作流](validation-and-tooling.md#在规则运行期间更改工作流)。
 
 ## 编写自定义动作
 

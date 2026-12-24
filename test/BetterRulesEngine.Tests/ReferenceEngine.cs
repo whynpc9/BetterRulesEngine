@@ -7,7 +7,7 @@ using ReWorkflow = RulesEngine.Models.Workflow;
 
 namespace BetterRulesEngine.Tests;
 
-/// <summary>Runs the same configuration through microsoft/RulesEngine 6.0.0 and through ours, and compares.</summary>
+/// <summary>Runs the same configuration through microsoft/RulesEngine and through ours, and compares.</summary>
 internal static class ReferenceEngine
 {
     public static ReSettings Settings(RulesEngine.Models.NestedRuleExecutionMode mode = RulesEngine.Models.NestedRuleExecutionMode.All)
@@ -61,11 +61,19 @@ internal static class ReferenceEngine
 
             // RulesEngine reports errors and business messages through the same property.
             if (a.Status == RuleStatus.Faulted) Assert.False(string.IsNullOrEmpty(e.ExceptionMessage), context);
-            else if (topLevel && a.ErrorMessage != null) Assert.Equal(e.ExceptionMessage, a.ErrorMessage);
+            else if (topLevel && a.ErrorMessage != null) Assert.Equal(e.ExceptionMessage, AsReference(a.ErrorMessage));
             else Assert.True(string.IsNullOrEmpty(e.ExceptionMessage), context);
             Compare(e.ChildResults, a.Children, false);
         }
     }
+
+    /// <summary>The only known difference between the versions: 6.0.0 drops the $ of a placeholder whose member it cannot find.</summary>
+    private static string AsReference(string errorMessage) =>
+#if REFERENCE_6_0_0
+        Regex.Replace(errorMessage, @"\$(?=\(\w+\.)", "");
+#else
+        errorMessage;
+#endif
 
     /// <summary>A typical custom action for messages: every {...} is an expression, split at ':'.</summary>
     private sealed class TemplateAction(RuleExpressionParser parser) : ActionBase

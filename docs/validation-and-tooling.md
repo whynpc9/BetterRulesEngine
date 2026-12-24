@@ -251,7 +251,10 @@ Exception? original = error.InnerException; // NullReferenceException
 - **No cost until something fails.** The failed expression is then evaluated once more, step by step, so **methods it calls run again**. A failure takes about twice as long as without the explanation.
 - **No guessing.** If the second run does not fail in the same way, `Failure` is `null` and the message is that of the original exception. The same goes for custom languages that assign variables or loop, and for expressions that timed out or were canceled.
 - **Data stays out of the explanation.** It names what was read but adds no values. `Failure.Values` holds the data itself, so take care before you log it.
-- Set `RuleEngineOptions.ExplainErrors = false` to turn this off.
+- Set `RuleEngineOptions.ExplainErrors = false` to turn this off. Every method is then called only as often as the expressions say, whether they fail or not. Choose this if a method has side effects or is expensive.
+- **Only what failed runs again.** Rules, guards and params that were skipped or not reached are never run for the sake of an explanation.
+
+Even without a failure, an expression is not a guarantee of a single call: a range cell such as `[1..10)` in a decision table reads its input column twice. Methods used in rules are best free of side effects.
 
 ## Warm-Up & Caching Best Practices
 
@@ -261,6 +264,18 @@ Exception? original = error.InnerException; // NullReferenceException
   - Use `RuleInput.Of<T>` when an input may be `null` or have varying concrete collection types (`List<T>`, `T[]`, LINQ iterators).
   - Use `RowSchema` instead of `ExpandoObject` for `DataRow` and dictionaries with nullable columns. If `DataRow` columns are not known in advance, `AddDataRowAdapter()` shares compiled plans across tables with identical columns.
 - **Bounded memory:** `RuleEngineOptions.MaxCachedExpressions` (default `4096`) bounds per-engine caches for ad-hoc expressions and distinct input shapes so dynamically generated expressions cannot leak unbounded memory.
+
+## Changing Workflows While Rules Run
+
+`AddWorkflow`, `AddOrUpdateWorkflow`, `RemoveWorkflow` and `ClearWorkflows` are safe to call at any time, and each takes effect as a whole. An execution keeps the definitions it started with, including those of injected workflows and of rules chained with `EvaluateRule`. The next execution sees the new ones.
+
+Two things are outside of that guarantee: a custom action that calls `context.Engine`, and several calls of your own that belong together. If those need one consistent set of definitions, or if you want to check new definitions before anyone uses them, build a new engine and swap it:
+
+```csharp
+var next = RuleEngine.FromJson(json, options);
+var errors = next.Validate("Discount", RuleInput.OfType("order", typeof(Order))); // also warms it up
+if (errors.Count == 0) _engine = next; // a volatile field; callers read it once per request
+```
 
 ## Known Limitations & Design Choices
 

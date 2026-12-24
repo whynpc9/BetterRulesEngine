@@ -6,6 +6,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>disable</Nullable>
     <IsPackable>false</IsPackable>
+    <!-- The version of the original engine to compare with. -->
+    <ReferenceVersion Condition="'$(ReferenceVersion)' == ''">6.0.1</ReferenceVersion>
+    <DefineConstants Condition="'$(ReferenceVersion)' == '6.0.0'">$(DefineConstants);REFERENCE_6_0_0</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <Using Include="Xunit" />
@@ -15,7 +18,7 @@
     <PackageReference Include="xunit" Version="2.9.2" />
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
     <!-- The original engine: the reference the compatibility tests compare against. -->
-    <PackageReference Include="RulesEngine" Version="6.0.1" />
+    <PackageReference Include="RulesEngine" Version="$(ReferenceVersion)" />
   </ItemGroup>
   <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
     <!-- The types that newer C# syntax needs. -->
