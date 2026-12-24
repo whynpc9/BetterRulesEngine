@@ -206,7 +206,7 @@ foreach (TableFinding finding in analysis.Findings)
 Unreachable: Row 4 `Late` is never reached, as Row 2 `Bulky` already matches everything it does.
 Overlap: Row 1 `Small` and Row 2 `Bulky` both match when `order.Total` is 100.
 Gap: No row matches when `order.Total` is 200 and `order.Country` is "NL".
-Inconclusive: Input `order.Number`: cell `_.StartsWith("N")` of Row 3 `North` is not a comparison with fixed values, so not everything about it can be found.
+Inconclusive: Input `order.Number`: cell `_.StartsWith("N")` of Row 3 `North` is not a valid comparison with fixed values, so not everything about it can be found.
 ```
 
 | `Kind` | 含义 |
@@ -217,7 +217,7 @@ Inconclusive: Input `order.Number`: cell `_.StartsWith("N")` of Row 3 `North` is
 | `Inconclusive` | 有内容无法分析。其他发现仍然正确，但可能还有遗漏。此时 `analysis.IsConclusive` 为 `false`。 |
 
 - **可分析的单元格：** 使用固定值的比较、区间、列表与通配，以及由此类比较组成的 `_` 条件，例如 `_ > 5 && _ < 10`。不包括对该列调用方法（`_.StartsWith("N")`），也不包括引用其他输入或参数（`> limit`）。
-- **可分析的输入：** 数值、`bool`、枚举（`[Flags]` 除外）、文本（使用 `==` 或 `!=` 比较）、`DateTime`、`DateTimeOffset` 与 `TimeSpan`，以及它们的可空形式。不考虑 `NaN`。
+- **可分析的输入：** 数值、`bool`、枚举、文本（使用 `==` 或 `!=` 比较）、`DateTime`、`DateTimeOffset` 与 `TimeSpan`，以及它们的可空形式。不考虑 `NaN`。没有名称的枚举值（如 `(OrderStatus)99`）不会被报告为空缺，但用于兜底这类值的行也不会被视为无法到达。
 - **由单元格自身判定。** 单元格照常编译，并在它们提到的值以及每两个相邻值之间的一个值上试算，因此分析对类型、`null` 与精度的处理和 `EvaluateTable` 完全一致。例如对于 `decimal`，`[0..99.99]` 与 `[100..200]` 之间存在空缺；而对于 `int`，`[0..99]` 与 `[100..200]` 之间没有空缺。
 - **各输入被视为相互独立。** 如果实际并非如此（例如 `order.Total` 与 `order.Total * 2`），某些发现涉及的值可能永远不会同时出现。
 - 每种发现最多列出 100 条；对于非常大的表，查找会提前停止。这两种情况都会报告为 `Inconclusive`。

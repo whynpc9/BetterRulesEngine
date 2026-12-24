@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Linq.Expressions;
 
 namespace BetterRulesEngine
 {
@@ -183,11 +184,11 @@ namespace BetterRulesEngine
             foreach (var column in _columns)
             {
                 var any = new RowSet(_rows.Length);
-                foreach (var rows in column.Upper) any.UnionWith(rows);
+                foreach (var value in column.Expected) any.UnionWith(column.Upper[value]);
                 possible.IntersectWith(any);
             }
 
-            var search = new Search(_columns, _rows.Length, c => c.Upper, _columns.Select(c => Enumerable.Range(0, c.Count).ToArray()).ToArray(), MaxWork);
+            var search = new Search(_columns, _rows.Length, c => c.Upper, _columns.Select(c => c.Expected).ToArray(), MaxWork);
             search.IsCovered(all, path =>
             {
                 var gap = Widen(path, possible);
@@ -309,16 +310,20 @@ namespace BetterRulesEngine
                 Values = kept.Select(v => Values[v]).ToArray();
                 Lower = kept.Select(v => Lower[v]).ToArray();
                 Upper = kept.Select(v => Upper[v]).ToArray();
+                Expected = Enumerable.Range(0, Count).Where(v => !ColumnValues.IsUnnamed(Values[v])).ToArray();
                 if (unknown.Count == 0) return;
                 var which = unknown.Count == 1 ? "it" : $"rows {string.Join(", ", unknown.Take(10).Select(r => rows[r].Number))}{(unknown.Count > 10 ? ", ..." : "")}";
                 Problem = new TableFinding(TableFindingKind.Inconclusive, problem == null
-                    ? $"Input `{text}`: cell `{cell}` of {DecisionTableRules.Label(rows[unknown[0]].Name, rows[unknown[0]].Number)} is not a comparison with fixed values, so not everything about {which} can be found."
+                    ? $"Input `{text}`: cell `{cell}` of {DecisionTableRules.Label(rows[unknown[0]].Name, rows[unknown[0]].Number)} is not a valid comparison with fixed values, so not everything about {which} can be found."
                     : $"Input `{text}` cannot be analyzed: {problem}", unknown.Select(r => rows[r].Number).ToArray(), text);
             }
 
             public string Text { get; }
             public object?[] Values { get; private set; }
             public int Count => Values.Length;
+
+            /// <summary>The values that a row is expected for. Others are possible, so a row for them is not a mistake either.</summary>
+            public int[] Expected { get; }
 
             /// <summary>By value, the rows that match it for certain.</summary>
             public RowSet[] Lower { get; private set; } = null!;
@@ -334,48 +339,50 @@ namespace BetterRulesEngine
             public bool IsWithin(int inner, int outer) => Array.TrueForAll(Lower, m => !m.Contains(inner) || m.Contains(outer));
 
             /// <summary>Reads the cells and chooses the values. Returns why that is not possible, or null.</summary>
-            private string? Prepare(System.Linq.Expressions.Expression input, ExpressionScope scope, RuleEngineOptions options, RowNode[] rows, int[] indexes, string? domain)
+            private string? Prepare(Expression input, ExpressionScope scope, RuleEngineOptions options, RowNode[] rows, int[] indexes, string? domain)
             {
                 var type = input.Type;
                 var underlying = Nullable.GetUnderlyingType(type) ?? type;
-                var listed = ColumnValues.List(underlying);
-                if (listed == null && ColumnValues.Around(underlying, Array.Empty<object>()) == null)
+                if (ColumnValues.Around(underlying, Array.Empty<object>()) == null)
                 {
                     return $"values of type {ExpressionPrinter.TypeName(underlying)} are not supported.";
                 }
 
                 var slot = new Slot(Name, type, 0);
                 var cellScope = new ExpressionScope(options, scope.Language, scope.Types, scope.Slots.Append(slot).ToList());
-                var reader = new CellReader(slot.Parameter, listed != null);
+                var reader = new CellReader(slot.Parameter);
                 Func<object?[], bool>? isPossible = null;
                 if (!DecisionTableRules.IsEmpty(domain))
                 {
-                    var condition = DecisionTableRules.ToCondition(Name, domain!, out var problem);
-                    isPossible = problem == null ? Compile(condition!) : null;
+                    DecisionTableRules.ToCondition(Name, domain!, out var problem);
+                    isPossible = problem == null ? Compile(domain!) : null;
                     if (isPossible == null) return problem ?? $"`{domain}` is not a valid comparison with fixed values.";
                 }
 
                 foreach (var cell in rows.SelectMany(r => indexes.Select(i => r.When[i])))
                 {
                     if (DecisionTableRules.IsEmpty(cell) || _conditions.ContainsKey(cell)) continue;
-                    _conditions[cell] = Compile(DecisionTableRules.ToCondition(Name, cell, out _)!);
+                    _conditions[cell] = Compile(cell);
                 }
 
-                var values = (listed ?? (IEnumerable<object?>?)ColumnValues.Around(underlying, reader.Values))?.ToList();
+                var values = ((IEnumerable<object?>?)ColumnValues.Around(underlying, reader.Values))?.ToList();
                 if (values == null) return "it is compared with a number that is not finite.";
                 if (!type.IsValueType || type != underlying) values.Add(null);
-                if (input is System.Linq.Expressions.ConstantExpression constant) values = new List<object?> { constant.Value }; // such as true, for free conditions
+                if (input is ConstantExpression constant) values = new List<object?> { constant.Value }; // such as true, for free conditions
                 if (isPossible != null) values = values.Where(v => isPossible(new[] { v })).ToList();
                 if (values.Count == 0) return "it allows no value.";
                 if ((long)values.Count * rows.Length > MaxCells) return "it has too many different cells.";
                 Values = values.ToArray();
                 return null;
 
-                Func<object?[], bool>? Compile(string condition)
+                Func<object?[], bool>? Compile(string cell)
                 {
                     try
                     {
-                        var body = cellScope.Parse(condition, typeof(bool));
+                        // One more name can change what others mean, so make sure that this is what the engine evaluates.
+                        var body = cellScope.Parse(DecisionTableRules.ToCondition(Name, cell, out _), typeof(bool));
+                        var original = scope.Parse(DecisionTableRules.ToCondition(Text, cell, out _), typeof(bool));
+                        if (new Replacer(slot.Parameter, input).Visit(body)!.ToString() != original.ToString()) return null;
                         return reader.TryRead(body) ? FrameLambda.Compile<bool>(body, new[] { slot }, options.ExpressionCompiler) : null;
                     }
                     catch (RuleExpressionException)
@@ -436,6 +443,20 @@ namespace BetterRulesEngine
                     }
                 }
             }
+        }
+
+        private sealed class Replacer : ExpressionVisitor
+        {
+            private readonly ParameterExpression _parameter;
+            private readonly Expression _value;
+
+            public Replacer(ParameterExpression parameter, Expression value)
+            {
+                _parameter = parameter;
+                _value = value;
+            }
+
+            protected override Expression VisitParameter(ParameterExpression node) => node == _parameter ? _value : node;
         }
 
         /// <summary>Checks whether some rows together match every combination of values, one column after the other.</summary>

@@ -103,6 +103,38 @@ public class TableAnalysisTests
     }
 
     [Fact]
+    public void Enum_values_without_a_name_can_be_reached_but_need_no_row()
+    {
+        string[] named = ["\"Draft\"", "\"Paid\"", "\"Closed\""];
+        Assert.Empty(AnalyzeColumn<OrderStatus>(HitPolicy.First, null, named));
+        Assert.Empty(AnalyzeColumn<OrderStatus>(HitPolicy.First, null, [.. named, ""]));
+        Assert.Empty(AnalyzeColumn<OrderStatus>(HitPolicy.Unique, null, [.. named, "_ != OrderStatus.Draft && _ != OrderStatus.Paid && _ != OrderStatus.Closed"]));
+        Assert.Equal(["Unreachable: Row 4 is never reached, as the rows above it already match everything it does."],
+            AnalyzeColumn<OrderStatus>(HitPolicy.First, string.Join(", ", named), [.. named, ""]));
+
+        Assert.Empty(AnalyzeColumn<Sparse>(HitPolicy.Unique, null, "Sparse.A", "Sparse.B", "_ > Sparse.A && _ < Sparse.B"));
+        Assert.Equal(["Overlap: Row 3 and Row 4 both match when `x` is 1."],
+            AnalyzeColumn<Sparse>(HitPolicy.Unique, null, "Sparse.A", "Sparse.B", "_ > Sparse.A && _ < Sparse.B", "_ != Sparse.A && _ != Sparse.B && _ < Sparse.B"));
+        // A combination of flags is as good as one of them.
+        Assert.Equal(["Gap: No row matches when `x` is Gift, Fragile."], AnalyzeColumn<Marks>(HitPolicy.Unique, ">= Marks.None, <= Marks.Heavy", "<= Marks.Fragile", ">= Marks.Heavy"));
+    }
+
+    public enum Sparse { A = 0, B = 2 }
+
+    [Flags]
+    public enum Marks { None = 0, Gift = 1, Fragile = 2, Heavy = 4 }
+
+    [Fact]
+    public void A_cell_the_engine_rejects_or_reads_differently_is_not_analyzed()
+    {
+        // With this as the only input, the parser takes DateTime(...) for a method of its type.
+        var table = Table(HitPolicy.Unique, ["x"], [">= DateTime(2024, 1, 1)"], [">= DateTime(2024, 1, 1)"]);
+        var only = RuleInput.OfType("x", typeof(DateTimeOffset));
+        Assert.NotEmpty(table.Validate(only));
+        Assert.Equal(TableFindingKind.Inconclusive, Assert.Single(table.Analyze(only).Findings).Kind);
+    }
+
+    [Fact]
     public void Conditions_on_the_column_may_be_written_in_any_way()
     {
         Assert.Empty(AnalyzeColumn<int>(HitPolicy.Unique, null, "_ > 5 && !(_ >= 2 * 5)", "5 >= _", "[10..20), 20", "_ > 20 ? true : false"));
@@ -122,7 +154,7 @@ public class TableAnalysisTests
             var analysis = Table(policy, ["text"], ["\"A\""], [cell], ["\"A\""]).Analyze(RuleInput.OfType("text", typeof(string)), RuleInput.OfType("other", typeof(string)));
             Assert.False(analysis.IsConclusive);
             var inconclusive = Assert.Single(analysis.Findings, f => f.Kind == TableFindingKind.Inconclusive);
-            Assert.Equal($"Input `text`: cell `{cell}` of Row 2 is not a comparison with fixed values, so not everything about it can be found.", inconclusive.Message);
+            Assert.Equal($"Input `text`: cell `{cell}` of Row 2 is not a valid comparison with fixed values, so not everything about it can be found.", inconclusive.Message);
             Assert.Equal(("text", 2), (inconclusive.Column, inconclusive.RowNumbers.Single()));
             // What is known without the cell is still found, and there is no gap, as the cell might match the rest.
             var kind = policy == HitPolicy.First ? TableFindingKind.Unreachable : TableFindingKind.Overlap;

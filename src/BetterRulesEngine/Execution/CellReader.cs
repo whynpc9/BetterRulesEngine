@@ -15,15 +15,9 @@ namespace BetterRulesEngine
         private static readonly HashSet<Type> ValueTypes = new HashSet<Type> { typeof(decimal), typeof(DateTime), typeof(DateTimeOffset), typeof(TimeSpan) };
 
         private readonly ParameterExpression _column;
-        private readonly bool _isListed;
 
         /// <param name="column">Stands for the value of the column.</param>
-        /// <param name="isListed">Whether every value of the column's type will be tried, so that where the outcome changes does not matter.</param>
-        public CellReader(ParameterExpression column, bool isListed)
-        {
-            _column = column;
-            _isListed = isListed;
-        }
+        public CellReader(ParameterExpression column) => _column = column;
 
         /// <summary>The values the column is compared with, other than null.</summary>
         public List<object> Values { get; } = new List<object>();
@@ -31,7 +25,7 @@ namespace BetterRulesEngine
         /// <summary>Returns false if the condition depends on anything else.</summary>
         public bool TryRead(Expression condition)
         {
-            if (_isListed) return IsFixed(condition, true);
+            if (IsBool(_column)) return IsFixed(condition, true); // both values will be tried, so where the outcome changes does not matter
             switch (condition)
             {
                 case ConstantExpression _:
@@ -92,6 +86,7 @@ namespace BetterRulesEngine
         private static bool IsExact(Type from, Type to)
         {
             if (from == to) return true;
+            if (from.IsEnum) return IsExact(Enum.GetUnderlyingType(from), to);
             if (!(ColumnValues.GetRange(from) is { } range))
             {
                 return from == typeof(float) && to == typeof(double);
@@ -151,12 +146,12 @@ namespace BetterRulesEngine
             }
         }
 
-        /// <summary>Every value of a type that has only a few, or null.</summary>
-        public static object[]? List(Type type)
-        {
-            if (type == typeof(bool)) return new object[] { true, false };
-            return type.IsEnum && !type.IsDefined(typeof(FlagsAttribute), false) ? Enum.GetValues(type).Cast<object>().Distinct().ToArray() : null;
-        }
+        /// <summary>
+        /// Whether it is a value of an enum that has no name, such as (OrderStatus)99. One of a flags enum is a combination,
+        /// and as good as any other.
+        /// </summary>
+        public static bool IsUnnamed(object? value) =>
+            value is Enum && !Enum.IsDefined(value.GetType(), value) && !value.GetType().IsDefined(typeof(FlagsAttribute), false);
 
         /// <summary>
         /// The given values, one between each two neighbours, and one on either side, in order. A condition that compares a
@@ -164,7 +159,15 @@ namespace BetterRulesEngine
         /// </summary>
         public static List<object>? Around(Type type, IReadOnlyCollection<object> values)
         {
+            if (type == typeof(bool)) return new List<object> { true, false };
             if (type == typeof(string)) return AroundText(values);
+            if (type.IsEnum)
+            {
+                // Those with a name come first, as they make better examples.
+                return Around(Enum.GetUnderlyingType(type), values.Concat(Enum.GetValues(type).Cast<object>()).ToList())?
+                    .Select(v => Enum.ToObject(type, v)).OrderBy(IsUnnamed).ToList();
+            }
+
             if (GetRange(type) is { } range)
             {
                 return AroundNumbers(values.SelectMany(ToWholeNumbers), range.Min, range.Max, true)

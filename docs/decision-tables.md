@@ -206,7 +206,7 @@ foreach (TableFinding finding in analysis.Findings)
 Unreachable: Row 4 `Late` is never reached, as Row 2 `Bulky` already matches everything it does.
 Overlap: Row 1 `Small` and Row 2 `Bulky` both match when `order.Total` is 100.
 Gap: No row matches when `order.Total` is 200 and `order.Country` is "NL".
-Inconclusive: Input `order.Number`: cell `_.StartsWith("N")` of Row 3 `North` is not a comparison with fixed values, so not everything about it can be found.
+Inconclusive: Input `order.Number`: cell `_.StartsWith("N")` of Row 3 `North` is not a valid comparison with fixed values, so not everything about it can be found.
 ```
 
 | `Kind` | Meaning |
@@ -217,7 +217,7 @@ Inconclusive: Input `order.Number`: cell `_.StartsWith("N")` of Row 3 `North` is
 | `Inconclusive` | Something could not be analyzed. The other findings are still right, but there may be more. `analysis.IsConclusive` is `false`. |
 
 - **Which cells can be analyzed:** comparisons, ranges, lists and wildcards with fixed values, and `_` conditions made of such comparisons, such as `_ > 5 && _ < 10`. Not method calls on the column (`_.StartsWith("N")`), or other inputs and params (`> limit`).
-- **Which inputs:** numbers, `bool`, enums (except `[Flags]`), text (compared with `==` or `!=`), `DateTime`, `DateTimeOffset` and `TimeSpan`, each also nullable. `NaN` is not considered.
+- **Which inputs:** numbers, `bool`, enums, text (compared with `==` or `!=`), `DateTime`, `DateTimeOffset` and `TimeSpan`, each also nullable. `NaN` is not considered. A value of an enum that has no name, such as `(OrderStatus)99`, is not reported as a gap, but a row that catches such values is not unreachable either.
 - **The cells themselves decide.** They are compiled as usual and tried on the values they mention and on one in between each two, so the analysis follows the same rules for types, `null` and precision as `EvaluateTable`. It finds that `[0..99.99]` and `[100..200]` leave a gap for a `decimal`, but `[0..99]` and `[100..200]` do not for an `int`.
 - **Inputs are taken to be independent.** If they are not, such as `order.Total` and `order.Total * 2`, a finding may be about values that never occur together.
 - At most 100 findings of each kind are listed, and the search for more gives up on very large tables. Both are reported as `Inconclusive`.
