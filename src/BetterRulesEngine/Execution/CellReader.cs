@@ -163,9 +163,8 @@ namespace BetterRulesEngine
             if (type == typeof(string)) return AroundText(values);
             if (type.IsEnum)
             {
-                // Those with a name come first, as they make better examples.
                 return Around(Enum.GetUnderlyingType(type), values.Concat(Enum.GetValues(type).Cast<object>()).ToList())?
-                    .Select(v => Enum.ToObject(type, v)).OrderBy(IsUnnamed).ToList();
+                    .Select(v => Enum.ToObject(type, v)).ToList();
             }
 
             if (GetRange(type) is { } range)

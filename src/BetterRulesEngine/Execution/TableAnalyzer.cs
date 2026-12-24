@@ -387,7 +387,8 @@ namespace BetterRulesEngine
                 if (values == null) return "it is compared with a number that is not finite.";
                 if (!type.IsValueType || type != underlying) values.Add(null);
                 if (input is ConstantExpression constant) values = new List<object?> { constant.Value }; // such as true, for free conditions
-                values = values.Where(v => filters.All(f => f(new[] { v }))).ToList();
+                // The first of those that the same rows match is kept, which must be one that a row is expected for if there is any.
+                values = values.Where(v => filters.All(f => f(new[] { v }))).OrderBy(ColumnValues.IsUnnamed).ToList();
                 if (values.Count == 0) return "it allows no value.";
                 if ((long)values.Count * rows.Length > MaxCells) return "it has too many different cells.";
                 Values = values.ToArray();

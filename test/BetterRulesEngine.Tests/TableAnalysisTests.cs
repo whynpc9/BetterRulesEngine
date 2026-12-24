@@ -115,6 +115,9 @@ public class TableAnalysisTests
         Assert.Empty(AnalyzeColumn<Sparse>(HitPolicy.Unique, null, "Sparse.A", "Sparse.B", "_ > Sparse.A && _ < Sparse.B"));
         Assert.Equal(["Overlap: Row 3 and Row 4 both match when `x` is 1."],
             AnalyzeColumn<Sparse>(HitPolicy.Unique, null, "Sparse.A", "Sparse.B", "_ > Sparse.A && _ < Sparse.B", "_ != Sparse.A && _ != Sparse.B && _ < Sparse.B"));
+        // The same rows match null and values without a name, but only null needs one.
+        Assert.Equal(["Gap: No row matches when `x` is null."], AnalyzeColumn<OrderStatus?>(HitPolicy.First, null, named));
+        Assert.Empty(AnalyzeColumn<OrderStatus?>(HitPolicy.First, null, [.. named, "null"]));
         // A combination of flags is as good as one of them.
         Assert.Equal(["Gap: No row matches when `x` is Gift, Fragile."], AnalyzeColumn<Marks>(HitPolicy.Unique, ">= Marks.None, <= Marks.Heavy", "<= Marks.Fragile", ">= Marks.Heavy"));
     }
@@ -226,6 +229,32 @@ public class TableAnalysisTests
         var same = Table(HitPolicy.Unique, ["x", "s", "n"], Enumerable.Repeat(new[] { "", "", "" }, 500).ToArray()).Analyze(inputs);
         Assert.Equal((101, "Only the first 100 overlaps are listed."), (same.Findings.Count, same.Findings.Last().Message));
         Assert.True(clock.Elapsed < TimeSpan.FromSeconds(30), clock.Elapsed.ToString());
+    }
+
+    [Fact]
+    public void Finds_what_evaluating_every_value_of_an_enum_finds()
+    {
+        var random = new Random(7);
+        string[] nullable = ["", "Sparse.A", "Sparse.B", "null", "!= null", "!= Sparse.A", "Sparse.A, null", "_ != Sparse.A && _ != Sparse.B"];
+        string[] ordered = ["", "Sparse.A", "Sparse.B", "!= Sparse.A", "< Sparse.B", ">= Sparse.A", "_ > Sparse.A && _ < Sparse.B"];
+        Sparse[] all = [(Sparse)(-1), Sparse.A, (Sparse)1, Sparse.B, (Sparse)3];
+        var values = (from x in all.Cast<Sparse?>().Append(null) from y in all select new[] { RuleInput.Of("x", x), RuleInput.Of("y", y) }).ToList();
+
+        for (var run = 0; run < 150; run++)
+        {
+            var rows = Enumerable.Range(0, random.Next(1, 7)).Select(_ => new[] { nullable[random.Next(nullable.Length)], ordered[random.Next(ordered.Length)] }).ToArray();
+            var context = string.Join(" / ", rows.Select(r => string.Join(" | ", r)));
+            var engine = new RuleEngine([new Workflow { WorkflowName = "T", DecisionTable = Table(HitPolicy.Collect, ["x", "y"], rows) }]);
+            var matches = values.Select(v => engine.Evaluate("T", v).ThrowIfErrors().Select(r => r.IsSuccess).ToArray()).ToList();
+            var analysis = Table(HitPolicy.First, ["x", "y"], rows).Analyze(values[0]);
+            Assert.True(analysis.IsConclusive, context);
+
+            // Values without a name need no row, but can reach one.
+            var isMissed = values.Where((v, i) => v.All(o => o.Value == null || Enum.IsDefined(typeof(Sparse), o.Value)) && !matches[i].Contains(true)).Any();
+            Assert.True(isMissed == analysis.Findings.Any(f => f.Kind == TableFindingKind.Gap), context);
+            var unreachable = Enumerable.Range(0, rows.Length).Where(r => !matches.Any(m => m[r] && !m.Take(r).Contains(true))).Select(r => r + 1);
+            Assert.True(unreachable.SequenceEqual(analysis.Findings.Where(f => f.Kind == TableFindingKind.Unreachable).Select(f => f.RowNumbers[0])), context);
+        }
     }
 
     /// <summary>Random tables over few values, for all of which the engine evaluates the table.</summary>
