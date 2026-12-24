@@ -183,6 +183,51 @@ Row 2 `Bulky`, output `Cost`, cell `order.Totl`: No property or field 'Totl' exi
 
 若 `Inputs` 中的输入列表达式本身有误（例如把 `order.Total` 写成 `order.Totl`），`DecisionCellException.RowNumber` 为 `null`，`Column` 为出错的输入列表达式。
 
+## 查找空缺、重叠与无法到达的行
+
+`Validate` 检查单个单元格，`AnalyzeTable` 则检查各行之间是否协调，同样无需运行时数据：
+
+```csharp
+var domains = new Dictionary<string, string> // 可选：输入可能取的值，写法与单元格相同
+{
+    ["order.Total"] = ">= 0",
+    ["order.Country"] = "\"DE\", \"FR\", \"NL\"",
+};
+
+TableAnalysis analysis = engine.AnalyzeTable("Shipping", domains, RuleInput.OfType("order", typeof(Order))); // 或 table.Analyze(...)
+
+foreach (TableFinding finding in analysis.Findings)
+{
+    Console.WriteLine(finding); // 还可读取 finding.Kind、RowNumbers、Example（各输入的示例值）、Column
+}
+```
+
+```text
+Unreachable: Row 4 `Late` is never reached, as Row 2 `Bulky` already matches everything it does.
+Overlap: Row 1 `Small` and Row 2 `Bulky` both match when `order.Total` is 100.
+Gap: No row matches when `order.Total` is 200 and `order.Country` is "NL".
+Inconclusive: Input `order.Number`: cell `_.StartsWith("N")` of Row 3 `North` is not a comparison with fixed values, so not everything about it can be found.
+```
+
+| `Kind` | 含义 |
+|---|---|
+| `Unreachable` | 该行永远不会生效。在 `First` 下，它能匹配的值都已被上方的行匹配；在任何策略下，也可能是它自身的条件互相矛盾，例如 `[9..1]`。 |
+| `Overlap` | 两行匹配相同的值。在 `Unique` 下，`EvaluateTable` 遇到这些值会抛出异常。在 `First` 下由上方的行生效；如果只是把特例写在更通用的行之上，则不会报告。`Collect` 本就允许重叠，因此从不报告。 |
+| `Gap` | 没有任何行匹配这些值。这不一定是错误：此时 `FirstHit` 为 `null`。 |
+| `Inconclusive` | 有内容无法分析。其他发现仍然正确，但可能还有遗漏。此时 `analysis.IsConclusive` 为 `false`。 |
+
+- **可分析的单元格：** 使用固定值的比较、区间、列表与通配，以及由此类比较组成的 `_` 条件，例如 `_ > 5 && _ < 10`。不包括对该列调用方法（`_.StartsWith("N")`），也不包括引用其他输入或参数（`> limit`）。
+- **可分析的输入：** 数值、`bool`、枚举（`[Flags]` 除外）、文本（使用 `==` 或 `!=` 比较）、`DateTime`、`DateTimeOffset` 与 `TimeSpan`，以及它们的可空形式。不考虑 `NaN`。
+- **由单元格自身判定。** 单元格照常编译，并在它们提到的值以及每两个相邻值之间的一个值上试算，因此分析对类型、`null` 与精度的处理和 `EvaluateTable` 完全一致。例如对于 `decimal`，`[0..99.99]` 与 `[100..200]` 之间存在空缺；而对于 `int`，`[0..99]` 与 `[100..200]` 之间没有空缺。
+- **各输入被视为相互独立。** 如果实际并非如此（例如 `order.Total` 与 `order.Total * 2`），某些发现涉及的值可能永远不会同时出现。
+- 每种发现最多列出 100 条；对于非常大的表，查找会提前停止。这两种情况都会报告为 `Inconclusive`。
+
+可以用一个测试确保表中没有此类错误：
+
+```csharp
+Assert.Empty(engine.AnalyzeTable("Shipping", domains, RuleInput.OfType("order", typeof(Order))).Findings);
+```
+
 ## 查看某一行为何命中或未命中
 
 `ExplainTable` 会逐个单元格说明是否匹配，例如用于在规则编辑器中高亮单元格，或解释某个订单为何选中了某个承运商：

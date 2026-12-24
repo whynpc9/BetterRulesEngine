@@ -85,6 +85,8 @@ namespace BetterRulesEngine
         public System.Collections.Generic.List<string> Inputs { get; set; }
         public System.Collections.Generic.List<string> Outputs { get; set; }
         public System.Collections.Generic.List<BetterRulesEngine.DecisionRow> Rows { get; set; }
+        public BetterRulesEngine.TableAnalysis Analyze(params BetterRulesEngine.RuleInput[] inputs) { }
+        public BetterRulesEngine.TableAnalysis Analyze(System.Collections.Generic.IReadOnlyDictionary<string, string>? domains, params BetterRulesEngine.RuleInput[] inputs) { }
         public BetterRulesEngine.DecisionResult Evaluate(params BetterRulesEngine.RuleInput[] inputs) { }
         public BetterRulesEngine.DecisionResult Evaluate(BetterRulesEngine.RuleInput[] inputs, System.Threading.CancellationToken cancellationToken) { }
         public BetterRulesEngine.TableExplanation Explain(params BetterRulesEngine.RuleInput[] inputs) { }
@@ -221,6 +223,8 @@ namespace BetterRulesEngine
         public System.Collections.Generic.IReadOnlyCollection<string> WorkflowNames { get; }
         public void AddOrUpdateWorkflow(params BetterRulesEngine.Workflow[] workflows) { }
         public void AddWorkflow(params BetterRulesEngine.Workflow[] workflows) { }
+        public BetterRulesEngine.TableAnalysis AnalyzeTable(string workflowName, params BetterRulesEngine.RuleInput[] inputs) { }
+        public BetterRulesEngine.TableAnalysis AnalyzeTable(string workflowName, System.Collections.Generic.IReadOnlyDictionary<string, string>? domains, params BetterRulesEngine.RuleInput[] inputs) { }
         public BetterRulesEngine.RuleExpressionException? CheckExpression<T>(string expression, params BetterRulesEngine.RuleInput[] inputs) { }
         public void ClearWorkflows() { }
         public bool ContainsWorkflow(string workflowName) { }
@@ -366,11 +370,32 @@ namespace BetterRulesEngine
         public string? Expression { get; set; }
         public string Name { get; set; }
     }
+    public sealed class TableAnalysis
+    {
+        public System.Collections.Generic.IReadOnlyList<BetterRulesEngine.TableFinding> Findings { get; }
+        public bool IsConclusive { get; }
+    }
     public sealed class TableExplanation : System.Collections.Generic.IEnumerable<BetterRulesEngine.RowExplanation>, System.Collections.Generic.IReadOnlyCollection<BetterRulesEngine.RowExplanation>, System.Collections.Generic.IReadOnlyList<BetterRulesEngine.RowExplanation>, System.Collections.IEnumerable
     {
         public int Count { get; }
         public BetterRulesEngine.RowExplanation this[int index] { get; }
         public System.Collections.Generic.IEnumerator<BetterRulesEngine.RowExplanation> GetEnumerator() { }
+    }
+    public sealed class TableFinding
+    {
+        public string? Column { get; }
+        public System.Collections.Generic.IReadOnlyDictionary<string, object?> Example { get; }
+        public BetterRulesEngine.TableFindingKind Kind { get; }
+        public string Message { get; }
+        public System.Collections.Generic.IReadOnlyList<int> RowNumbers { get; }
+        public override string ToString() { }
+    }
+    public enum TableFindingKind
+    {
+        Unreachable = 0,
+        Overlap = 1,
+        Gap = 2,
+        Inconclusive = 3,
     }
     public sealed class TypeSet
     {

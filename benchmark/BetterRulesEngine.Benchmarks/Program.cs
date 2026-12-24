@@ -25,18 +25,18 @@ public class Order
     public List<Item> Shipments { get; set; }
 }
 
+public class Quick : ManualConfig
+{
+    public Quick() => AddJob(Job.Default.WithLaunchCount(1).WithWarmupCount(3).WithIterationCount(6)
+        .WithIterationTime(Perfolizer.Horology.TimeInterval.FromMilliseconds(150)));
+}
+
 /// <summary>microsoft/RulesEngine 6.0.1 and BetterRulesEngine running the same JSON on the same input.</summary>
 [MemoryDiagnoser, CategoriesColumn, HideColumns("Error", "StdDev", "Median", "RatioSD", "Gen0", "Gen1", "Gen2")]
 [GroupBenchmarksBy(BenchmarkLogicalGroupRule.ByCategory)]
 [Config(typeof(Quick))]
 public class Benchmarks
 {
-    private class Quick : ManualConfig
-    {
-        public Quick() => AddJob(Job.Default.WithLaunchCount(1).WithWarmupCount(3).WithIterationCount(6)
-            .WithIterationTime(Perfolizer.Horology.TimeInterval.FromMilliseconds(150)));
-    }
-
     private const int RuleCount = 20;
 
     private readonly Order _order = new()
@@ -53,14 +53,14 @@ public class Benchmarks
     private RulesEngine.RulesEngine _reSimple, _reLambdas, _reOutput;
     private RuleEngine _simpleEngine, _lambdasEngine, _outputEngine, _tableEngine;
 
-    // 20 rows of three conditions and two outputs; the 14th row is the first that matches.
-    private static readonly BetterRulesEngine.Workflow Table = new()
+    // Rows of three conditions and two outputs; the 14th row is the first that matches.
+    private static BetterRulesEngine.Workflow Table(int rowCount) => new()
     {
         WorkflowName = "T",
         DecisionTable = new DecisionTable
         {
             Inputs = ["order.Total", "order.Quantity", "order.Items.Count"], Outputs = ["Label", "Cost"],
-            Rows = Enumerable.Range(0, RuleCount).Select(i => new DecisionRow("R" + i, [$"< {i * 100}", $"[{i}..{i + 50})", "> 5"], [$"\"C{i}\"", $"{i}m"])).ToList(),
+            Rows = Enumerable.Range(0, rowCount).Select(i => new DecisionRow("R" + i, [$"< {i * 100}", $"[{i}..{i + 50})", "> 5"], [$"\"C{i}\"", $"{i}m"])).ToList(),
         },
     };
 
@@ -87,7 +87,7 @@ public class Benchmarks
     {
         (_reSimple, _reLambdas, _reOutput) = (Reference(_simple), Reference(_lambdas), Reference(_output));
         (_simpleEngine, _lambdasEngine, _outputEngine) = (RuleEngine.FromJson(_simple), RuleEngine.FromJson(_lambdas), RuleEngine.FromJson(_output));
-        _tableEngine = new RuleEngine([Table]);
+        _tableEngine = new RuleEngine([Table(RuleCount)]);
         if (Better_Table() != 13) throw new InvalidOperationException("The wrong row matched.");
         foreach (var run in new[] { RulesEngine_Simple(), RulesEngine_Lambdas(), RulesEngine_Output(), Better_Simple(), Better_Lambdas(), Better_Output() })
         {
@@ -110,4 +110,39 @@ public class Benchmarks
     [Benchmark(Baseline = true), BenchmarkCategory("4 New engine + first run")] public int RulesEngine_Cold() => Run(Reference(_lambdas));
     [Benchmark, BenchmarkCategory("4 New engine + first run")] public int Better_Cold() => Run(RuleEngine.FromJson(_lambdas));
     [Benchmark, BenchmarkCategory("5 Decision table")] public int Better_Table() => _tableEngine.EvaluateTable("T", ("order", _order))[0].Get<int>("Cost");
+}
+
+/// <summary>Larger decision tables, of which only the last row matches, or none.</summary>
+[MemoryDiagnoser, HideColumns("Error", "StdDev", "Median", "Gen0", "Gen1", "Gen2")]
+[Config(typeof(Quick))]
+public class TableBenchmarks
+{
+    [Params(100, 1000)] public int Rows { get; set; }
+
+    private readonly Order _none = new() { Total = -1, Quantity = 40, Items = [] };
+    private Order _last;
+    private RuleEngine _engine;
+
+    private RuleEngine Create() => new([new BetterRulesEngine.Workflow
+    {
+        WorkflowName = "T",
+        DecisionTable = new DecisionTable
+        {
+            Inputs = ["order.Total", "order.Quantity", "order.Items.Count"], Outputs = ["Cost"],
+            Rows = Enumerable.Range(0, Rows).Select(i => new DecisionRow(null, [$"[{i}..{i + 1})", "> 5", "< 5"], [$"{i}m"])).ToList(),
+        },
+    }]);
+
+    [GlobalSetup]
+    public void Setup()
+    {
+        _last = new() { Total = Rows - 0.5m, Quantity = 40, Items = [] };
+        _engine = Create();
+        if (Last_row() != Rows || No_row() != 0 || Validate_new_engine() != 0 || Analyze() != 0) throw new InvalidOperationException("Wrong result.");
+    }
+
+    [Benchmark] public int Last_row() => _engine.EvaluateTable("T", ("order", _last)).FirstHit!.RowNumber;
+    [Benchmark] public int No_row() => _engine.EvaluateTable("T", ("order", _none)).Count;
+    [Benchmark] public int Validate_new_engine() => Create().Validate("T", ("order", _last)).Count;
+    [Benchmark] public int Analyze() => _engine.AnalyzeTable("T", new Dictionary<string, string> { ["order.Total"] = $"[0..{Rows})", ["order.Quantity"] = "> 5", ["order.Items.Count"] = "< 5" }, ("order", _last)).Findings.Count;
 }

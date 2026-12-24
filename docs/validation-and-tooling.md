@@ -27,7 +27,7 @@ What `Validate` checks:
 - `GlobalParams` and `LocalParams`
 - Every rule's `Guard`, `Expression`, `Message`, `Output`, and nested child rules
 - Built-in actions and custom `IRuleAction` implementations that implement `Validate(ActionValidationContext)`
-- Every input column, `When` condition cell, and `Then` output cell of a `DecisionTable` (returned as `DecisionCellException`)
+- Every input column, `When` condition cell, and `Then` output cell of a `DecisionTable` (returned as `DecisionCellException`). To find gaps, overlaps and unreachable rows, use [`AnalyzeTable`](decision-tables.md#finding-gaps-overlaps-and-unreachable-rows)
 
 For `DataTable` / dictionary inputs, pass `schema.InputType("order")` from `RowSchema` (or `RowSchema.FromTable(dataTable, allColumnsNullable: true).InputType("order")` when using `AddDataRowAdapter()`).
 

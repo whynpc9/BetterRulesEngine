@@ -173,6 +173,33 @@ namespace BetterRulesEngine
             return plan.ExplainTable(frame);
         }
 
+        /// <summary>
+        /// Looks for mistakes in how the rows of a decision table fit together: rows that are never reached, rows that
+        /// overlap, and values for which no row matches. Input values are not needed, just as for <see cref="Validate"/>,
+        /// which finds invalid cells.
+        /// </summary>
+        /// <exception cref="ArgumentException">The workflow does not exist, has no decision table, or an input name is repeated.</exception>
+        public TableAnalysis AnalyzeTable(string workflowName, params RuleInput[] inputs) => AnalyzeTable(workflowName, null, inputs);
+
+        /// <inheritdoc cref="AnalyzeTable(string, RuleInput[])"/>
+        /// <param name="workflowName">The workflow with the table.</param>
+        /// <param name="domains">
+        /// The values that inputs can have, so that others are not reported as gaps. The key is the input as the table has it,
+        /// and the value a condition as in a cell: <c>["order.Total"] = "&gt;= 0"</c>, <c>["order.Country"] = "\"DE\", \"FR\""</c>.
+        /// </param>
+        /// <param name="inputs">The inputs; see <see cref="RuleInput.OfType"/>.</param>
+        /// <exception cref="ArgumentException">Also if a domain is not for an input of the table, or cannot be analyzed.</exception>
+        /// <remarks>
+        /// Inputs are taken to be independent of each other. If they are not, such as <c>order.Total</c> and
+        /// <c>order.Total * 2</c>, a finding may be about values that do not occur together.
+        /// </remarks>
+        public TableAnalysis AnalyzeTable(string workflowName, IReadOnlyDictionary<string, string>? domains, params RuleInput[] inputs)
+        {
+            var plan = GetPlan(workflowName, inputs, out _);
+            GetTable(plan, workflowName);
+            return plan.AnalyzeTable(domains);
+        }
+
         private static TableNode GetTable(WorkflowPlan plan, string workflowName) =>
             plan.Table ?? throw new ArgumentException($"Workflow `{workflowName}` has no DecisionTable.");
 

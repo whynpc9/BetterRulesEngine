@@ -27,7 +27,7 @@ if (errors.Count > 0)
 - `GlobalParams` 与 `LocalParams`
 - 每条规则的 `Guard`、`Expression`、`Message`、`Output` 以及所有嵌套子规则
 - 内置动作与实现了 `Validate(ActionValidationContext)` 的自定义 `IRuleAction`
-- `DecisionTable` 的每个输入列、`When` 条件单元格与 `Then` 输出单元格（以 `DecisionCellException` 返回）
+- `DecisionTable` 的每个输入列、`When` 条件单元格与 `Then` 输出单元格（以 `DecisionCellException` 返回）。如需查找空缺、重叠与无法到达的行，请使用 [`AnalyzeTable`](decision-tables.md#查找空缺重叠与无法到达的行)
 
 对于 `DataTable` / 字典输入，传入 `RowSchema.InputType("order")` 即可（使用 `AddDataRowAdapter()` 时传入 `RowSchema.FromTable(dataTable, allColumnsNullable: true).InputType("order")`）。
 

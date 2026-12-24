@@ -103,6 +103,13 @@ namespace BetterRulesEngine
         /// <exception cref="WorkflowValidationException">The table's structure is invalid.</exception>
         public IReadOnlyList<RuleException> Validate(params RuleInput[] inputs) => GetEngine().Validate(WorkflowName, inputs);
 
+        /// <inheritdoc cref="RuleEngine.AnalyzeTable(string, RuleInput[])"/>
+        public TableAnalysis Analyze(params RuleInput[] inputs) => Analyze(null, inputs);
+
+        /// <inheritdoc cref="RuleEngine.AnalyzeTable(string, IReadOnlyDictionary{string, string}, RuleInput[])"/>
+        public TableAnalysis Analyze(IReadOnlyDictionary<string, string>? domains, params RuleInput[] inputs) =>
+            GetEngine().AnalyzeTable(WorkflowName, domains, inputs);
+
         /// <inheritdoc cref="RuleEngine.ExplainTable"/>
         public TableExplanation Explain(params RuleInput[] inputs) => GetEngine().ExplainTable(WorkflowName, inputs);
 

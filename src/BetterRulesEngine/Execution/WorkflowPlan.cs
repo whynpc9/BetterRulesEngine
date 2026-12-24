@@ -165,6 +165,13 @@ namespace BetterRulesEngine
             return new TableExplanation(rows);
         }
 
+        public TableAnalysis AnalyzeTable(IReadOnlyDictionary<string, string>? domains)
+        {
+            var globals = _globals.Scope;
+            var scope = new ExpressionScope(_options, _options.Languages[RuleExpressionType.LambdaExpression], globals.Types, globals.Slots);
+            return TableAnalyzer.Analyze(scope, _options, Table!, _rules.Select(r => r.Node.Row!).ToArray(), domains);
+        }
+
         /// <summary>Compiles everything and reports what is invalid, without evaluating.</summary>
         public List<RuleException> Validate()
         {
