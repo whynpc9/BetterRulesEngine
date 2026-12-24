@@ -56,11 +56,27 @@ namespace BetterRulesEngine
                 byText[text] = domain.Value;
             }
 
-            // An input that is used for two columns has the same value in both.
-            var columns = table.Inputs.Select((text, index) => (text, index)).GroupBy(c => c.text, c => c.index)
-                .Select(g => new AnalyzedColumn(scope, options, g.Key, rows, g.ToArray(), byText.TryGetValue(g.Key, out var domain) ? domain : null)).ToArray();
+            // An input that is used for two columns has the same value in both, even if it is not written in the same way.
+            var columns = table.Inputs.Select((text, index) => (text, index)).GroupBy(c => Identify(c.text), c => c.index).Select(g =>
+            {
+                var cells = g.Select(i => table.Inputs[i]).Distinct().Where(byText.ContainsKey).Select(t => byText[t]).ToArray();
+                return new AnalyzedColumn(scope, options, table.Inputs[g.First()], rows, g.ToArray(), cells);
+            }).ToArray();
             var analyzer = new TableAnalyzer(rows, table.HitPolicy, columns);
             return new TableAnalysis(analyzer.Run());
+
+            string Identify(string text)
+            {
+                try
+                {
+                    var input = scope.Parse(text, null);
+                    return $"{input.Type}: {input}";
+                }
+                catch (RuleExpressionException)
+                {
+                    return text;
+                }
+            }
         }
 
         private List<TableFinding> Run()
@@ -288,21 +304,22 @@ namespace BetterRulesEngine
 
             private readonly Dictionary<string, Func<object?[], bool>?> _conditions = new Dictionary<string, Func<object?[], bool>?>();
 
-            public AnalyzedColumn(ExpressionScope scope, RuleEngineOptions options, string text, RowNode[] rows, int[] indexes, string? domain)
+            public AnalyzedColumn(ExpressionScope scope, RuleEngineOptions options, string text, RowNode[] rows, int[] indexes, string[] domains)
             {
+                domains = domains.Where(d => !DecisionTableRules.IsEmpty(d)).ToArray();
                 Text = text;
                 Values = new object?[] { null };
                 string? problem;
                 try
                 {
-                    problem = Prepare(scope.Parse(text, null), scope, options, rows, indexes, domain);
+                    problem = Prepare(scope.Parse(text, null), scope, options, rows, indexes, domains);
                 }
                 catch (RuleExpressionException ex)
                 {
                     problem = ex.Message;
                 }
 
-                if (problem != null && !DecisionTableRules.IsEmpty(domain)) throw new ArgumentException($"The domain of `{text}` cannot be used: {problem}", "domains");
+                if (problem != null && domains.Length > 0) throw new ArgumentException($"The domain of `{text}` cannot be used: {problem}", nameof(domains));
                 var unknown = Match(rows, indexes, problem != null, out var cell);
 
                 // One value is enough of those that the same rows match.
@@ -339,7 +356,7 @@ namespace BetterRulesEngine
             public bool IsWithin(int inner, int outer) => Array.TrueForAll(Lower, m => !m.Contains(inner) || m.Contains(outer));
 
             /// <summary>Reads the cells and chooses the values. Returns why that is not possible, or null.</summary>
-            private string? Prepare(Expression input, ExpressionScope scope, RuleEngineOptions options, RowNode[] rows, int[] indexes, string? domain)
+            private string? Prepare(Expression input, ExpressionScope scope, RuleEngineOptions options, RowNode[] rows, int[] indexes, string[] domains)
             {
                 var type = input.Type;
                 var underlying = Nullable.GetUnderlyingType(type) ?? type;
@@ -351,12 +368,13 @@ namespace BetterRulesEngine
                 var slot = new Slot(Name, type, 0);
                 var cellScope = new ExpressionScope(options, scope.Language, scope.Types, scope.Slots.Append(slot).ToList());
                 var reader = new CellReader(slot.Parameter);
-                Func<object?[], bool>? isPossible = null;
-                if (!DecisionTableRules.IsEmpty(domain))
+                var filters = new List<Func<object?[], bool>>();
+                foreach (var domain in domains)
                 {
-                    DecisionTableRules.ToCondition(Name, domain!, out var problem);
-                    isPossible = problem == null ? Compile(domain!) : null;
-                    if (isPossible == null) return problem ?? $"`{domain}` is not a valid comparison with fixed values.";
+                    DecisionTableRules.ToCondition(Name, domain, out var problem);
+                    if (problem != null) return problem;
+                    if (!(Compile(domain) is { } filter)) return $"`{domain}` is not a valid comparison with fixed values.";
+                    filters.Add(filter);
                 }
 
                 foreach (var cell in rows.SelectMany(r => indexes.Select(i => r.When[i])))
@@ -369,7 +387,7 @@ namespace BetterRulesEngine
                 if (values == null) return "it is compared with a number that is not finite.";
                 if (!type.IsValueType || type != underlying) values.Add(null);
                 if (input is ConstantExpression constant) values = new List<object?> { constant.Value }; // such as true, for free conditions
-                if (isPossible != null) values = values.Where(v => isPossible(new[] { v })).ToList();
+                values = values.Where(v => filters.All(f => f(new[] { v }))).ToList();
                 if (values.Count == 0) return "it allows no value.";
                 if ((long)values.Count * rows.Length > MaxCells) return "it has too many different cells.";
                 Values = values.ToArray();

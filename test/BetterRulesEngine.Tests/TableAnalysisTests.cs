@@ -176,6 +176,15 @@ public class TableAnalysisTests
     public void Inputs_used_twice_have_one_value_and_a_table_may_have_none()
     {
         Assert.Equal(["Gap: No row matches when `x` is 5."], Analyze(Table(HitPolicy.Unique, ["x", "x"], ["> 5", "-"], ["", "< 5"]), null, RuleInput.OfType("x", typeof(int))));
+        foreach (var other in new[] { "X", "(x)", " x " })
+        {
+            var table = Table(HitPolicy.Unique, ["x", other], ["> 5", "-"], ["", "< 5"]);
+            Assert.Equal(["Gap: No row matches when `x` is 5."], Analyze(table, null, RuleInput.OfType("x", typeof(int))));
+            Assert.Empty(table.Analyze(new Dictionary<string, string> { [other] = "!= 5" }, RuleInput.OfType("x", typeof(int))).Findings);
+        }
+
+        var engine = new RuleEngine([new Workflow { WorkflowName = "T", DecisionTable = Table(HitPolicy.Unique, ["x", "X"], ["> 5", "-"], ["", "< 5"]) }], new RuleEngineOptions { CaseSensitive = true });
+        Assert.Contains(engine.AnalyzeTable("T", RuleInput.OfType("x", typeof(int)), RuleInput.OfType("X", typeof(int))).Findings, f => f.Kind == TableFindingKind.Overlap);
         Assert.Empty(Analyze(Table(HitPolicy.First, [], [[]]), null));
         Assert.Equal(["Overlap: Row 1 and Row 2 both match whatever the inputs are."], Analyze(Table(HitPolicy.Unique, [], [], []), null));
         Assert.Equal(["Unreachable: Row 2 is never reached, as Row 1 already matches everything it does."], Analyze(Table(HitPolicy.First, [], [], []), null));
