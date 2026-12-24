@@ -140,8 +140,9 @@ public class HitPolicyTests
     {
         Assert.Contains("HitPolicy `7` is not supported", Assert.Throws<WorkflowValidationException>(() => new RuleSet([new Rule("R", "true")], null, (HitPolicy)7)).Message);
         var table = new DecisionTable { HitPolicy = HitPolicy.FirstPassed, Rows = [new DecisionRow()] };
-        Assert.Contains("use First or Collect", Assert.Throws<WorkflowValidationException>(() => table.Evaluate()).Message);
+        Assert.Contains("use First, Collect or Unique", Assert.Throws<WorkflowValidationException>(() => table.Evaluate()).Message);
         table.HitPolicy = HitPolicy.First;
+        Assert.Contains("use Collect, First or FirstPassed", Assert.Throws<WorkflowValidationException>(() => new RuleSet([new Rule("R", "true")], null, HitPolicy.Unique)).Message);
         Assert.Contains("HitPolicy must be set on the DecisionTable", Assert.Throws<WorkflowValidationException>(() =>
             new RuleEngine([new Workflow { WorkflowName = "W", HitPolicy = HitPolicy.First, DecisionTable = table }])).Message);
     }

@@ -105,6 +105,7 @@ Each `When` cell is matched against the corresponding expression in `Inputs`:
 |---|---|
 | `HitPolicy.First` *(default)* | Evaluates rows top-to-bottom and stops at the **first matching row**. Rows below the match are never evaluated. |
 | `HitPolicy.Collect` | Evaluates **every row** and returns all matching rows in table order. |
+| `HitPolicy.Unique` | Evaluates **every row** and returns the only matching row. If several match, `EvaluateTable` throws a `DecisionConflictException` whose `Hits` lists them. Use it for tables whose rows must not overlap, whatever their order. |
 
 > Note: `HitPolicy.FirstPassed` applies only to regular `Workflow`s and `RuleSet`s; using it on a `DecisionTable` throws `WorkflowValidationException`. For a workflow with a `DecisionTable`, set `HitPolicy` on `DecisionTable`, not on `Workflow.HitPolicy`.
 
@@ -181,6 +182,28 @@ Row 2 `Bulky`, output `Cost`, cell `order.Totl`: No property or field 'Totl' exi
 ```
 
 If an input column expression itself is invalid (e.g., `order.Totl` in `Inputs`), `DecisionCellException.RowNumber` is `null` and `Column` is the broken input expression.
+
+## Showing Why a Row Matches or Not
+
+`ExplainTable` says for every cell whether it matches, for example to highlight the cells in a rule editor or to answer why an order got a certain carrier:
+
+```csharp
+TableExplanation rows = engine.ExplainTable("Shipping", ("order", order)); // or table.Explain(...)
+
+foreach (RowExplanation row in rows)
+{
+    Console.WriteLine($"{row.RowNumber} {row.Row}: {row.Status}");
+    foreach (CellExplanation cell in row.Cells)
+    {
+        Console.WriteLine($"  {cell.Column} {cell.Cell}: {cell.Status} {cell.Error?.Message}");
+    }
+}
+```
+
+- `Status` is `Matched`, `NotMatched`, `Faulted`, or `NotEvaluated`. The last means that something before it had already decided, not that it does not match: the cells after the first one in a row that does not match, and with `HitPolicy.First` the rows below the hit.
+- Each cell is evaluated at most once, in the same order as by `EvaluateTable`, so a method that a cell calls does not run again even if it fails. It is a separate evaluation, however, and a slower one: use it for editors and support, not for every order.
+- A cell that is invalid or fails is reported in `cell.Error` instead of being thrown. Only a failed `GlobalParams` expression throws.
+- Outputs are not evaluated. Call `EvaluateTable` for those.
 
 ## Interoperating with Other Engine APIs
 

@@ -105,14 +105,72 @@ namespace BetterRulesEngine
                 }
 
                 if (!run.Repeats(error)) return null;
-                var column = outputs ? Table.Outputs[i] : Table.Inputs[i];
-                var cell = outputs ? Then[i] : When[i];
-                return new DecisionCellException($"{DecisionTableRules.CellLabel(Name, Number, column, outputs, cell)}: {run.Failure?.Message ?? error.Message}",
-                    Name, Number, column, outputs, cell, error) { Failure = run.Failure };
+                return DecisionTableRules.CellFailure(this, i, outputs, error, run.Failure);
             }
 
             return null;
         }
+    }
+
+    /// <summary>Evaluates a row's cells one at a time, to say which of them decide its outcome.</summary>
+    internal static class RowExplainer
+    {
+        public static RowExplanation Unreached(this RowNode row) =>
+            new RowExplanation(row.Name, row.Number, MatchStatus.NotEvaluated, row.When.Select((_, i) => Cell(row, i, MatchStatus.NotEvaluated)).ToArray());
+
+        public static RowExplanation Explain(this RowNode row, ExpressionScope scope, object?[] frame)
+        {
+            var cells = new CellExplanation?[row.When.Length];
+            var status = MatchStatus.Matched;
+
+            // A row is compiled as a whole, so an invalid cell counts even if one before it does not match.
+            for (var i = 0; i < cells.Length; i++)
+            {
+                if (row.Conditions[i] == null || !(scope.Check<bool>(row.Conditions[i]!) is { } error)) continue;
+                cells[i] = Cell(row, i, MatchStatus.Faulted, DecisionTableRules.CellError(row.Name, row.Number, row.Table.Inputs[i], false, row.When[i], error));
+                status = MatchStatus.Faulted;
+            }
+
+            for (var i = 0; i < cells.Length; i++)
+            {
+                if (cells[i] != null) continue;
+                if (status != MatchStatus.Matched)
+                {
+                    cells[i] = Cell(row, i, MatchStatus.NotEvaluated);
+                    continue;
+                }
+
+                cells[i] = Evaluate(row, i, scope, frame);
+                status = cells[i]!.Status;
+            }
+
+            return new RowExplanation(row.Name, row.Number, status, cells!);
+        }
+
+        private static CellExplanation Evaluate(RowNode row, int index, ExpressionScope scope, object?[] frame)
+        {
+            var condition = row.Conditions[index];
+            if (condition == null) return Cell(row, index, MatchStatus.Matched);
+            var run = scope.Trace<bool>(condition, frame) ?? RunUntraced();
+            if (run.Error == null) return Cell(row, index, Equals(run.Value, true) ? MatchStatus.Matched : MatchStatus.NotMatched);
+            return Cell(row, index, MatchStatus.Faulted, DecisionTableRules.CellFailure(row, index, false, run.Error, run.Failure));
+
+            TraceRun RunUntraced()
+            {
+                var compiled = scope.Conditions.Get(scope, condition);
+                try
+                {
+                    return new TraceRun(compiled(frame), null, null);
+                }
+                catch (Exception ex)
+                {
+                    return new TraceRun(null, ex, null);
+                }
+            }
+        }
+
+        private static CellExplanation Cell(RowNode row, int index, MatchStatus status, DecisionCellException? error = null) =>
+            new CellExplanation(row.Table.Inputs[index], row.When[index], status, error);
     }
 
     /// <summary>Turns the rows of a decision table into rules.</summary>
@@ -129,7 +187,11 @@ namespace BetterRulesEngine
             var inputs = (table.Inputs ?? new List<string>()).Select(i => i?.Trim() ?? "").ToArray();
             var outputs = (table.Outputs ?? new List<string>()).Select(o => o?.Trim() ?? "").ToArray();
             var node = new TableNode(table.HitPolicy, inputs, outputs);
-            if (table.HitPolicy != HitPolicy.First && table.HitPolicy != HitPolicy.Collect) errors.Add($"HitPolicy `{table.HitPolicy}` is not supported; use First or Collect.");
+            if (table.HitPolicy != HitPolicy.First && table.HitPolicy != HitPolicy.Collect && table.HitPolicy != HitPolicy.Unique)
+            {
+                errors.Add($"HitPolicy `{table.HitPolicy}` is not supported; use First, Collect or Unique.");
+            }
+
 
             for (var i = 0; i < inputs.Length; i++)
             {
@@ -203,6 +265,14 @@ namespace BetterRulesEngine
             var suggestion = error.Suggestion == null ? "" : $" Did you mean `{error.Suggestion}`?";
             if (error.Hint != null) suggestion += " " + error.Hint;
             return new DecisionCellException($"{where}: {cause}{suggestion}", rowName, rowNumber, column, isOutput, cell, error);
+        }
+
+        public static DecisionCellException CellFailure(RowNode row, int index, bool isOutput, Exception error, ExpressionFailure? failure)
+        {
+            var column = isOutput ? row.Table.Outputs[index] : row.Table.Inputs[index];
+            var cell = isOutput ? row.Then[index] : row.When[index];
+            return new DecisionCellException($"{CellLabel(row.Name, row.Number, column, isOutput, cell)}: {failure?.Message ?? error.Message}",
+                row.Name, row.Number, column, isOutput, cell, error) { Failure = failure };
         }
 
         /// <summary>The condition a cell stands for, or null if it matches anything.</summary>

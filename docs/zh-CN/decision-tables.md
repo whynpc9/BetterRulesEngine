@@ -105,6 +105,7 @@ var result = table.Evaluate(("order", order));
 |---|---|
 | `HitPolicy.First` *（默认）* | 从上到下逐行评估，命中**第一行**即停止，后面的行不会被执行。 |
 | `HitPolicy.Collect` | 评估**所有行**，并按表格顺序返回全部命中的行。 |
+| `HitPolicy.Unique` | 评估**所有行**，并返回唯一命中的行。如果命中多行，`EvaluateTable` 会抛出 `DecisionConflictException`，其 `Hits` 列出这些行。适用于无论顺序如何、各行都不应重叠的表。 |
 
 > 注意：`HitPolicy.FirstPassed` 仅适用于普通 `Workflow` 和 `RuleSet`，在 `DecisionTable` 上使用会抛出 `WorkflowValidationException`。对于包含 `DecisionTable` 的工作流，请在 `DecisionTable` 上设置 `HitPolicy`，而不是 `Workflow.HitPolicy`。
 
@@ -181,6 +182,28 @@ Row 2 `Bulky`, output `Cost`, cell `order.Totl`: No property or field 'Totl' exi
 ```
 
 若 `Inputs` 中的输入列表达式本身有误（例如把 `order.Total` 写成 `order.Totl`），`DecisionCellException.RowNumber` 为 `null`，`Column` 为出错的输入列表达式。
+
+## 查看某一行为何命中或未命中
+
+`ExplainTable` 会逐个单元格说明是否匹配，例如用于在规则编辑器中高亮单元格，或解释某个订单为何选中了某个承运商：
+
+```csharp
+TableExplanation rows = engine.ExplainTable("Shipping", ("order", order)); // 或 table.Explain(...)
+
+foreach (RowExplanation row in rows)
+{
+    Console.WriteLine($"{row.RowNumber} {row.Row}: {row.Status}");
+    foreach (CellExplanation cell in row.Cells)
+    {
+        Console.WriteLine($"  {cell.Column} {cell.Cell}: {cell.Status} {cell.Error?.Message}");
+    }
+}
+```
+
+- `Status` 为 `Matched`、`NotMatched`、`Faulted` 或 `NotEvaluated`。`NotEvaluated` 表示前面的内容已经决定了结果，并不表示不匹配：包括一行中首个不匹配单元格之后的单元格，以及 `HitPolicy.First` 下命中行下方的各行。
+- 每个单元格最多评估一次，顺序与 `EvaluateTable` 相同，因此即使失败，单元格调用的方法也不会再次执行。但它是一次独立且较慢的评估：请用于编辑器和问题排查，而不是每个订单都调用。
+- 无效或评估失败的单元格会记录在 `cell.Error` 中，而不会抛出异常。只有 `GlobalParams` 表达式失败时才会抛出。
+- 不会评估输出。如需输出，请调用 `EvaluateTable`。
 
 ## 与其他引擎 API 互操作
 

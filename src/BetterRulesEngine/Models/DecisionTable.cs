@@ -29,6 +29,12 @@ namespace BetterRulesEngine
         /// results. Not available for a <see cref="DecisionTable"/>.
         /// </summary>
         FirstPassed,
+
+        /// <summary>
+        /// Evaluate all, of which only one may match: <see cref="RuleEngine.EvaluateTable(string, RuleInput[])"/> throws a
+        /// <see cref="DecisionConflictException"/> if more do. Only available for a <see cref="DecisionTable"/>.
+        /// </summary>
+        Unique,
     }
 
     /// <summary>
@@ -56,7 +62,7 @@ namespace BetterRulesEngine
 
         private RuleEngine? _engine;
 
-        /// <summary><see cref="HitPolicy.First"/> or <see cref="HitPolicy.Collect"/>.</summary>
+        /// <summary><see cref="HitPolicy.First"/>, <see cref="HitPolicy.Collect"/> or <see cref="HitPolicy.Unique"/>.</summary>
         [JsonConverter(typeof(JsonStringEnumConverter))]
         public HitPolicy HitPolicy { get; set; } = HitPolicy.First;
 
@@ -82,6 +88,7 @@ namespace BetterRulesEngine
         /// </summary>
         /// <exception cref="WorkflowValidationException">The table is invalid.</exception>
         /// <exception cref="AggregateException">An evaluated row could not be compiled or evaluated.</exception>
+        /// <exception cref="DecisionConflictException">With <see cref="HitPolicy.Unique"/>, several rows match.</exception>
         public DecisionResult Evaluate(params RuleInput[] inputs) => Evaluate(inputs, CancellationToken.None);
 
         /// <inheritdoc cref="Evaluate(RuleInput[])"/>
@@ -95,6 +102,9 @@ namespace BetterRulesEngine
         /// <remarks>As with <see cref="Evaluate(RuleInput[])"/>, the table is compiled once: validate a changed table as a new one.</remarks>
         /// <exception cref="WorkflowValidationException">The table's structure is invalid.</exception>
         public IReadOnlyList<RuleException> Validate(params RuleInput[] inputs) => GetEngine().Validate(WorkflowName, inputs);
+
+        /// <inheritdoc cref="RuleEngine.ExplainTable"/>
+        public TableExplanation Explain(params RuleInput[] inputs) => GetEngine().ExplainTable(WorkflowName, inputs);
 
         private RuleEngine GetEngine() => LazyInitializer.EnsureInitialized(ref _engine,
             () => new RuleEngine(new[] { new Workflow { WorkflowName = WorkflowName, DecisionTable = this } }))!;

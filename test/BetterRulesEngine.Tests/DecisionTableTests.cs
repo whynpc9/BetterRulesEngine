@@ -245,7 +245,7 @@ public class DecisionTableTests
     [InlineData("""{ "Inputs": ["x"], "Rows": [] }""", "The decision table has no rows.")]
     [InlineData("""{ "Inputs": ["x"], "Rows": [{ "When": ["1,,2"] }] }""", "Row 1, input `x`, cell `1,,2`: An item of the list is empty.")]
     [InlineData("""{ "Inputs": ["x"], "Rows": [{ "Name": "A", "When": ["1"] }, { "Name": "A", "When": ["2"] }] }""", "Rule name `A` is used more than once.")]
-    [InlineData("""{ "HitPolicy": 7, "Inputs": [], "Rows": [{ }] }""", "HitPolicy `7` is not supported; use First or Collect.")]
+    [InlineData("""{ "HitPolicy": 7, "Inputs": [], "Rows": [{ }] }""", "HitPolicy `7` is not supported; use First, Collect or Unique.")]
     public void Structural_errors_are_reported_when_the_workflow_is_added(string table, string error)
     {
         var json = $$"""{ "WorkflowName": "W", "DecisionTable": {{table}} }""";

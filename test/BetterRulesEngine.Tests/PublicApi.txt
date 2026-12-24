@@ -27,6 +27,14 @@ namespace BetterRulesEngine
         public void CheckExpression<T>(string expression) { }
         public void CheckTemplate(string template) { }
     }
+    public sealed class CellExplanation
+    {
+        public string Cell { get; }
+        public string Column { get; }
+        public BetterRulesEngine.DecisionCellException? Error { get; }
+        public BetterRulesEngine.MatchStatus Status { get; }
+        public override string ToString() { }
+    }
     public class DecisionCellException : BetterRulesEngine.RuleException
     {
         public DecisionCellException(string message, string? rowName, int? rowNumber, string column, bool isOutput, string? cell, System.Exception? inner = null) { }
@@ -35,6 +43,12 @@ namespace BetterRulesEngine
         public bool IsOutput { get; }
         public int? RowNumber { get; }
         public string? Suggestion { get; }
+    }
+    public class DecisionConflictException : System.Exception
+    {
+        public DecisionConflictException(string workflowName, System.Collections.Generic.IReadOnlyList<BetterRulesEngine.DecisionHit> hits) { }
+        public System.Collections.Generic.IReadOnlyList<BetterRulesEngine.DecisionHit> Hits { get; }
+        public string WorkflowName { get; }
     }
     public sealed class DecisionHit
     {
@@ -73,6 +87,7 @@ namespace BetterRulesEngine
         public System.Collections.Generic.List<BetterRulesEngine.DecisionRow> Rows { get; set; }
         public BetterRulesEngine.DecisionResult Evaluate(params BetterRulesEngine.RuleInput[] inputs) { }
         public BetterRulesEngine.DecisionResult Evaluate(BetterRulesEngine.RuleInput[] inputs, System.Threading.CancellationToken cancellationToken) { }
+        public BetterRulesEngine.TableExplanation Explain(params BetterRulesEngine.RuleInput[] inputs) { }
         public System.Collections.Generic.IReadOnlyList<BetterRulesEngine.RuleException> Validate(params BetterRulesEngine.RuleInput[] inputs) { }
         public static BetterRulesEngine.DecisionTable FromJson(string json) { }
     }
@@ -116,6 +131,7 @@ namespace BetterRulesEngine
         First = 0,
         Collect = 1,
         FirstPassed = 2,
+        Unique = 3,
     }
     public interface IExpressionLanguage
     {
@@ -140,10 +156,25 @@ namespace BetterRulesEngine
         Throw = 0,
         Fault = 1,
     }
+    public enum MatchStatus
+    {
+        Matched = 0,
+        NotMatched = 1,
+        NotEvaluated = 2,
+        Faulted = 3,
+    }
     public enum NestedRuleExecutionMode
     {
         All = 0,
         Performance = 1,
+    }
+    public sealed class RowExplanation
+    {
+        public System.Collections.Generic.IReadOnlyList<BetterRulesEngine.CellExplanation> Cells { get; }
+        public string Row { get; }
+        public int RowNumber { get; }
+        public BetterRulesEngine.MatchStatus Status { get; }
+        public override string ToString() { }
     }
     public sealed class RowSchema
     {
@@ -202,6 +233,7 @@ namespace BetterRulesEngine
         public System.Threading.Tasks.ValueTask<BetterRulesEngine.WorkflowResult> ExecuteAsync(string workflowName, BetterRulesEngine.RuleInput[] inputs, System.Threading.CancellationToken cancellationToken) { }
         public System.Threading.Tasks.ValueTask<BetterRulesEngine.RuleResult> ExecuteRuleAsync(string workflowName, string ruleName, params BetterRulesEngine.RuleInput[] inputs) { }
         public System.Threading.Tasks.ValueTask<BetterRulesEngine.RuleResult> ExecuteRuleAsync(string workflowName, string ruleName, BetterRulesEngine.RuleInput[] inputs, System.Threading.CancellationToken cancellationToken) { }
+        public BetterRulesEngine.TableExplanation ExplainTable(string workflowName, params BetterRulesEngine.RuleInput[] inputs) { }
         public string Format(string template, params BetterRulesEngine.RuleInput[] inputs) { }
         public BetterRulesEngine.ExpressionReferences GetExpressionReferences(string expression, params BetterRulesEngine.RuleInput[] inputs) { }
         public System.Collections.Generic.IReadOnlyList<BetterRulesEngine.RuleLoadError> GetLoadErrors(string workflowName) { }
@@ -333,6 +365,12 @@ namespace BetterRulesEngine
         public ScopedParam(string name, string? expression) { }
         public string? Expression { get; set; }
         public string Name { get; set; }
+    }
+    public sealed class TableExplanation : System.Collections.Generic.IEnumerable<BetterRulesEngine.RowExplanation>, System.Collections.Generic.IReadOnlyCollection<BetterRulesEngine.RowExplanation>, System.Collections.Generic.IReadOnlyList<BetterRulesEngine.RowExplanation>, System.Collections.IEnumerable
+    {
+        public int Count { get; }
+        public BetterRulesEngine.RowExplanation this[int index] { get; }
+        public System.Collections.Generic.IEnumerator<BetterRulesEngine.RowExplanation> GetEnumerator() { }
     }
     public sealed class TypeSet
     {

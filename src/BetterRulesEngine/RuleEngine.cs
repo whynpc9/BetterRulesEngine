@@ -103,6 +103,7 @@ namespace BetterRulesEngine
         /// <exception cref="ArgumentException">The workflow does not exist, has no decision table, or an input name is repeated.</exception>
         /// <exception cref="AggregateException">An evaluated row could not be compiled or evaluated, or its outputs failed.</exception>
         /// <exception cref="RuleException">With <see cref="RuleEngineOptions.ThrowOnError"/>, a row's condition failed.</exception>
+        /// <exception cref="DecisionConflictException">With <see cref="HitPolicy.Unique"/>, several rows match.</exception>
         public DecisionResult EvaluateTable(string workflowName, params RuleInput[] inputs) =>
             EvaluateTable(workflowName, inputs, CancellationToken.None);
 
@@ -114,7 +115,7 @@ namespace BetterRulesEngine
         public DecisionResult EvaluateTable(string workflowName, RuleInput[] inputs, CancellationToken cancellationToken)
         {
             var plan = GetPlanAndFrame(_workflows, workflowName, inputs, out var frame);
-            var table = plan.Table ?? throw new ArgumentException($"Workflow `{workflowName}` has no DecisionTable.");
+            var table = GetTable(plan, workflowName);
             var evaluated = plan.EvaluateFrame(frame, cancellationToken);
             var results = new WorkflowResult(workflowName, evaluated).ThrowIfErrors();
             DecisionHit[] hits;
@@ -154,8 +155,26 @@ namespace BetterRulesEngine
                 }
             }
 
+            if (hits.Length > 1 && table.HitPolicy == HitPolicy.Unique) throw new DecisionConflictException(workflowName, hits);
             return new DecisionResult(results, hits);
         }
+
+        /// <summary>
+        /// Says for each cell of a decision table whether it matches, e.g. to show in an editor why a row was not chosen. It
+        /// evaluates the conditions separately from <see cref="EvaluateTable(string, RuleInput[])"/>, in the same order and
+        /// up to the same row, and is slower. A cell that fails does not make it throw. Outputs are not evaluated.
+        /// </summary>
+        /// <exception cref="ArgumentException">The workflow does not exist, has no decision table, or an input name is repeated.</exception>
+        /// <exception cref="RuleException">A global param failed.</exception>
+        public TableExplanation ExplainTable(string workflowName, params RuleInput[] inputs)
+        {
+            var plan = GetPlanAndFrame(_workflows, workflowName, inputs, out var frame);
+            GetTable(plan, workflowName);
+            return plan.ExplainTable(frame);
+        }
+
+        private static TableNode GetTable(WorkflowPlan plan, string workflowName) =>
+            plan.Table ?? throw new ArgumentException($"Workflow `{workflowName}` has no DecisionTable.");
 
         /// <summary>Evaluates the rules of a workflow, then runs the action of each result, children first.</summary>
         /// <inheritdoc cref="Evaluate(string, RuleInput[])" path="/exception"/>
