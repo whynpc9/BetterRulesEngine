@@ -47,7 +47,8 @@ namespace BetterRulesEngine
         /// <exception cref="WorkflowValidationException">A definition is invalid, or its name is taken.</exception>
         public void AddWorkflow(params Workflow[] workflows) => Update(workflows, false);
 
-        /// <summary>Adds workflows, replacing those of the same name. Executions in progress are not affected.</summary>
+        /// <summary>Adds workflows, replacing those of the same name. Executions in progress are not affected: they keep the
+        /// definitions they started with, also for rules chained with EvaluateRule.</summary>
         /// <exception cref="WorkflowValidationException">A definition is invalid.</exception>
         public void AddOrUpdateWorkflow(params Workflow[] workflows) => Update(workflows, true);
 
@@ -91,7 +92,7 @@ namespace BetterRulesEngine
         /// <exception cref="OperationCanceledException">Cancellation was requested.</exception>
         public WorkflowResult Evaluate(string workflowName, RuleInput[] inputs, CancellationToken cancellationToken)
         {
-            var plan = GetPlanAndFrame(workflowName, inputs, out var frame);
+            var plan = GetPlanAndFrame(_workflows, workflowName, inputs, out var frame);
             return new WorkflowResult(workflowName, plan.EvaluateFrame(frame, cancellationToken));
         }
 
@@ -102,6 +103,7 @@ namespace BetterRulesEngine
         /// <exception cref="ArgumentException">The workflow does not exist, has no decision table, or an input name is repeated.</exception>
         /// <exception cref="AggregateException">An evaluated row could not be compiled or evaluated, or its outputs failed.</exception>
         /// <exception cref="RuleException">With <see cref="RuleEngineOptions.ThrowOnError"/>, a row's condition failed.</exception>
+        /// <exception cref="DecisionConflictException">With <see cref="HitPolicy.Unique"/>, several rows match.</exception>
         public DecisionResult EvaluateTable(string workflowName, params RuleInput[] inputs) =>
             EvaluateTable(workflowName, inputs, CancellationToken.None);
 
@@ -112,8 +114,8 @@ namespace BetterRulesEngine
         /// <exception cref="OperationCanceledException">Cancellation was requested.</exception>
         public DecisionResult EvaluateTable(string workflowName, RuleInput[] inputs, CancellationToken cancellationToken)
         {
-            var plan = GetPlanAndFrame(workflowName, inputs, out var frame);
-            var table = plan.Table ?? throw new ArgumentException($"Workflow `{workflowName}` has no DecisionTable.");
+            var plan = GetPlanAndFrame(_workflows, workflowName, inputs, out var frame);
+            var table = GetTable(plan, workflowName);
             var evaluated = plan.EvaluateFrame(frame, cancellationToken);
             var results = new WorkflowResult(workflowName, evaluated).ThrowIfErrors();
             DecisionHit[] hits;
@@ -153,8 +155,53 @@ namespace BetterRulesEngine
                 }
             }
 
+            if (hits.Length > 1 && table.HitPolicy == HitPolicy.Unique) throw new DecisionConflictException(workflowName, hits);
             return new DecisionResult(results, hits);
         }
+
+        /// <summary>
+        /// Says for each cell of a decision table whether it matches, e.g. to show in an editor why a row was not chosen. It
+        /// evaluates the conditions separately from <see cref="EvaluateTable(string, RuleInput[])"/>, in the same order and
+        /// up to the same row, and is slower. A cell that fails does not make it throw. Outputs are not evaluated.
+        /// </summary>
+        /// <exception cref="ArgumentException">The workflow does not exist, has no decision table, or an input name is repeated.</exception>
+        /// <exception cref="RuleException">A global param failed.</exception>
+        public TableExplanation ExplainTable(string workflowName, params RuleInput[] inputs)
+        {
+            var plan = GetPlanAndFrame(_workflows, workflowName, inputs, out var frame);
+            GetTable(plan, workflowName);
+            return plan.ExplainTable(frame);
+        }
+
+        /// <summary>
+        /// Looks for mistakes in how the rows of a decision table fit together: rows that are never reached, rows that
+        /// overlap, and values for which no row matches. Input values are not needed, just as for <see cref="Validate"/>,
+        /// which finds invalid cells.
+        /// </summary>
+        /// <exception cref="ArgumentException">The workflow does not exist, has no decision table, or an input name is repeated.</exception>
+        public TableAnalysis AnalyzeTable(string workflowName, params RuleInput[] inputs) => AnalyzeTable(workflowName, null, inputs);
+
+        /// <inheritdoc cref="AnalyzeTable(string, RuleInput[])"/>
+        /// <param name="workflowName">The workflow with the table.</param>
+        /// <param name="domains">
+        /// The values that inputs can have, so that others are not reported as gaps. The key is the input as the table has it,
+        /// and the value a condition as in a cell: <c>["order.Total"] = "&gt;= 0"</c>, <c>["order.Country"] = "\"DE\", \"FR\""</c>.
+        /// </param>
+        /// <param name="inputs">The inputs; see <see cref="RuleInput.OfType"/>.</param>
+        /// <exception cref="ArgumentException">Also if a domain is not for an input of the table, or cannot be analyzed.</exception>
+        /// <remarks>
+        /// Inputs are taken to be independent of each other. If they are not, such as <c>order.Total</c> and
+        /// <c>order.Total * 2</c>, a finding may be about values that do not occur together.
+        /// </remarks>
+        public TableAnalysis AnalyzeTable(string workflowName, IReadOnlyDictionary<string, string>? domains, params RuleInput[] inputs)
+        {
+            var plan = GetPlan(workflowName, inputs, out _);
+            GetTable(plan, workflowName);
+            return plan.AnalyzeTable(domains);
+        }
+
+        private static TableNode GetTable(WorkflowPlan plan, string workflowName) =>
+            plan.Table ?? throw new ArgumentException($"Workflow `{workflowName}` has no DecisionTable.");
 
         /// <summary>Evaluates the rules of a workflow, then runs the action of each result, children first.</summary>
         /// <inheritdoc cref="Evaluate(string, RuleInput[])" path="/exception"/>
@@ -168,13 +215,15 @@ namespace BetterRulesEngine
         /// <exception cref="OperationCanceledException">Cancellation was requested.</exception>
         public ValueTask<WorkflowResult> ExecuteAsync(string workflowName, RuleInput[] inputs, CancellationToken cancellationToken)
         {
-            var plan = GetPlanAndFrame(workflowName, inputs, out var frame);
+            var workflows = _workflows;
+            var plan = GetPlanAndFrame(workflows, workflowName, inputs, out var frame);
             var results = plan.EvaluateFrame(frame, cancellationToken);
             var result = new WorkflowResult(workflowName, results);
-            return plan.HasActions ? RunActions(result, results, cancellationToken) : new ValueTask<WorkflowResult>(result);
+            return plan.HasActions ? RunActions(workflows, result, results, cancellationToken) : new ValueTask<WorkflowResult>(result);
         }
 
-        private ValueTask<WorkflowResult> RunActions(WorkflowResult result, RuleResult[] rules, CancellationToken cancellationToken)
+        private ValueTask<WorkflowResult> RunActions(Dictionary<string, WorkflowEntry> workflows, WorkflowResult result,
+            RuleResult[] rules, CancellationToken cancellationToken)
         {
             var workflowName = result.WorkflowName;
             for (var i = 0; i < rules.Length; i++)
@@ -182,23 +231,23 @@ namespace BetterRulesEngine
                 var rule = rules[i];
                 if (!rule.Node.HasActions) continue;
                 var task = rule.Node.HasChildActions
-                    ? RunRuleActions(workflowName, rule, cancellationToken)
-                    : RunOwnAction(workflowName, rule, 0, cancellationToken);
-                if (!task.IsCompletedSuccessfully) return ContinueRunActionsAsync(task, result, rules, i + 1, cancellationToken);
+                    ? RunRuleActions(workflows, workflowName, rule, cancellationToken)
+                    : RunOwnAction(workflows, workflowName, rule, 0, cancellationToken);
+                if (!task.IsCompletedSuccessfully) return ContinueRunActionsAsync(workflows, task, result, rules, i + 1, cancellationToken);
             }
 
             return new ValueTask<WorkflowResult>(result);
         }
 
-        private async ValueTask<WorkflowResult> ContinueRunActionsAsync(ValueTask pending, WorkflowResult result, RuleResult[] rules,
-            int nextIndex, CancellationToken cancellationToken)
+        private async ValueTask<WorkflowResult> ContinueRunActionsAsync(Dictionary<string, WorkflowEntry> workflows, ValueTask pending,
+            WorkflowResult result, RuleResult[] rules, int nextIndex, CancellationToken cancellationToken)
         {
             await pending.ConfigureAwait(false);
             var workflowName = result.WorkflowName;
             for (var i = nextIndex; i < rules.Length; i++)
             {
                 var rule = rules[i];
-                if (rule.Node.HasActions) await RunRuleActions(workflowName, rule, cancellationToken).ConfigureAwait(false);
+                if (rule.Node.HasActions) await RunRuleActions(workflows, workflowName, rule, cancellationToken).ConfigureAwait(false);
             }
 
             return result;
@@ -207,19 +256,20 @@ namespace BetterRulesEngine
         /// <summary>Evaluates a single top-level rule and runs its own action (not those of its children).</summary>
         /// <exception cref="ArgumentException">The workflow or an enabled rule of that name does not exist.</exception>
         public ValueTask<RuleResult> ExecuteRuleAsync(string workflowName, string ruleName, params RuleInput[] inputs) =>
-            ExecuteRuleAsync(workflowName, ruleName, inputs, 0, CancellationToken.None);
+            ExecuteRuleAsync(_workflows, workflowName, ruleName, inputs, 0, CancellationToken.None);
 
         /// <inheritdoc cref="ExecuteRuleAsync(string, string, RuleInput[])"/>
         public ValueTask<RuleResult> ExecuteRuleAsync(string workflowName, string ruleName, RuleInput[] inputs, CancellationToken cancellationToken) =>
-            ExecuteRuleAsync(workflowName, ruleName, inputs, 0, cancellationToken);
+            ExecuteRuleAsync(_workflows, workflowName, ruleName, inputs, 0, cancellationToken);
 
-        internal ValueTask<RuleResult> ExecuteRuleAsync(string workflowName, string ruleName, RuleInput[] inputs,
-            int depth, CancellationToken cancellationToken)
+        // Takes the workflows, so that a chained rule comes from the same definitions as the rule before it.
+        internal ValueTask<RuleResult> ExecuteRuleAsync(Dictionary<string, WorkflowEntry> workflows, string workflowName, string ruleName,
+            RuleInput[] inputs, int depth, CancellationToken cancellationToken)
         {
             RuleResult result;
             try
             {
-                var plan = GetPlanAndFrame(workflowName, inputs, out var frame);
+                var plan = GetPlanAndFrame(workflows, workflowName, inputs, out var frame);
                 result = plan.EvaluateRuleFrame(ruleName, frame, cancellationToken) ??
                     throw new ArgumentException($"Workflow `{workflowName}` does not contain an enabled rule named `{ruleName}`.");
             }
@@ -228,7 +278,7 @@ namespace BetterRulesEngine
                 return FaultedResultAsync(ex);
             }
 
-            var task = RunOwnAction(workflowName, result, depth, cancellationToken);
+            var task = RunOwnAction(workflows, workflowName, result, depth, cancellationToken);
             return task.IsCompletedSuccessfully
                 ? new ValueTask<RuleResult>(result)
                 : ContinueExecuteRuleAsync(task, result);
@@ -303,7 +353,8 @@ namespace BetterRulesEngine
             return scope.Format(template, values);
         }
 
-        private ValueTask RunRuleActions(string workflowName, RuleResult result, CancellationToken cancellationToken)
+        private ValueTask RunRuleActions(Dictionary<string, WorkflowEntry> workflows, string workflowName, RuleResult result,
+            CancellationToken cancellationToken)
         {
             if (result.Node.HasChildActions)
             {
@@ -312,29 +363,30 @@ namespace BetterRulesEngine
                 {
                     var child = children[i];
                     if (!child.Node.HasActions) continue;
-                    var task = RunRuleActions(workflowName, child, cancellationToken);
-                    if (!task.IsCompletedSuccessfully) return ContinueRunRuleActionsAsync(task, workflowName, result, i + 1, cancellationToken);
+                    var task = RunRuleActions(workflows, workflowName, child, cancellationToken);
+                    if (!task.IsCompletedSuccessfully) return ContinueRunRuleActionsAsync(workflows, task, workflowName, result, i + 1, cancellationToken);
                 }
             }
 
-            return RunOwnAction(workflowName, result, 0, cancellationToken);
+            return RunOwnAction(workflows, workflowName, result, 0, cancellationToken);
         }
 
-        private async ValueTask ContinueRunRuleActionsAsync(ValueTask pending, string workflowName, RuleResult result,
-            int nextChild, CancellationToken cancellationToken)
+        private async ValueTask ContinueRunRuleActionsAsync(Dictionary<string, WorkflowEntry> workflows, ValueTask pending,
+            string workflowName, RuleResult result, int nextChild, CancellationToken cancellationToken)
         {
             await pending.ConfigureAwait(false);
             var children = result.Children;
             for (var i = nextChild; i < children.Count; i++)
             {
                 var child = children[i];
-                if (child.Node.HasActions) await RunRuleActions(workflowName, child, cancellationToken).ConfigureAwait(false);
+                if (child.Node.HasActions) await RunRuleActions(workflows, workflowName, child, cancellationToken).ConfigureAwait(false);
             }
 
-            await RunOwnAction(workflowName, result, 0, cancellationToken).ConfigureAwait(false);
+            await RunOwnAction(workflows, workflowName, result, 0, cancellationToken).ConfigureAwait(false);
         }
 
-        private ValueTask RunOwnAction(string workflowName, RuleResult result, int depth, CancellationToken cancellationToken)
+        private ValueTask RunOwnAction(Dictionary<string, WorkflowEntry> workflows, string workflowName, RuleResult result, int depth,
+            CancellationToken cancellationToken)
         {
             var isSuccess = result.IsSuccess;
             var action = isSuccess ? result.Node.OnSuccess : result.Node.OnFailure;
@@ -365,7 +417,7 @@ namespace BetterRulesEngine
             {
                 try
                 {
-                    var context = new ActionContext(this, result, action.Arguments, depth, cancellationToken);
+                    var context = new ActionContext(this, workflows, result, action.Arguments, depth, cancellationToken);
                     var task = action.Action.ExecuteAsync(context);
                     if (!task.IsCompletedSuccessfully)
                     {
@@ -471,9 +523,9 @@ namespace BetterRulesEngine
             return entry.GetPlan(workflows, _options, inputs, types);
         }
 
-        private WorkflowPlan GetPlanAndFrame(string workflowName, RuleInput[] inputs, out object?[] frame)
+        private WorkflowPlan GetPlanAndFrame(Dictionary<string, WorkflowEntry> workflows, string workflowName, RuleInput[] inputs,
+            out object?[] frame)
         {
-            var workflows = _workflows;
             var entry = GetEntry(workflows, workflowName);
             var last = entry.LastPlan;
             if (last != null && last.InputCount == inputs.Length)

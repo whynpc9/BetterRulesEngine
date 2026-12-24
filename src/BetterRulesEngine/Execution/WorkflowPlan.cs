@@ -69,7 +69,7 @@ namespace BetterRulesEngine
         {
             cancellationToken.ThrowIfCancellationRequested();
             var fault = _hasGlobals ? RunGlobals(frame) : null;
-            if (_hitPolicy != HitPolicy.Collect) return EvaluateUntilHit(frame, fault, cancellationToken);
+            if (_hitPolicy == HitPolicy.First || _hitPolicy == HitPolicy.FirstPassed) return EvaluateUntilHit(frame, fault, cancellationToken);
             var rules = _rules;
             var results = new RuleResult[rules.Length];
             if (fault == null && _observers.Length == 0)
@@ -146,6 +146,30 @@ namespace BetterRulesEngine
             var result = globalsFault == null ? rule.Evaluate(frame, cancellationToken) : rule.Fault(frame, globalsFault);
             Observers.RuleEvaluated(observers, _workflowName, result, started);
             return result;
+        }
+
+        /// <summary>Evaluates the table cell by cell, each at most once, and up to where the hit policy would stop.</summary>
+        public TableExplanation ExplainTable(object?[] frame)
+        {
+            var fault = _hasGlobals ? RunGlobals(frame) : null;
+            if (fault != null) throw fault.ToException("Error in global params", null);
+            var rows = new RowExplanation[_rules.Length];
+            var stopped = false;
+            for (var i = 0; i < rows.Length; i++)
+            {
+                var row = _rules[i].Node.Row!;
+                rows[i] = stopped ? row.Unreached() : row.Explain(_rules[i].Scope, frame);
+                if (_hitPolicy == HitPolicy.First && rows[i].Status != MatchStatus.NotMatched) stopped = true;
+            }
+
+            return new TableExplanation(rows);
+        }
+
+        public TableAnalysis AnalyzeTable(IReadOnlyDictionary<string, string>? domains)
+        {
+            var globals = _globals.Scope;
+            var scope = new ExpressionScope(_options, _options.Languages[RuleExpressionType.LambdaExpression], globals.Types, globals.Slots);
+            return TableAnalyzer.Analyze(scope, _options, Table!, _rules.Select(r => r.Node.Row!).ToArray(), domains);
         }
 
         /// <summary>Compiles everything and reports what is invalid, without evaluating.</summary>

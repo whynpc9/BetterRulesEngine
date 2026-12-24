@@ -69,6 +69,7 @@ Chains execution to another top-level rule in the same or another workflow and r
 - `InputFilter` *(optional)*: list of input/param names to forward. If omitted, all inputs and params in scope are forwarded.
 - `AdditionalInputs` *(optional)*: list of `{ "Name", "Expression" }` evaluated in the current rule's scope and added to the chained call.
 - **Safety & errors:** Chaining depth is capped at **64** to prevent infinite recursion / stack overflow, and any error in the chained rule is propagated as an action error instead of silently swallowed.
+- **Updates while rules run:** a chained rule comes from the same definitions as the rule that triggered it, even if `AddOrUpdateWorkflow` or `RemoveWorkflow` is called in between. See [Changing Workflows While Rules Run](validation-and-tooling.md#changing-workflows-while-rules-run).
 
 ## Writing Custom Actions
 
@@ -143,7 +144,7 @@ var options = new RuleEngineOptions()
 - `context.Evaluate<T>(expression)`: Evaluates an expression over the rule's inputs, `GlobalParams`, and `LocalParams`. **Compiled once and cached automatically.** Throws `RuleExpressionException` if invalid, or `RuleException` (with `Failure` and `InnerException`) if evaluation fails; if unhandled, those details are preserved on `RuleResult.OutputException`.
 - `context.Format(template)`: Formats a `{expr}` / `{expr:format}` template in the rule's scope (with the same exception behavior as `Evaluate<T>`).
 - `context.Result`: The `RuleResult` that triggered this action.
-- `context.Engine`: The owning `RuleEngine`.
+- `context.Engine`: The owning `RuleEngine`. What you call on it uses its current workflows, which may have been updated since the execution started.
 - `context.CancellationToken`: Cancellation token passed to `ExecuteAsync`.
 
 > **Thread safety:** A single `IRuleAction` instance serves all concurrent executions — keep it stateless or thread-safe.

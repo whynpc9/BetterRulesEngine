@@ -71,7 +71,7 @@ namespace BetterRulesEngine
                 inputs = list.ToArray();
             }
 
-            var chained = await context.Engine.ExecuteRuleAsync(arguments.Get<string>("workflowName"),
+            var chained = await context.Engine.ExecuteRuleAsync(context.Workflows, arguments.Get<string>("workflowName"),
                 arguments.Get<string>("ruleName"), inputs, context.Depth + 1, context.CancellationToken).ConfigureAwait(false);
 
             var error = chained.Exception ?? chained.OutputException;

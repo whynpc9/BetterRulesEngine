@@ -13,7 +13,7 @@
 ## 为什么选择 BetterRulesEngine？
 
 - **无缝兼容 JSON 配置** —— 开箱运行现有的 `microsoft/RulesEngine` 工作流 JSON、Dynamic LINQ 表达式、`GlobalParams`/`LocalParams`、工作流注入、`OutputExpression` 与 `EvaluateRule`。
-- **内置决策表（Decision Tables）** —— 用表格清晰表达多条件业务逻辑，支持区间（`[100..1000)`）、列表（`"DE", "FR"`）、比较（`>= 1000`）与自定义谓词（`_.StartsWith("N")`），提供 `First` 和 `Collect` 两种命中策略。
+- **内置决策表（Decision Tables）** —— 用表格清晰表达多条件业务逻辑，支持区间（`[100..1000)`）、列表（`"DE", "FR"`）、比较（`>= 1000`）与自定义谓词（`_.StartsWith("N")`），提供 `First`、`Collect` 和 `Unique` 三种命中策略。可在上线前找出空缺、重叠与无法到达的行（`AnalyzeTable`），并查看由哪个单元格决定了结果（`ExplainTable`）。
 - **更简洁的规则编写体验** —— `Rule` 原生支持 `Guard`（前置守卫，同时保护 `LocalParams`）、`Message`（模板消息 `{order.Total:F2}`）和 `Output`（输出表达式）；支持 `RuleSet` 以及工作流/规则集级 `HitPolicy`（`Collect`、`First`、`FirstPassed`），轻松实现按优先级命中。
 - **规则编辑器友好与清晰诊断** —— 无需运行时数据即可静态校验规则，拼写错误提示位置与建议（`Did you mean Total?`）以及写法提示（`Hint`）；运行时表达式失败可精准定位到空成员或集合元素（`ExplainErrors`）；支持依赖字段引用分析，并随包附带 [JSON Schema](schema/workflow.schema.json)。
 - **生产级特性** —— 线程安全的编译缓存、针对 `DataRow`/字典的强类型 `RowSchema` 与 `AddDataRowAdapter()`、无效规则容错加载（`InvalidRuleMode.Fault`）、启动预热、`CancellationToken` 取消支持以及零开销的 `IRuleObserver` 可观测性钩子。
@@ -28,7 +28,7 @@ dotnet add package BetterRulesEngine
 或在 `.csproj` 中直接添加引用：
 
 ```xml
-<PackageReference Include="BetterRulesEngine" Version="0.2.2" />
+<PackageReference Include="BetterRulesEngine" Version="0.3.0" />
 ```
 
 ## 快速上手
@@ -112,6 +112,8 @@ object? discount = result.FirstPassed?.Output;
 | 评估单条顶层规则及其动作 | `await engine.ExecuteRuleAsync(workflow, ruleName, inputs)` |
 | 仅评估规则（同步，不执行动作） | `engine.Evaluate(workflow, inputs)` |
 | 评估决策表 | `engine.EvaluateTable(workflow, inputs)` |
+| 查找决策表中的空缺、重叠与无法到达的行 | `engine.AnalyzeTable(workflow, RuleInput.OfType("order", typeof(Order)))` |
+| 查看决策表中哪些单元格匹配、哪些不匹配 | `engine.ExplainTable(workflow, inputs)` |
 | 评估单个表达式 | `engine.EvaluateExpression<bool>("order.Quantity > 18", ("order", order))` |
 | 格式化消息模板 | `engine.Format("Shipped {order.ShippedAt:yyyy-MM-dd}", ("order", order))` |
 | 无数据静态校验并预热编译 | `engine.Validate(workflow, RuleInput.OfType("order", typeof(Order)))` |
@@ -124,7 +126,7 @@ object? discount = result.FirstPassed?.Output;
 |---|---|---|
 | **快速入门** —— 安装、传参、`RowSchema`、结果处理、依赖注入与生命周期 | [getting-started.md](docs/zh-CN/getting-started.md) | [Getting Started](docs/getting-started.md) |
 | **工作流、规则与表达式** —— JSON/C#、`HitPolicy`、`Guard`、`Message`、`Output`、参数、嵌套与注入 | [workflows-and-rules.md](docs/zh-CN/workflows-and-rules.md) | [Workflows, Rules & Expressions](docs/workflows-and-rules.md) |
-| **决策表** —— 单元格语法、`First`/`Collect` 策略、单元格级校验、独立表与工作流表 | [decision-tables.md](docs/zh-CN/decision-tables.md) | [Decision Tables](docs/decision-tables.md) |
+| **决策表** —— 单元格语法、`First`/`Collect`/`Unique` 策略、单元格级校验、空缺与重叠分析、独立表与工作流表 | [decision-tables.md](docs/zh-CN/decision-tables.md) | [Decision Tables](docs/decision-tables.md) |
 | **动作与扩展机制** —— 内置/自定义动作、自定义表达式语言、输入适配器与编译器 | [actions-and-extensibility.md](docs/zh-CN/actions-and-extensibility.md) | [Actions & Extensibility](docs/actions-and-extensibility.md) |
 | **校验、规则编辑器与生产实践** —— 静态校验、写法提示、错误诊断、容错加载、引用分析、JSON Schema、可观测性与安全 | [validation-and-tooling.md](docs/zh-CN/validation-and-tooling.md) | [Validation, Rule Editors & Production](docs/validation-and-tooling.md) |
 | **从 microsoft/RulesEngine 迁移** —— API 对照表与有意设计的行为差异 | [migrating-from-rulesengine.md](docs/zh-CN/migrating-from-rulesengine.md) | [Migrating from RulesEngine](docs/migrating-from-rulesengine.md) |

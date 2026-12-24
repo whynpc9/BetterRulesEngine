@@ -63,16 +63,25 @@ namespace BetterRulesEngine
     /// <summary>What an action can see and do.</summary>
     public sealed class ActionContext
     {
-        internal ActionContext(RuleEngine engine, RuleResult result, ActionArguments arguments, int depth, CancellationToken cancellationToken)
+        internal ActionContext(RuleEngine engine, Dictionary<string, WorkflowEntry> workflows, RuleResult result, ActionArguments arguments,
+            int depth, CancellationToken cancellationToken)
         {
             Engine = engine;
+            Workflows = workflows;
             Result = result;
             Arguments = arguments;
             Depth = depth;
             CancellationToken = cancellationToken;
         }
 
+        /// <summary>
+        /// The engine that runs the action. What is called on it uses its current workflows, which may have been updated since
+        /// the rule was evaluated. EvaluateRule uses those the execution started with.
+        /// </summary>
         public RuleEngine Engine { get; }
+
+        /// <summary>The workflows as they were when the execution started.</summary>
+        internal Dictionary<string, WorkflowEntry> Workflows { get; }
 
         /// <summary>The result of the rule that triggered the action, including its inputs and params.</summary>
         public RuleResult Result { get; }

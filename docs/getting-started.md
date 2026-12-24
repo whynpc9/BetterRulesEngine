@@ -15,7 +15,7 @@ dotnet add package BetterRulesEngine
 Or via PackageReference in your `.csproj`:
 
 ```xml
-<PackageReference Include="BetterRulesEngine" Version="0.2.2" />
+<PackageReference Include="BetterRulesEngine" Version="0.3.0" />
 ```
 
 `BetterRulesEngine` multi-targets **`netstandard2.0`** and **`netstandard2.1`**, so it works across:

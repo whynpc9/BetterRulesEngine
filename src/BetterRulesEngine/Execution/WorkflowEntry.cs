@@ -56,7 +56,7 @@ namespace BetterRulesEngine
                 errors.Add("Rules, WorkflowsToInject or DecisionTable is required.");
             }
 
-            if (workflow.HitPolicy is { } policy && !Enum.IsDefined(typeof(HitPolicy), policy))
+            if (workflow.HitPolicy is { } policy && (policy == HitPolicy.Unique || !Enum.IsDefined(typeof(HitPolicy), policy)))
             {
                 errors.Add($"HitPolicy `{policy}` is not supported; use Collect, First or FirstPassed.");
             }

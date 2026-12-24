@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace BetterRulesEngine
 {
@@ -125,6 +126,23 @@ namespace BetterRulesEngine
 
         /// <summary>What to write instead, if a different name is not enough and it is known.</summary>
         public string? Hint { get; }
+    }
+
+    /// <summary>Several rows of a <see cref="DecisionTable"/> match, although <see cref="HitPolicy.Unique"/> allows only one.</summary>
+    public class DecisionConflictException : Exception
+    {
+        public DecisionConflictException(string workflowName, IReadOnlyList<DecisionHit> hits)
+            : base($"Only one row of decision table `{workflowName}` may match, but {hits.Count} do: " +
+                   string.Join(", ", hits.Select(h => DecisionTableRules.Label(h.Row, h.RowNumber))) + ".")
+        {
+            WorkflowName = workflowName;
+            Hits = hits;
+        }
+
+        public string WorkflowName { get; }
+
+        /// <summary>The rows that match, in table order.</summary>
+        public IReadOnlyList<DecisionHit> Hits { get; }
     }
 
     /// <summary>A rule that was loaded although its definition is invalid; see <see cref="RuleEngineOptions.InvalidRules"/>.</summary>

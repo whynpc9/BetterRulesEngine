@@ -27,7 +27,7 @@ if (errors.Count > 0)
 - `GlobalParams` 与 `LocalParams`
 - 每条规则的 `Guard`、`Expression`、`Message`、`Output` 以及所有嵌套子规则
 - 内置动作与实现了 `Validate(ActionValidationContext)` 的自定义 `IRuleAction`
-- `DecisionTable` 的每个输入列、`When` 条件单元格与 `Then` 输出单元格（以 `DecisionCellException` 返回）
+- `DecisionTable` 的每个输入列、`When` 条件单元格与 `Then` 输出单元格（以 `DecisionCellException` 返回）。如需查找空缺、重叠与无法到达的行，请使用 [`AnalyzeTable`](decision-tables.md#查找空缺重叠与无法到达的行)
 
 对于 `DataTable` / 字典输入，传入 `RowSchema.InputType("order")` 即可（使用 `AddDataRowAdapter()` 时传入 `RowSchema.FromTable(dataTable, allColumnsNullable: true).InputType("order")`）。
 
@@ -251,7 +251,10 @@ Exception? original = error.InnerException; // NullReferenceException
 - **不出错就没有开销。** 只有在表达式失败后，引擎才会逐步重新评估一次该表达式，因此**其中调用的方法会再次执行**。与不提供解释相比，一次失败的耗时大约翻倍。
 - **不做猜测。** 如果第二次评估没有以同样的方式失败，`Failure` 为 `null`，错误信息沿用原始异常的内容。含有赋值或循环的自定义语言，以及因超时或取消而失败的表达式也是如此。
 - **解释中不含数据。** 它只说明读取了什么，不会附带具体的值。`Failure.Values` 保存的是数据本身，写入日志前请谨慎处理。
-- 将 `RuleEngineOptions.ExplainErrors` 设为 `false` 可关闭此功能。
+- 将 `RuleEngineOptions.ExplainErrors` 设为 `false` 可关闭此功能。此后无论表达式是否失败，每个方法都只会按表达式本身的写法被调用。如果方法有副作用或开销很大，请选择关闭。
+- **只重新执行失败的部分。** 被跳过或未执行到的规则、守卫与参数，绝不会为了生成解释而执行。
+
+即使没有失败，也不能保证表达式中的方法只被调用一次：决策表中的区间单元格（如 `[1..10)`）会读取两次输入列。规则中使用的方法最好没有副作用。
 
 ## 启动预热与缓存最佳实践
 
@@ -261,6 +264,18 @@ Exception? original = error.InnerException; // NullReferenceException
   - 当输入可能为 `null` 或具体集合类型不固定（`List<T>`、`T[]`、LINQ 迭代器）时，使用 `RuleInput.Of<T>` 固定静态类型。
   - 对于含可空列的 `DataRow` 和字典，优先使用 `RowSchema` 替代 `ExpandoObject`。如果无法预先得知 `DataRow` 有哪些列，`AddDataRowAdapter()` 也会在列相同的表之间共享编译计划。
 - **有界缓存：** `RuleEngineOptions.MaxCachedExpressions`（默认 `4096`）用于限制单个引擎中临时表达式和不同输入形状的缓存上限，防止动态生成表达式无限消耗内存。
+
+## 在规则运行期间更改工作流
+
+`AddWorkflow`、`AddOrUpdateWorkflow`、`RemoveWorkflow` 与 `ClearWorkflows` 可以随时安全调用，并且每次调用都整体生效。一次执行始终使用它开始时的定义，包括被注入的工作流以及通过 `EvaluateRule` 链式调用的规则；下一次执行才会使用新的定义。
+
+有两种情况不在此保证范围内：自定义动作通过 `context.Engine` 发起的调用，以及您自己发起的、彼此相关的多次调用。如果它们需要同一份定义，或者您希望在新定义投入使用前先进行校验，请构建一个新引擎再整体替换：
+
+```csharp
+var next = RuleEngine.FromJson(json, options);
+var errors = next.Validate("Discount", RuleInput.OfType("order", typeof(Order))); // 同时完成预热
+if (errors.Count == 0) _engine = next; // volatile 字段；调用方每次请求只读取一次
+```
 
 ## 已知限制与设计取舍
 

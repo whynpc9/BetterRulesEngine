@@ -26,6 +26,18 @@ jobs:
           name: packages
           path: artifacts/*
 
+  # The workflow format is that of microsoft/RulesEngine; the other jobs compare with its latest version.
+  reference-6-0-0:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - run: dotnet test test/BetterRulesEngine.Tests -c Release -f net8.0 -p:ReferenceVersion=6.0.0
+
   net-framework:
     runs-on: windows-latest
     steps:
