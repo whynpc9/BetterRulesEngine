@@ -28,7 +28,7 @@ dotnet add package BetterRulesEngine
 Or add directly to your `.csproj`:
 
 ```xml
-<PackageReference Include="BetterRulesEngine" Version="0.2.2" />
+<PackageReference Include="BetterRulesEngine" Version="0.3.0" />
 ```
 
 ## Quick Start
