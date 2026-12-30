@@ -302,6 +302,7 @@ BetterRulesEngine compiles and executes expressions directly on the CLR:
 Built-in safeguards and hardening options:
 - **Restrict callable types:** Set `AutoRegisterInputTypes = false` so expressions can only call static/constructor methods on types you explicitly pass to `AddTypes(...)` (note: instance methods on input objects themselves remain callable).
 - **Pass minimal DTOs:** Pass dedicated read-only DTOs / records as rule inputs instead of domain entities with services, `DbContext`, or mutating methods attached.
+- **No reflection:** Of a type, such as `order.GetType()`, expressions can only read `Name`, `FullName` and `Namespace`, compare it and call `ToString()`. Anything else is rejected, as it would lead to every loaded type and its methods. For untyped values this is checked when the rule runs, not by `Validate`. Set `AllowReflection = true` to permit it. Your own methods can use reflection either way, so do not register any that load types or call methods by name.
 - **Read-only dictionaries:** Mutating calls on dictionaries (such as `Remove` or `TryAdd`) are rejected automatically.
 - **Nesting depth limit:** Expressions nested more than 128 levels deep are rejected to prevent stack overflow crashes.
 - **Action cycle limit:** `EvaluateRule` chaining is capped at 64 levels deep.

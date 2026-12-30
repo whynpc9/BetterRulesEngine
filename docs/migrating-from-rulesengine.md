@@ -132,3 +132,5 @@ Keep these intentional differences in mind when migrating:
    `"and"`, `"andalso"`, `"or"`, and `"orelse"` work in addition to PascalCase.
 10. **A failing expression is explained, by evaluating it once more.**
     Methods it calls run again; see [Finding Out Why an Expression Failed](validation-and-tooling.md#finding-out-why-an-expression-failed). `EvaluateExpression` and `Format` throw a `RuleException` with the original exception as `InnerException`.
+11. **Expressions cannot use reflection.**
+    `order.GetType().Name` works, but `order.GetType().Assembly` and other members that lead to more types are rejected, unless `AllowReflection` is set. See [Security and Trust Model](validation-and-tooling.md#security-and-trust-model).

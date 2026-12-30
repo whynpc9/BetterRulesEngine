@@ -37,6 +37,7 @@ namespace BetterRulesEngine
         }
 
         public IReadOnlyList<Slot> Slots { get; }
+        public bool AllowReflection => _options.AllowReflection;
         public IExpressionLanguage Language => _language;
         public TypeSet Types => _types;
 
@@ -51,7 +52,8 @@ namespace BetterRulesEngine
             try
             {
                 if (string.IsNullOrWhiteSpace(text)) throw new ArgumentException("The expression is empty.");
-                return _language.Parse(new ExpressionSource(text!, _parameters, resultType, _types));
+                var body = _language.Parse(new ExpressionSource(text!, _parameters, resultType, _types));
+                return _options.AllowReflection ? body : ReflectionGuard.Apply(body, text!);
             }
             catch (Exception ex)
             {
