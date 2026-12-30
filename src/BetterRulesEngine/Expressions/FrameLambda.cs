@@ -50,6 +50,7 @@ namespace BetterRulesEngine
             FastCompiler.ShapeCache? shapes = null)
         {
             if (body.Type != typeof(T)) body = Expression.Convert(body, typeof(T));
+            body = WhereMerger.Merge(body, slots);
             if (ReferenceEquals(compiler, RuleEngineOptions.DefaultCompiler) &&
                 FastCompiler.TryCompile<T>(body, slots, shapes) is { } fast)
             {
@@ -63,6 +64,7 @@ namespace BetterRulesEngine
         public static Func<object?[], T> Compile<T>(Expression body, IReadOnlyList<Slot> slots, Func<LambdaExpression, Delegate> compiler)
         {
             if (body.Type != typeof(T)) body = Expression.Convert(body, typeof(T));
+            body = WhereMerger.Merge(body, slots);
             var builder = new FrameLambda(slots, compiler);
             var lambda = Expression.Lambda<Func<object?[], T>>(builder.Rewrite(body), builder._frame);
             return (Func<object?[], T>)compiler(lambda);
@@ -74,6 +76,7 @@ namespace BetterRulesEngine
             IReadOnlyList<(Slot Slot, Expression Value)> assignments, IReadOnlyList<Slot> slots, Func<LambdaExpression, Delegate> compiler,
             int progressIndex = -1, int madeBefore = 0)
         {
+            assignments = assignments.Select(a => (a.Slot, WhereMerger.Merge(a.Value, slots))).ToList();
 #if !NETSTANDARD2_0
             if (ReferenceEquals(compiler, RuleEngineOptions.DefaultCompiler) &&
                 FastCompiler.TryCompileAssignments(assignments, slots, progressIndex, madeBefore) is { } fast)
@@ -96,19 +99,19 @@ namespace BetterRulesEngine
             return (Action<object?[]>)compiler(lambda);
         }
 
-        internal static Delegate CompileHoistedPredicate(LambdaExpression node, IReadOnlyList<Slot> slots, ParameterExpression? outer)
+        internal static Delegate CompileHoisted(LambdaExpression node, IReadOnlyList<Slot> slots, ParameterExpression? outer)
         {
             var builder = new FrameLambda(slots, RuleEngineOptions.DefaultCompiler);
             var item = node.Parameters[0];
             if (outer == null)
             {
-                var type = typeof(Func<,,>).MakeGenericType(typeof(object[]), item.Type, typeof(bool));
+                var type = typeof(Func<,,>).MakeGenericType(typeof(object[]), item.Type, node.ReturnType);
                 var body = builder.Rewrite(node.Body);
                 return Expression.Lambda(type, body, builder._frame, item).Compile();
             }
             else
             {
-                var type = typeof(Func<,,,>).MakeGenericType(typeof(object[]), outer.Type, item.Type, typeof(bool));
+                var type = typeof(Func<,,,>).MakeGenericType(typeof(object[]), outer.Type, item.Type, node.ReturnType);
                 var body = builder.Rewrite(node.Body);
                 return Expression.Lambda(type, body, builder._frame, outer, item).Compile();
             }
@@ -223,6 +226,17 @@ namespace BetterRulesEngine
             public Type Type { get; }
             public bool UsesFrame { get; }
             public ParameterExpression? Outer { get; }
+        }
+
+        /// <summary>Whether a method of the type may change it, so that each lambda needs a copy of its own.</summary>
+        internal static bool IsMutableValueType(Type type)
+        {
+            if (!type.IsValueType) return false;
+            if (Nullable.GetUnderlyingType(type) is { } underlying) type = underlying;
+            return !(type.IsPrimitive || type.IsEnum ||
+                type == typeof(decimal) || type == typeof(DateTime) ||
+                type == typeof(DateTimeOffset) || type == typeof(TimeSpan) ||
+                type == typeof(Guid));
         }
 
         private static MethodInfo GetMethod(string name) =>
