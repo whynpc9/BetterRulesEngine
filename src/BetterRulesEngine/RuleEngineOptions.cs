@@ -61,6 +61,7 @@ namespace BetterRulesEngine
             NestedRuleExecutionMode = other.NestedRuleExecutionMode;
             CaseSensitive = other.CaseSensitive;
             AutoRegisterInputTypes = other.AutoRegisterInputTypes;
+            AllowReflection = other.AllowReflection;
             ThrowOnError = other.ThrowOnError;
             InvalidRules = other.InvalidRules;
             ExplainErrors = other.ExplainErrors;
@@ -84,6 +85,13 @@ namespace BetterRulesEngine
         /// When false, only types added with <see cref="AddTypes"/> are callable.
         /// </summary>
         public bool AutoRegisterInputTypes { get; set; } = true;
+
+        /// <summary>
+        /// Lets expressions use reflection, such as <c>order.GetType().Assembly</c>. Default false, as they could reach every
+        /// loaded type that way, whatever <see cref="AutoRegisterInputTypes"/> says. Name, FullName and Namespace of a type can
+        /// always be read. Methods of your own that use reflection are not affected.
+        /// </summary>
+        public bool AllowReflection { get; set; }
 
         /// <summary>
         /// Throw when a rule cannot be compiled or evaluated, instead of returning a

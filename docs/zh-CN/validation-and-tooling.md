@@ -288,7 +288,7 @@ if (errors.Count == 0) _engine = next; // volatile 字段；调用方每次请�
 
 这是有意的设计取舍。表达式在编译时就绑定到已知的类型，因此运行速度快，`Validate` 也能在没有数据的情况下发现错误；无类型的值则两者都无法提供。请使用类，或用 [`RowSchema`](getting-started.md#处理-datatabledatarow字典与-expandoobject)（对 `DataRow` 也可用 `AddDataRowAdapter()`）描述数据：前一种错误不会发生，后一种会被报告。
 
-**规则运行期间请勿修改输入**，无论是在其他线程中，还是在表达式调用的方法或属性中。如果 `Any`、`All` 或 `Count` 正在遍历的 `List<T>` 被修改，.NET Framework 通常会报告 `InvalidOperationException`，而 .NET 5 及更高版本不会察觉（LINQ 自身从 .NET 9 起也是如此）：新增的元素会被跳过，已移除的元素可能为 `null`，也可能仍是原来的值。对于缓存等共享对象，请整体替换而不是就地修改，或传入副本。
+**规则运行期间请勿修改输入**，无论是在其他线程中，还是在表达式调用的方法或属性中。如果 `Any`、`All`、`Count` 或 `Sum`（直接调用或接在 `Where` 之后）正在遍历的 `List<T>` 被修改，.NET Framework 通常会报告 `InvalidOperationException`，而 .NET 5 及更高版本不会察觉（LINQ 自身从 .NET 9 起也大致如此）：新增的元素会被跳过，已移除的元素可能为 `null`，也可能仍是原来的值。对于缓存等共享对象，请整体替换而不是就地修改，或传入副本。
 
 ## 安全与信任模型
 
@@ -302,6 +302,7 @@ BetterRulesEngine 会将表达式直接编译为 CLR 委托并执行：
 内置防护与加固建议：
 - **收敛可调用类型：** 将 `AutoRegisterInputTypes` 设为 `false`，这样表达式只能调用通过 `AddTypes(...)` 显式注册类型的静态方法/构造函数（注意：输入对象自身的实例方法仍可被调用）。
 - **传入精简的只读 DTO：** 向规则传入专门的只读 DTO / `record`，不要直接传入挂载了服务、`DbContext` 或修改方法的领域实体。
+- **禁止反射：** 对于 `order.GetType()` 这样的类型对象，表达式只能读取 `Name`、`FullName` 与 `Namespace`、进行相等比较以及调用 `ToString()`。其他用法都会被拒绝，否则表达式可以由此访问所有已加载的类型及其方法。对于无类型的值，该检查在规则运行时进行，`Validate` 不会报告。如需放开，请设置 `AllowReflection = true`。您自己的方法始终可以使用反射，因此请勿注册按名称加载类型或调用方法的方法。
 - **字典只读保护：** 表达式中对字典的修改调用（如 `Remove`、`TryAdd`）会被自动拒绝。
 - **嵌套深度限制：** 超过 128 层嵌套的表达式会被拒绝，避免引发进程级 `StackOverflowException`。
 - **动作递归限制：** `EvaluateRule` 链式调用深度限制为 64 层。

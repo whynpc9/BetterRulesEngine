@@ -19,7 +19,7 @@ namespace BetterRulesEngine
         private static readonly ConditionalWeakTable<Type, Dictionary<string, PropertyInfo>> Properties =
             new ConditionalWeakTable<Type, Dictionary<string, PropertyInfo>>();
 
-        public static string Format(string message, IReadOnlyDictionary<string, object?> inputs) =>
+        public static string Format(string message, IReadOnlyDictionary<string, object?> inputs, bool allowReflection) =>
             Placeholder.Replace(message, match =>
             {
                 try
@@ -28,6 +28,7 @@ namespace BetterRulesEngine
                     if (!inputs.TryGetValue(path[0], out var value)) return match.Value;
                     foreach (var name in path.Skip(1))
                     {
+                        if (!allowReflection && ReflectionGuard.Rejects(value, name)) return match.Value;
                         if (!TryGetMember(value, name, out value)) return match.Value;
                     }
 

@@ -41,11 +41,16 @@ namespace BetterRulesEngine
                 new ExpressionParser(parameters, text, Array.Empty<object>(), config).Parse(resultType);
         }
 
-        private static ParsingConfig CreateConfig(TypeSet types) => new ParsingConfig
+        private static ParsingConfig CreateConfig(TypeSet types)
         {
-            CustomTypeProvider = new TypeProvider(types.Types),
-            IsCaseSensitive = types.CaseSensitive,
-        };
+            var config = new ParsingConfig
+            {
+                CustomTypeProvider = new TypeProvider(types.Types),
+                IsCaseSensitive = types.CaseSensitive,
+            };
+            config.ExpressionPromoter = new CachingPromoter(config);
+            return config;
+        }
 
         private sealed class TypeProvider : DefaultDynamicLinqCustomTypeProvider
         {

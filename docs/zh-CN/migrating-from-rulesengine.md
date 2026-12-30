@@ -132,3 +132,5 @@ foreach (var r in result.Passed)
    除了 PascalCase 外，`"and"`、`"andalso"`、`"or"`、`"orelse"` 均可正常识别。
 10. **表达式失败时会重新评估一次，以解释原因。**
     其中调用的方法会再次执行，详见[定位表达式的失败原因](validation-and-tooling.md#定位表达式的失败原因)。`EvaluateExpression` 与 `Format` 会抛出 `RuleException`，原始异常位于 `InnerException`。
+11. **表达式不能使用反射。**
+    `order.GetType().Name` 可以使用，但 `order.GetType().Assembly` 等会通向其他类型的成员会被拒绝，除非设置了 `AllowReflection`。详见[安全与信任模型](validation-and-tooling.md#安全与信任模型)。

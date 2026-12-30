@@ -113,7 +113,7 @@ namespace BetterRulesEngine
             }
 
             private Delegate GetCompiled() =>
-                _compiled ??= FrameLambda.CompileHoistedPredicate(_predicate, _slots, _outer);
+                _compiled ??= FrameLambda.CompileHoisted(_predicate, _slots, _outer);
 
             [MethodImpl(MethodImplOptions.NoInlining)]
             public bool Any<T>(IEnumerable<T> source, object?[] frame) =>
@@ -138,6 +138,38 @@ namespace BetterRulesEngine
             [MethodImpl(MethodImplOptions.NoInlining)]
             public int CountOuter<TOuter, T>(IEnumerable<T> source, object?[] frame, TOuter outer) =>
                 FrameLinq.Count(source, (Func<object?[], TOuter, T, bool>)GetCompiled(), frame, outer);
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public TValue Sum<T, TValue>(IEnumerable<T> source, object?[] frame)
+            {
+                var function = (Func<object?[], T, TValue>)GetCompiled();
+                return Sum<T, TValue>(source, item => function(frame, item));
+            }
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public TValue SumOuter<TOuter, T, TValue>(IEnumerable<T> source, object?[] frame, TOuter outer)
+            {
+                var function = (Func<object?[], TOuter, T, TValue>)GetCompiled();
+                return Sum<T, TValue>(source, item => function(frame, outer, item));
+            }
+
+            private static TValue Sum<T, TValue>(IEnumerable<T> source, Func<T, TValue> function)
+            {
+                switch ((object)function)
+                {
+                    case Func<T, int> f: return (TValue)(object)source.Sum(f);
+                    case Func<T, long> f: return (TValue)(object)source.Sum(f);
+                    case Func<T, float> f: return (TValue)(object)source.Sum(f);
+                    case Func<T, double> f: return (TValue)(object)source.Sum(f);
+                    case Func<T, decimal> f: return (TValue)(object)source.Sum(f);
+                    case Func<T, int?> f: return (TValue)(object)source.Sum(f)!;
+                    case Func<T, long?> f: return (TValue)(object)source.Sum(f)!;
+                    case Func<T, float?> f: return (TValue)(object)source.Sum(f)!;
+                    case Func<T, double?> f: return (TValue)(object)source.Sum(f)!;
+                    case Func<T, decimal?> f: return (TValue)(object)source.Sum(f)!;
+                    default: throw new NotSupportedException($"Cannot sum {typeof(TValue)}.");
+                }
+            }
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]

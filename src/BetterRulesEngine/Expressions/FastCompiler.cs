@@ -34,6 +34,9 @@ namespace BetterRulesEngine
         private static readonly MethodInfo FallbackAnyOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.AnyOuter))!;
         private static readonly MethodInfo FallbackAllOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.AllOuter))!;
         private static readonly MethodInfo FallbackCountOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.CountOuter))!;
+        private static readonly MethodInfo FallbackSum = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.Sum))!;
+        private static readonly MethodInfo FallbackSumOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.SumOuter))!;
+        private static readonly MethodInfo AddDecimals = typeof(decimal).GetMethod("op_Addition", new[] { typeof(decimal), typeof(decimal) })!;
 
         // CollectionsMarshal.AsSpan, which netstandard2.1 does not have but .NET 5 and later do; null on older runtimes.
         private static readonly MethodInfo? ListAsSpan = typeof(List<>).Assembly
@@ -199,14 +202,14 @@ namespace BetterRulesEngine
                         var entrySlot = entrySlots[j];
                         if (compiler._locals.ContainsKey(entrySlot.Parameter)) continue;
                         compiler.UnpackSlot(entrySlot);
-                        if (IsMutableValueType(entrySlot.Type))
+                        if (FrameLambda.IsMutableValueType(entrySlot.Type))
                         {
                             (ephemeralLocals ??= new List<ParameterExpression>()).Add(entrySlot.Parameter);
                         }
                     }
 
                     var (slot, value) = assignments[i];
-                    var cacheAssignedLocal = usedLater.Contains(slot.Parameter) && !IsMutableValueType(slot.Type);
+                    var cacheAssignedLocal = usedLater.Contains(slot.Parameter) && !FrameLambda.IsMutableValueType(slot.Type);
 
                     compiler.EmitLoadFrame();
                     compiler.EmitInt(slot.Index);
@@ -250,16 +253,6 @@ namespace BetterRulesEngine
             {
                 return null;
             }
-        }
-
-        private static bool IsMutableValueType(Type type)
-        {
-            if (!type.IsValueType) return false;
-            if (Nullable.GetUnderlyingType(type) is { } underlying) type = underlying;
-            return !(type.IsPrimitive || type.IsEnum ||
-                type == typeof(decimal) || type == typeof(DateTime) ||
-                type == typeof(DateTimeOffset) || type == typeof(TimeSpan) ||
-                type == typeof(Guid));
         }
 
         private void EmitLoadFrame() => _il.Emit(OpCodes.Ldarg_1);
@@ -687,9 +680,26 @@ namespace BetterRulesEngine
         private static bool IsInlinableLinq(MethodCallExpression node)
         {
             if (node.Method.DeclaringType != typeof(Enumerable) || node.Arguments.Count != 2) return false;
-            var name = node.Method.Name;
-            if (name != "Any" && name != "All" && name != "Count") return false;
-            return node.Arguments[1] is LambdaExpression lambda && lambda.Parameters.Count == 1 && lambda.ReturnType == typeof(bool);
+            if (!(node.Arguments[1] is LambdaExpression lambda) || lambda.Parameters.Count != 1) return false;
+            switch (node.Method.Name)
+            {
+                case "Any":
+                case "All":
+                case "Count":
+                    return lambda.ReturnType == typeof(bool);
+                case "Sum":
+                    return GetSumType(lambda.ReturnType) != null;
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>The type in which LINQ adds up values of the given type, or null if it has no Sum for them.</summary>
+        private static Type? GetSumType(Type valueType)
+        {
+            var type = Nullable.GetUnderlyingType(valueType) ?? valueType;
+            if (type == typeof(float)) return typeof(double);
+            return type == typeof(int) || type == typeof(long) || type == typeof(double) || type == typeof(decimal) ? type : null;
         }
 
         private bool TryEmitLinqLoop(MethodCallExpression node)
@@ -697,8 +707,10 @@ namespace BetterRulesEngine
             var name = node.Method.Name;
             var isAny = name == "Any";
             var isAll = name == "All";
+            var isSum = name == "Sum";
             var sourceExpr = node.Arguments[0];
             var predicate = (LambdaExpression)node.Arguments[1];
+            var resultType = isSum ? GetSumType(predicate.ReturnType)! : isAny || isAll ? typeof(bool) : typeof(int);
             var itemParam = predicate.Parameters[0];
             var itemType = node.Method.GetGenericArguments()[0];
             var sourceType = sourceExpr.Type;
@@ -719,7 +731,7 @@ namespace BetterRulesEngine
                 var idxLocal = _il.DeclareLocal(typeof(int));
                 var lenLocal = _il.DeclareLocal(typeof(int));
                 var itemLocal = _il.DeclareLocal(itemType);
-                var resultLocal = isAny || isAll ? _il.DeclareLocal(typeof(bool)) : _il.DeclareLocal(typeof(int));
+                var resultLocal = _il.DeclareLocal(resultType);
 
                 _il.Emit(OpCodes.Ldc_I4_0);
                 _il.Emit(OpCodes.Stloc, idxLocal);
@@ -727,7 +739,8 @@ namespace BetterRulesEngine
                 _il.Emit(OpCodes.Ldlen);
                 _il.Emit(OpCodes.Conv_I4);
                 _il.Emit(OpCodes.Stloc, lenLocal);
-                _il.Emit(isAll ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
+                if (isAll) _il.Emit(OpCodes.Ldc_I4_1);
+                else EmitDefault(resultType);
                 _il.Emit(OpCodes.Stloc, resultLocal);
 
                 var loopHead = _il.DefineLabel();
@@ -744,7 +757,7 @@ namespace BetterRulesEngine
                 EmitLoadElement(itemType);
                 _il.Emit(OpCodes.Stloc, itemLocal);
 
-                if (!EmitLoopBody(itemParam, itemLocal, predicate.Body, isAny, isAll, resultLocal, loopNext, done)) return false;
+                if (!EmitLoopBody(itemParam, itemLocal, predicate.Body, isAny, isAll, isSum, resultLocal, loopNext, done)) return false;
 
                 _il.MarkLabel(loopNext);
                 _il.Emit(OpCodes.Ldloc, idxLocal);
@@ -755,6 +768,7 @@ namespace BetterRulesEngine
 
                 _il.MarkLabel(done);
                 _il.Emit(OpCodes.Ldloc, resultLocal);
+                if (isSum) EmitFromSumType(predicate.ReturnType);
                 return true;
             }
 
@@ -784,8 +798,9 @@ namespace BetterRulesEngine
             _il.Emit(OpCodes.Bne_Un, slowPath);
 
             var listItemLocal = _il.DeclareLocal(itemType);
-            var resLocal = isAny || isAll ? _il.DeclareLocal(typeof(bool)) : _il.DeclareLocal(typeof(int));
-            _il.Emit(isAll ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
+            var resLocal = _il.DeclareLocal(resultType);
+            if (isAll) _il.Emit(OpCodes.Ldc_I4_1);
+            else EmitDefault(resultType);
             _il.Emit(OpCodes.Stloc, resLocal);
 
             _il.Emit(OpCodes.Ldloc, srcLocal);
@@ -817,7 +832,7 @@ namespace BetterRulesEngine
                 _il.Emit(OpCodes.Stloc, listItemLocal);
 
                 var listNext = _il.DefineLabel();
-                if (!EmitLoopBody(itemParam, listItemLocal, predicate.Body, isAny, isAll, resLocal, listNext, endLabel)) return false;
+                if (!EmitLoopBody(itemParam, listItemLocal, predicate.Body, isAny, isAll, isSum, resLocal, listNext, endLabel)) return false;
 
                 _il.MarkLabel(listNext);
                 _il.Emit(OpCodes.Ldloc, spanIndexLocal);
@@ -841,7 +856,7 @@ namespace BetterRulesEngine
                 _il.Emit(OpCodes.Call, enumType.GetProperty("Current")!.GetGetMethod()!);
                 _il.Emit(OpCodes.Stloc, listItemLocal);
 
-                if (!EmitLoopBody(itemParam, listItemLocal, predicate.Body, isAny, isAll, resLocal, listHead, endLabel)) return false;
+                if (!EmitLoopBody(itemParam, listItemLocal, predicate.Body, isAny, isAll, isSum, resLocal, listHead, endLabel)) return false;
             }
 
             _il.Emit(OpCodes.Br, listHead);
@@ -850,28 +865,75 @@ namespace BetterRulesEngine
             _il.MarkLabel(slowPath);
             if (freeOuter.Count == 0)
             {
-                var runMethod = (isAny ? FallbackAny : isAll ? FallbackAll : FallbackCount).MakeGenericMethod(itemType);
+                var runMethod = isSum
+                    ? FallbackSum.MakeGenericMethod(itemType, predicate.ReturnType)
+                    : (isAny ? FallbackAny : isAll ? FallbackAll : FallbackCount).MakeGenericMethod(itemType);
                 if (!EmitIndexedClosureSlot(typeof(FrameLinq.LazyFallback))) return false;
                 _il.Emit(OpCodes.Ldloc, srcLocal);
                 EmitLoadFrame();
                 _il.Emit(OpCodes.Callvirt, runMethod);
+                if (isSum) EmitToSumType(predicate.ReturnType);
                 _il.Emit(OpCodes.Stloc, resLocal);
             }
             else
             {
                 var outerParam = freeOuter[0];
                 if (!_locals.TryGetValue(outerParam, out var outerLocal)) return false;
-                var runMethod = (isAny ? FallbackAnyOuter : isAll ? FallbackAllOuter : FallbackCountOuter).MakeGenericMethod(outerParam.Type, itemType);
+                var runMethod = isSum
+                    ? FallbackSumOuter.MakeGenericMethod(outerParam.Type, itemType, predicate.ReturnType)
+                    : (isAny ? FallbackAnyOuter : isAll ? FallbackAllOuter : FallbackCountOuter).MakeGenericMethod(outerParam.Type, itemType);
                 if (!EmitIndexedClosureSlot(typeof(FrameLinq.LazyFallback))) return false;
                 _il.Emit(OpCodes.Ldloc, srcLocal);
                 EmitLoadFrame();
                 _il.Emit(OpCodes.Ldloc, outerLocal);
                 _il.Emit(OpCodes.Callvirt, runMethod);
+                if (isSum) EmitToSumType(predicate.ReturnType);
                 _il.Emit(OpCodes.Stloc, resLocal);
             }
 
             _il.MarkLabel(endLabel);
             _il.Emit(OpCodes.Ldloc, resLocal);
+            if (isSum) EmitFromSumType(predicate.ReturnType);
+            return true;
+        }
+
+        /// <summary>Turns a value on the stack into one of the type in which the sum is kept. Null counts as zero.</summary>
+        private void EmitToSumType(Type valueType)
+        {
+            if (Nullable.GetUnderlyingType(valueType) is { } underlying)
+            {
+                var local = _il.DeclareLocal(valueType);
+                _il.Emit(OpCodes.Stloc, local);
+                _il.Emit(OpCodes.Ldloca, local);
+                _il.Emit(OpCodes.Call, valueType.GetMethod("GetValueOrDefault", Type.EmptyTypes)!);
+                valueType = underlying;
+            }
+
+            if (valueType == typeof(float)) _il.Emit(OpCodes.Conv_R8);
+        }
+
+        private void EmitFromSumType(Type valueType)
+        {
+            var underlying = Nullable.GetUnderlyingType(valueType);
+            if ((underlying ?? valueType) == typeof(float)) _il.Emit(OpCodes.Conv_R4);
+            if (underlying != null) _il.Emit(OpCodes.Newobj, valueType.GetConstructor(new[] { underlying })!);
+        }
+
+        private bool EmitAddToSum(Expression value, LocalBuilder sumLocal, Label nextLabel)
+        {
+            // What WhereMerger makes of Where(...).Sum(...): other items are skipped.
+            if (value is ConditionalExpression { IfFalse: DefaultExpression _ } conditional)
+            {
+                if (!EmitBranchIfFalse(conditional.Test, nextLabel)) return false;
+                value = conditional.IfTrue;
+            }
+
+            _il.Emit(OpCodes.Ldloc, sumLocal);
+            if (!Emit(value)) return false;
+            EmitToSumType(value.Type);
+            if (sumLocal.LocalType == typeof(decimal)) _il.Emit(OpCodes.Call, AddDecimals);
+            else _il.Emit(sumLocal.LocalType == typeof(double) ? OpCodes.Add : OpCodes.Add_Ovf);
+            _il.Emit(OpCodes.Stloc, sumLocal);
             return true;
         }
 
@@ -881,6 +943,7 @@ namespace BetterRulesEngine
             Expression predicateBody,
             bool isAny,
             bool isAll,
+            bool isSum,
             LocalBuilder resultLocal,
             Label nextLabel,
             Label doneLabel)
@@ -910,6 +973,10 @@ namespace BetterRulesEngine
                         _il.Emit(OpCodes.Ldc_I4_0);
                         _il.Emit(OpCodes.Stloc, resultLocal);
                         _il.Emit(OpCodes.Br, doneLabel);
+                    }
+                    else if (isSum)
+                    {
+                        if (!EmitAddToSum(predicateBody, resultLocal, nextLabel)) return false;
                     }
                     else
                     {
@@ -950,7 +1017,7 @@ namespace BetterRulesEngine
             for (var i = 0; i < _slots.Count; i++)
             {
                 var s = _slots[i];
-                if (IsMutableValueType(s.Type) ||
+                if (FrameLambda.IsMutableValueType(s.Type) ||
                     (!_locals.ContainsKey(s.Parameter) && s.Type.IsValueType && Nullable.GetUnderlyingType(s.Type) == null))
                 {
                     hasCandidates = true;
@@ -962,7 +1029,7 @@ namespace BetterRulesEngine
             {
                 for (var i = 0; i < _outerLocalParams.Count; i++)
                 {
-                    if (IsMutableValueType(_outerLocalParams[i].Type))
+                    if (FrameLambda.IsMutableValueType(_outerLocalParams[i].Type))
                     {
                         hasCandidates = true;
                         break;
@@ -980,7 +1047,7 @@ namespace BetterRulesEngine
             {
                 var s = _slots[i];
                 if (!collector.Used.Contains(s.Parameter)) continue;
-                var isMutable = IsMutableValueType(s.Type);
+                var isMutable = FrameLambda.IsMutableValueType(s.Type);
                 var had = _locals.TryGetValue(s.Parameter, out var prev);
                 if (!isMutable && had) continue;
                 (saved ??= new List<(ParameterExpression, bool, LocalBuilder?)>()).Add((s.Parameter, had, prev));
@@ -990,7 +1057,7 @@ namespace BetterRulesEngine
             for (var i = 0; i < _outerLocalParams.Count; i++)
             {
                 var outer = _outerLocalParams[i];
-                if (!IsMutableValueType(outer.Type) || !collector.Used.Contains(outer)) continue;
+                if (!FrameLambda.IsMutableValueType(outer.Type) || !collector.Used.Contains(outer)) continue;
                 if (!_locals.TryGetValue(outer, out var prev)) continue;
                 (saved ??= new List<(ParameterExpression, bool, LocalBuilder?)>()).Add((outer, true, prev));
                 var copy = _il.DeclareLocal(outer.Type);

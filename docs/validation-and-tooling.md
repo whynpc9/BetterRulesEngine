@@ -288,7 +288,7 @@ if (errors.Count == 0) _engine = next; // a volatile field; callers read it once
 
 This is by design. Expressions are bound to the types known when they are compiled, which is what makes them fast and lets `Validate` find mistakes without data; untyped values offer neither. Use classes, or describe the data with a [`RowSchema`](getting-started.md#working-with-datatable-datarow-dictionaries-and-expandoobject) (or `AddDataRowAdapter()` for `DataRow`), which avoids the first mistake and reports the second.
 
-**Do not change inputs while rules run**, neither from another thread nor in a method or property that an expression calls. If a `List<T>` changes while `Any`, `All` or `Count` loops over it, .NET Framework usually reports an `InvalidOperationException`, but .NET 5 and later do not notice, as with LINQ itself since .NET 9: added items are skipped, and removed ones may be seen as `null` or as they were. If an object is shared, such as one in a cache, replace it instead of changing it, or pass a copy.
+**Do not change inputs while rules run**, neither from another thread nor in a method or property that an expression calls. If a `List<T>` changes while `Any`, `All`, `Count` or `Sum` loops over it, directly or after a `Where`, .NET Framework usually reports an `InvalidOperationException`, but .NET 5 and later do not notice, much as with LINQ itself since .NET 9: added items are skipped, and removed ones may be seen as `null` or as they were. If an object is shared, such as one in a cache, replace it instead of changing it, or pass a copy.
 
 ## Security and Trust Model
 
@@ -302,6 +302,7 @@ BetterRulesEngine compiles and executes expressions directly on the CLR:
 Built-in safeguards and hardening options:
 - **Restrict callable types:** Set `AutoRegisterInputTypes = false` so expressions can only call static/constructor methods on types you explicitly pass to `AddTypes(...)` (note: instance methods on input objects themselves remain callable).
 - **Pass minimal DTOs:** Pass dedicated read-only DTOs / records as rule inputs instead of domain entities with services, `DbContext`, or mutating methods attached.
+- **No reflection:** Of a type, such as `order.GetType()`, expressions can only read `Name`, `FullName` and `Namespace`, compare it and call `ToString()`. Anything else is rejected, as it would lead to every loaded type and its methods. For untyped values this is checked when the rule runs, not by `Validate`. Set `AllowReflection = true` to permit it. Your own methods can use reflection either way, so do not register any that load types or call methods by name.
 - **Read-only dictionaries:** Mutating calls on dictionaries (such as `Remove` or `TryAdd`) are rejected automatically.
 - **Nesting depth limit:** Expressions nested more than 128 levels deep are rejected to prevent stack overflow crashes.
 - **Action cycle limit:** `EvaluateRule` chaining is capped at 64 levels deep.

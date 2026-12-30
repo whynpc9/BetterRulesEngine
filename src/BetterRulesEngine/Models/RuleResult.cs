@@ -53,7 +53,7 @@ namespace BetterRulesEngine
         /// <summary>The rule's ErrorMessage with its $(...) placeholders filled in, or null if the rule passed or was skipped.</summary>
         public string? ErrorMessage => IsSuccess || Status == RuleStatus.Skipped || Rule.ErrorMessage == null
             ? null
-            : GetDetails().ErrorMessage ??= ErrorMessageFormatter.Format(Rule.ErrorMessage, Inputs);
+            : GetDetails().ErrorMessage ??= ErrorMessageFormatter.Format(Rule.ErrorMessage, Inputs, Scope.AllowReflection);
 
         /// <summary>Results of the child rules that were evaluated; empty for a rule without children.</summary>
         public IReadOnlyList<RuleResult> Children => _children;
