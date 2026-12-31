@@ -322,3 +322,20 @@ decimal fee = engine.EvaluateExpression<decimal>(
 ```
 
 表达式无效时抛出 `RuleExpressionException`；评估过程中失败则抛出 `RuleException`，原始异常位于 `InnerException`。
+
+### 将表达式编译为委托
+
+如需对大量数据执行同一个表达式，可以只编译一次并保留委托。委托省去了 `EvaluateExpression` 每次调用时的缓存查找；表达式无效时，编译时就会立即抛出异常，而不是等到处理第一个值时：
+
+```csharp
+Func<Order, bool> isLarge = engine.Compile<Order, bool>("order.Quantity > 18", "order");
+var large = orders.Where(isLarge).ToList();
+
+Func<Order, Customer, bool> isEligible = engine.Compile<Order, Customer, bool>(
+    "order.Quantity > 18 && customer.IsActive", "order", "customer");
+```
+
+委托是线程安全的；表达式执行失败时，抛出的 `RuleException` 与 `EvaluateExpression` 相同。由于类型在编译时就已确定，有两点不同：
+
+- 表达式看到的是声明的类型（`Order`），而不是每个值的运行时类型，因此无法访问仅派生类才有的成员。
+- 不会应用[输入适配器](actions-and-extensibility.md#自定义输入适配器iinputadapter)；`object` 与 `ExpandoObject` 会被拒绝，并抛出 `ArgumentException`。此类输入请使用 `EvaluateExpression`。

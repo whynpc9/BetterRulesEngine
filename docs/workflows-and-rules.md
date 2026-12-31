@@ -322,3 +322,20 @@ decimal fee = engine.EvaluateExpression<decimal>(
 ```
 
 An invalid expression throws `RuleExpressionException`. One that fails while it is evaluated throws `RuleException`, with the original exception as `InnerException`.
+
+### Compiling an Expression to a Delegate
+
+To run one expression over many values, compile it once and keep the delegate. It skips the lookup that `EvaluateExpression` makes on every call, and an invalid expression throws right away instead of at the first value:
+
+```csharp
+Func<Order, bool> isLarge = engine.Compile<Order, bool>("order.Quantity > 18", "order");
+var large = orders.Where(isLarge).ToList();
+
+Func<Order, Customer, bool> isEligible = engine.Compile<Order, Customer, bool>(
+    "order.Quantity > 18 && customer.IsActive", "order", "customer");
+```
+
+The delegate is thread-safe, and throws the same `RuleException` as `EvaluateExpression` if the expression fails. Two things differ, because the types are fixed when compiling:
+
+- The expression sees the declared type (`Order`), not the runtime type of each value. Members that only a derived class has are not available.
+- [Input adapters](actions-and-extensibility.md#custom-input-adapters-iinputadapter) are not applied, and `object` and `ExpandoObject` are rejected with an `ArgumentException`. Use `EvaluateExpression` for such inputs.

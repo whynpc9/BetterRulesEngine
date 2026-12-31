@@ -246,7 +246,7 @@ var values = error.Failure?.Values;         // l.Sku: null, l: the order line
 Exception? original = error.InnerException; // NullReferenceException
 ```
 
-`RuleException` thrown by `EvaluateExpression`, `Format` (on `RuleEngine`, `RuleResult`, and `ActionContext`), and `RuleResult.Evaluate<T>` carries `Failure` in the same way.
+`RuleException` thrown by `EvaluateExpression`, delegates from `Compile`, `Format` (on `RuleEngine`, `RuleResult`, and `ActionContext`), and `RuleResult.Evaluate<T>` carries `Failure` in the same way.
 
 - **No cost until something fails.** The failed expression is then evaluated once more, step by step, so **methods it calls run again**. A failure takes about twice as long as without the explanation.
 - **No guessing.** If the second run does not fail in the same way, `Failure` is `null` and the message is that of the original exception. The same goes for custom languages that assign variables or loop, and for expressions that timed out or were canceled.

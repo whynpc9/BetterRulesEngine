@@ -227,6 +227,8 @@ namespace BetterRulesEngine
         public BetterRulesEngine.TableAnalysis AnalyzeTable(string workflowName, System.Collections.Generic.IReadOnlyDictionary<string, string>? domains, params BetterRulesEngine.RuleInput[] inputs) { }
         public BetterRulesEngine.RuleExpressionException? CheckExpression<T>(string expression, params BetterRulesEngine.RuleInput[] inputs) { }
         public void ClearWorkflows() { }
+        public System.Func<T, TResult> Compile<T, TResult>(string expression, string inputName) { }
+        public System.Func<T1, T2, TResult> Compile<T1, T2, TResult>(string expression, string inputName1, string inputName2) { }
         public bool ContainsWorkflow(string workflowName) { }
         public BetterRulesEngine.WorkflowResult Evaluate(string workflowName, params BetterRulesEngine.RuleInput[] inputs) { }
         public BetterRulesEngine.WorkflowResult Evaluate(string workflowName, BetterRulesEngine.RuleInput[] inputs, System.Threading.CancellationToken cancellationToken) { }
