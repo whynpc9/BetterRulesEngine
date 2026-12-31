@@ -246,7 +246,7 @@ var values = error.Failure?.Values;         // l.Sku: null，l: 对应的订单�
 Exception? original = error.InnerException; // NullReferenceException
 ```
 
-`EvaluateExpression`、`Format`（包括 `RuleEngine`、`RuleResult` 与 `ActionContext` 上的方法）以及 `RuleResult.Evaluate<T>` 抛出的 `RuleException` 同样包含 `Failure`。
+`EvaluateExpression`、`Compile` 返回的委托、`Format`（包括 `RuleEngine`、`RuleResult` 与 `ActionContext` 上的方法）以及 `RuleResult.Evaluate<T>` 抛出的 `RuleException` 同样包含 `Failure`。
 
 - **不出错就没有开销。** 只有在表达式失败后，引擎才会逐步重新评估一次该表达式，因此**其中调用的方法会再次执行**。与不提供解释相比，一次失败的耗时大约翻倍。
 - **不做猜测。** 如果第二次评估没有以同样的方式失败，`Failure` 为 `null`，错误信息沿用原始异常的内容。含有赋值或循环的自定义语言，以及因超时或取消而失败的表达式也是如此。

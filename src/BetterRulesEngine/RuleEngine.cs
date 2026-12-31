@@ -321,6 +321,38 @@ namespace BetterRulesEngine
             return scope.Evaluate<T>(expression, values);
         }
 
+        /// <summary>
+        /// Compiles a single expression to a delegate, for code that evaluates it many times:
+        /// <c>orders.Where(engine.Compile&lt;Order, bool&gt;("order.Quantity > 18", "order"))</c>. It is thread-safe; keep it.
+        /// <para>
+        /// The expression sees <typeparamref name="T"/> and not the runtime type of each value, as with
+        /// <see cref="RuleInput.Of{T}"/>. Input adapters are not applied, as they choose the type by the value.
+        /// </para>
+        /// </summary>
+        /// <param name="expression">The expression.</param>
+        /// <param name="inputName">What the expression calls its input.</param>
+        /// <returns>A delegate that throws a <see cref="RuleException"/> if the expression fails, as <see cref="EvaluateExpression{T}"/> does.</returns>
+        /// <exception cref="RuleExpressionException">The expression is invalid.</exception>
+        /// <exception cref="ArgumentException"><typeparamref name="T"/> is object or ExpandoObject, which have no members to compile against.</exception>
+        public Func<T, TResult> Compile<T, TResult>(string expression, string inputName)
+        {
+            var evaluate = CompileFrame<TResult>(expression, TypedInput<T>(inputName));
+            return value => evaluate(new object?[] { value });
+        }
+
+        /// <inheritdoc cref="Compile{T, TResult}(string, string)"/>
+        /// <param name="expression">The expression.</param>
+        /// <param name="inputName1">What the expression calls its first input.</param>
+        /// <param name="inputName2">What the expression calls its second input.</param>
+        /// <exception cref="ArgumentException">
+        /// The names are the same, or an input is an object or ExpandoObject, which have no members to compile against.
+        /// </exception>
+        public Func<T1, T2, TResult> Compile<T1, T2, TResult>(string expression, string inputName1, string inputName2)
+        {
+            var evaluate = CompileFrame<TResult>(expression, TypedInput<T1>(inputName1), TypedInput<T2>(inputName2));
+            return (value1, value2) => evaluate(new object?[] { value1, value2 });
+        }
+
         /// <summary>Checks an expression without evaluating it. Returns null if it is valid.</summary>
         public RuleExpressionException? CheckExpression<T>(string expression, params RuleInput[] inputs) =>
             GetAdHocScope(inputs, out _).Check<T>(expression);
@@ -597,6 +629,35 @@ namespace BetterRulesEngine
             }
 
             return plan;
+        }
+
+        private static RuleInput TypedInput<T>(string name)
+        {
+            if (typeof(T) == typeof(object) || typeof(T) == typeof(System.Dynamic.ExpandoObject))
+            {
+                throw new ArgumentException($"Input `{name}` cannot be compiled for {typeof(T).Name}, as its members are only known " +
+                                            $"at execution. Use a class, or {nameof(EvaluateExpression)}.");
+            }
+
+            return RuleInput.OfType(name, typeof(T));
+        }
+
+        private Func<object?[], TResult> CompileFrame<TResult>(string expression, params RuleInput[] inputs)
+        {
+            // The types are fixed, so the delegate stays valid for every value, even when the caches are cleared.
+            var scope = GetAdHocScope(inputs, out var noValues);
+            var compiled = scope.Resolve<TResult>(expression, noValues, out _);
+            return frame =>
+            {
+                try
+                {
+                    return compiled(frame);
+                }
+                catch (Exception ex) when (!(ex is OperationCanceledException))
+                {
+                    throw RuleException.ForExpression(expression, ex, scope.Explain<TResult>(expression, frame, ex));
+                }
+            };
         }
 
         private ExpressionScope GetAdHocScope(RuleInput[] inputs, out object?[] values)

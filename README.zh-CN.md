@@ -115,6 +115,7 @@ object? discount = result.FirstPassed?.Output;
 | 查找决策表中的空缺、重叠与无法到达的行 | `engine.AnalyzeTable(workflow, RuleInput.OfType("order", typeof(Order)))` |
 | 查看决策表中哪些单元格匹配、哪些不匹配 | `engine.ExplainTable(workflow, inputs)` |
 | 评估单个表达式 | `engine.EvaluateExpression<bool>("order.Quantity > 18", ("order", order))` |
+| 将表达式编译为可复用的委托 | `Func<Order, bool> f = engine.Compile<Order, bool>("order.Quantity > 18", "order")` |
 | 格式化消息模板 | `engine.Format("Shipped {order.ShippedAt:yyyy-MM-dd}", ("order", order))` |
 | 无数据静态校验并预热编译 | `engine.Validate(workflow, RuleInput.OfType("order", typeof(Order)))` |
 | 检查用户输入的表达式（带纠错建议） | `engine.CheckExpression<bool>(text, RuleInput.OfType("order", typeof(Order)))` |

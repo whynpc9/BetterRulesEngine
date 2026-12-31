@@ -115,6 +115,7 @@ object? discount = result.FirstPassed?.Output;
 | Find gaps, overlaps & unreachable rows of a table | `engine.AnalyzeTable(workflow, RuleInput.OfType("order", typeof(Order)))` |
 | See which cells of a table match, and which do not | `engine.ExplainTable(workflow, inputs)` |
 | Evaluate one expression | `engine.EvaluateExpression<bool>("order.Quantity > 18", ("order", order))` |
+| Compile an expression to a reusable delegate | `Func<Order, bool> f = engine.Compile<Order, bool>("order.Quantity > 18", "order")` |
 | Format a message template | `engine.Format("Shipped {order.ShippedAt:yyyy-MM-dd}", ("order", order))` |
 | Validate & warm up without runtime data | `engine.Validate(workflow, RuleInput.OfType("order", typeof(Order)))` |
 | Check a single expression (with suggestions) | `engine.CheckExpression<bool>(text, RuleInput.OfType("order", typeof(Order)))` |
