@@ -71,6 +71,24 @@ namespace BetterRulesEngine
         }
 #endif
 
+        public static TDelegate CompileTyped<TDelegate, TResult>(Expression body, IReadOnlyList<Slot> slots,
+            ParameterExpression[] parameters, Func<LambdaExpression, Delegate> compiler) where TDelegate : Delegate
+        {
+            if (body.Type != typeof(TResult)) body = Expression.Convert(body, typeof(TResult));
+            body = WhereMerger.Merge(body, slots);
+#if !NETSTANDARD2_0
+            if (ReferenceEquals(compiler, RuleEngineOptions.DefaultCompiler) &&
+                FastCompiler.TryCompileTyped<TDelegate, TResult>(body, slots) is { } fast)
+            {
+                return fast;
+            }
+#endif
+            // The parameters are already typed. Hoist nested lambdas as usual, treating
+            // their captures as outer parameters rather than slots in an object array.
+            var builder = new FrameLambda(Array.Empty<Slot>(), compiler);
+            return (TDelegate)compiler(Expression.Lambda<TDelegate>(builder.Rewrite(body), parameters));
+        }
+
         /// <summary>Compiles params that may refer to earlier ones, storing each value in its slot in order.</summary>
         public static Action<object?[]> CompileAssignments(
             IReadOnlyList<(Slot Slot, Expression Value)> assignments, IReadOnlyList<Slot> slots, Func<LambdaExpression, Delegate> compiler,

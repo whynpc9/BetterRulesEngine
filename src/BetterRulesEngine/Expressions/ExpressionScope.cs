@@ -72,6 +72,37 @@ namespace BetterRulesEngine
 #endif
         }
 
+        // Ad-hoc scopes have one fixed signature. Keep the typed delegate and adapt it for
+        // EvaluateExpression, which already has a frame, instead of building a frame on each typed call.
+        public TDelegate CompileTyped<TDelegate, TResult>(string text, Func<TDelegate, Func<object?[], TResult>> asFrame)
+            where TDelegate : Delegate
+        {
+            var key = (text, typeof(TResult));
+            if (_compiled.TryGetValue(key, out var cached))
+            {
+                if (cached.Typed is TDelegate typed) return typed;
+                if (cached.Error != null) throw new RuleExpressionException(text, cached.Error.InnerException!);
+            }
+
+            try
+            {
+                var body = Parse(text, typeof(TResult) == typeof(object) ? null : typeof(TResult));
+                var compiled = FrameLambda.CompileTyped<TDelegate, TResult>(body, Slots, _parameters, _options.ExpressionCompiler);
+                if (cached == null) Trim(_compiled);
+                _compiled[key] = new Compiled(cached?.Delegate ?? asFrame(compiled), null, compiled);
+                return compiled;
+            }
+            catch (RuleExpressionException ex)
+            {
+                if (cached == null)
+                {
+                    Trim(_compiled);
+                    _compiled.TryAdd(key, new Compiled(null, ex));
+                }
+                throw;
+            }
+        }
+
         /// <exception cref="RuleExpressionException">The expression is invalid.</exception>
         /// <exception cref="RuleException">The expression failed.</exception>
         public T Evaluate<T>(string text, object?[] frame)
@@ -240,13 +271,15 @@ namespace BetterRulesEngine
 
         private sealed class Compiled
         {
-            public Compiled(Delegate? compiled, RuleExpressionException? error)
+            public Compiled(Delegate? compiled, RuleExpressionException? error, Delegate? typed = null)
             {
                 Delegate = compiled;
+                Typed = typed;
                 Error = error;
             }
 
             public Delegate? Delegate { get; }
+            public Delegate? Typed { get; }
             public RuleExpressionException? Error { get; }
         }
     }

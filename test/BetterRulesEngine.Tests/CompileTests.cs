@@ -152,6 +152,66 @@ public class CompileTests
     }
 
     [Fact]
+    public void Typed_and_frame_calls_can_share_a_scope_in_either_order()
+    {
+        const string text = "a - b";
+        var first = RuleInput.Of("a", 7);
+        var second = RuleInput.Of("b", 2);
+        Assert.Equal(5, _engine.EvaluateExpression<int>(text, first, second));
+        var subtract = _engine.Compile<int, int, int>(text, "a", "b");
+        Assert.Equal(3, subtract(8, 5));
+        Assert.Equal(5, _engine.EvaluateExpression<int>(text, first, second));
+
+        var boxed = _engine.Compile<int, int, object>(text, "a", "b");
+        Assert.Equal(3, boxed(8, 5));
+        Assert.Equal(5, _engine.EvaluateExpression<object>(text, first, second));
+        Assert.Equal(3, subtract(8, 5));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Captures_the_right_inputs_in_lists_and_other_enumerables(bool customCompiler)
+    {
+        var options = new RuleEngineOptions();
+        if (customCompiler) options.ExpressionCompiler = lambda => lambda.Compile();
+        var engine = new RuleEngine(options);
+        var sum = engine.Compile<IEnumerable<int>, int, int>("values.Where(x => x > limit).Sum(x => x + limit)", "values", "limit");
+        Assert.Equal(11, sum(new List<int> { 1, 3, 4 }, 2));
+        Assert.Equal(7, sum(Enumerable.Range(1, 4), 3));
+        Assert.Equal(16, sum(new[] { 2, 5, 6 }, 1));
+
+        var match = engine.Compile<int[], IEnumerable<int>, bool>(
+            "numbers.Any(n => values.Any(v => v == n))", "numbers", "values");
+        Assert.True(match(new[] { 1, 4 }, Enumerable.Range(3, 2)));
+        Assert.False(match(new[] { 1, 4 }, new List<int> { 2, 3 }));
+    }
+
+#if NET8_0_OR_GREATER
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Successful_calls_do_not_allocate_input_arrays_or_box_arguments(bool customCompiler)
+    {
+        var options = new RuleEngineOptions();
+        if (customCompiler) options.ExpressionCompiler = lambda => lambda.Compile();
+        var engine = new RuleEngine(options);
+        var row = new Order { Quantity = 7 };
+        var one = engine.Compile<Order, int>("order.Quantity", "order");
+        var two = engine.Compile<int, int, int>("x - y", "x", "y");
+
+        Assert.Equal(7, one(row));
+        Assert.Equal(5, two(7, 2));
+        var sum = 0;
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 1000; i++) sum += two(one(row), 2);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(5000, sum);
+        Assert.Equal(0, allocated);
+    }
+#endif
+
+    [Fact]
     public void Can_be_called_from_many_threads()
     {
         var count = _engine.Compile<int, int[], int>("numbers.Count(x => x < n)", "n", "numbers");

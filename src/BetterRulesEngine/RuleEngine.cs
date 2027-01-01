@@ -336,8 +336,19 @@ namespace BetterRulesEngine
         /// <exception cref="ArgumentException"><typeparamref name="T"/> is object or ExpandoObject, which have no members to compile against.</exception>
         public Func<T, TResult> Compile<T, TResult>(string expression, string inputName)
         {
-            var evaluate = CompileFrame<TResult>(expression, TypedInput<T>(inputName));
-            return value => evaluate(new object?[] { value });
+            var scope = GetAdHocScope(new[] { TypedInput<T>(inputName) }, out _);
+            var compiled = scope.CompileTyped<Func<T, TResult>, TResult>(expression, f => frame => f((T)frame[0]!));
+            return value =>
+            {
+                try
+                {
+                    return compiled(value);
+                }
+                catch (Exception ex) when (!(ex is OperationCanceledException))
+                {
+                    throw RuleException.ForExpression(expression, ex, scope.Explain<TResult>(expression, new object?[] { value }, ex));
+                }
+            };
         }
 
         /// <inheritdoc cref="Compile{T, TResult}(string, string)"/>
@@ -349,8 +360,19 @@ namespace BetterRulesEngine
         /// </exception>
         public Func<T1, T2, TResult> Compile<T1, T2, TResult>(string expression, string inputName1, string inputName2)
         {
-            var evaluate = CompileFrame<TResult>(expression, TypedInput<T1>(inputName1), TypedInput<T2>(inputName2));
-            return (value1, value2) => evaluate(new object?[] { value1, value2 });
+            var scope = GetAdHocScope(new[] { TypedInput<T1>(inputName1), TypedInput<T2>(inputName2) }, out _);
+            var compiled = scope.CompileTyped<Func<T1, T2, TResult>, TResult>(expression, f => frame => f((T1)frame[0]!, (T2)frame[1]!));
+            return (value1, value2) =>
+            {
+                try
+                {
+                    return compiled(value1, value2);
+                }
+                catch (Exception ex) when (!(ex is OperationCanceledException))
+                {
+                    throw RuleException.ForExpression(expression, ex, scope.Explain<TResult>(expression, new object?[] { value1, value2 }, ex));
+                }
+            };
         }
 
         /// <summary>Checks an expression without evaluating it. Returns null if it is valid.</summary>
@@ -640,24 +662,6 @@ namespace BetterRulesEngine
             }
 
             return RuleInput.OfType(name, typeof(T));
-        }
-
-        private Func<object?[], TResult> CompileFrame<TResult>(string expression, params RuleInput[] inputs)
-        {
-            // The types are fixed, so the delegate stays valid for every value, even when the caches are cleared.
-            var scope = GetAdHocScope(inputs, out var noValues);
-            var compiled = scope.Resolve<TResult>(expression, noValues, out _);
-            return frame =>
-            {
-                try
-                {
-                    return compiled(frame);
-                }
-                catch (Exception ex) when (!(ex is OperationCanceledException))
-                {
-                    throw RuleException.ForExpression(expression, ex, scope.Explain<TResult>(expression, frame, ex));
-                }
-            };
         }
 
         private ExpressionScope GetAdHocScope(RuleInput[] inputs, out object?[] values)

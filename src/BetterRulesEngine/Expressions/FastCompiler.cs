@@ -49,6 +49,8 @@ namespace BetterRulesEngine
 
         private readonly ILGenerator _il;
         private readonly IReadOnlyList<Slot> _slots;
+        private readonly bool _typedInputs;
+        private LocalBuilder? _fallbackFrame;
         private readonly bool _hasClosure;
         private readonly bool _parameterizeConstants;
         private readonly List<object?>? _constants;
@@ -58,9 +60,10 @@ namespace BetterRulesEngine
         private int _constIndex;
 
         private FastCompiler(ILGenerator il, IReadOnlyList<Slot> slots, bool hasClosure, bool parameterizeConstants,
-            List<object?>? constants, LocalBuilder?[]? hoistedConstants)
+            List<object?>? constants, LocalBuilder?[]? hoistedConstants, bool typedInputs = false)
         {
             _il = il;
+            _typedInputs = typedInputs;
             _slots = slots;
             _hasClosure = hasClosure;
             _parameterizeConstants = parameterizeConstants;
@@ -68,7 +71,15 @@ namespace BetterRulesEngine
             _hoistedConstants = hoistedConstants;
         }
 
-        public static Func<object?[], T>? TryCompile<T>(Expression body, IReadOnlyList<Slot> slots, ShapeCache? shapes = null)
+        public static Func<object?[], T>? TryCompile<T>(Expression body, IReadOnlyList<Slot> slots, ShapeCache? shapes = null) =>
+            TryCompile<Func<object?[], T>, T>(body, slots, shapes, typedInputs: false);
+
+        // Frame methods and typed methods have different signatures; never share their shape cache.
+        public static TDelegate? TryCompileTyped<TDelegate, T>(Expression body, IReadOnlyList<Slot> slots) where TDelegate : Delegate =>
+            TryCompile<TDelegate, T>(body, slots, null, typedInputs: true);
+
+        private static TDelegate? TryCompile<TDelegate, T>(Expression body, IReadOnlyList<Slot> slots, ShapeCache? shapes,
+            bool typedInputs) where TDelegate : Delegate
         {
             if (!RuntimeFeature.IsDynamicCodeCompiled) return null;
             try
@@ -95,14 +106,14 @@ namespace BetterRulesEngine
                 }
                 else
                 {
-                    method = BuildMethodSafe(typeof(T), body, slots, scan, hasClosure, parameterize: false);
+                    method = BuildMethodSafe(typeof(T), body, slots, scan, hasClosure, parameterize: false, typedInputs);
                 }
 
                 if (method == null) return null;
 
                 // Always bind a closed delegate (DummyClosure when no constants) to avoid CoreCLR's open-static-delegate shuffle thunk.
-                return (Func<object?[], T>)method.CreateDelegate(
-                    typeof(Func<object?[], T>),
+                return (TDelegate)method.CreateDelegate(
+                    typeof(TDelegate),
                     hasClosure ? scan.Constants.ToArray() : DummyClosure);
             }
             catch
@@ -112,14 +123,14 @@ namespace BetterRulesEngine
         }
 
         private static DynamicMethod? BuildMethodSafe(Type returnType, Expression body, IReadOnlyList<Slot> slots,
-            PreScan scan, bool hasClosure, bool parameterize)
+            PreScan scan, bool hasClosure, bool parameterize, bool typedInputs = false)
         {
             try
             {
                 var method = new DynamicMethod(
                     "Rule",
                     returnType,
-                    ClosureAndFrameParams,
+                    typedInputs ? slots.Select(s => s.Type).Prepend(typeof(object[])).ToArray() : ClosureAndFrameParams,
                     typeof(FastCompiler).Module,
                     skipVisibility: true);
 
@@ -144,7 +155,7 @@ namespace BetterRulesEngine
                     }
                 }
 
-                var compiler = new FastCompiler(il, slots, hasClosure, parameterize, parameterize ? null : scan.Constants, hoisted);
+                var compiler = new FastCompiler(il, slots, hasClosure, parameterize, parameterize ? null : scan.Constants, hoisted, typedInputs);
                 compiler.UnpackSlots(scan.EntrySlots);
                 if (!compiler.Emit(body)) return null;
                 if (compiler._constIndex != scan.Constants.Count) return null;
@@ -257,6 +268,35 @@ namespace BetterRulesEngine
 
         private void EmitLoadFrame() => _il.Emit(OpCodes.Ldarg_1);
 
+        // Only the lazy fallback for a non-List enumerable needs the original inputs as a frame.
+        private void EmitFallbackFrame()
+        {
+            if (!_typedInputs)
+            {
+                EmitLoadFrame();
+                return;
+            }
+
+            // The fallback may itself be inside a loop. Share the frame only within this invocation.
+            _fallbackFrame ??= _il.DeclareLocal(typeof(object[]));
+            var ready = _il.DefineLabel();
+            _il.Emit(OpCodes.Ldloc, _fallbackFrame);
+            _il.Emit(OpCodes.Brtrue, ready);
+            EmitInt(_slots.Count);
+            _il.Emit(OpCodes.Newarr, typeof(object));
+            foreach (var slot in _slots)
+            {
+                _il.Emit(OpCodes.Dup);
+                EmitInt(slot.Index);
+                _il.Emit(OpCodes.Ldarg, (short)(slot.Index + 1));
+                if (slot.Type.IsValueType) _il.Emit(OpCodes.Box, slot.Type);
+                _il.Emit(OpCodes.Stelem_Ref);
+            }
+            _il.Emit(OpCodes.Stloc, _fallbackFrame);
+            _il.MarkLabel(ready);
+            _il.Emit(OpCodes.Ldloc, _fallbackFrame);
+        }
+
         private void UnpackSlots(List<Slot> usedSlots)
         {
             for (var i = 0; i < usedSlots.Count; i++) UnpackSlot(usedSlots[i]);
@@ -266,6 +306,13 @@ namespace BetterRulesEngine
         {
             var local = _il.DeclareLocal(slot.Type);
             _locals[slot.Parameter] = local;
+            if (_typedInputs)
+            {
+                // Argument zero holds the constants bound when creating the delegate.
+                _il.Emit(OpCodes.Ldarg, (short)(slot.Index + 1));
+                _il.Emit(OpCodes.Stloc, local);
+                return;
+            }
             EmitLoadFrame();
             EmitInt(slot.Index);
             _il.Emit(OpCodes.Ldelem_Ref);
@@ -870,7 +917,7 @@ namespace BetterRulesEngine
                     : (isAny ? FallbackAny : isAll ? FallbackAll : FallbackCount).MakeGenericMethod(itemType);
                 if (!EmitIndexedClosureSlot(typeof(FrameLinq.LazyFallback))) return false;
                 _il.Emit(OpCodes.Ldloc, srcLocal);
-                EmitLoadFrame();
+                EmitFallbackFrame();
                 _il.Emit(OpCodes.Callvirt, runMethod);
                 if (isSum) EmitToSumType(predicate.ReturnType);
                 _il.Emit(OpCodes.Stloc, resLocal);
@@ -884,7 +931,7 @@ namespace BetterRulesEngine
                     : (isAny ? FallbackAnyOuter : isAll ? FallbackAllOuter : FallbackCountOuter).MakeGenericMethod(outerParam.Type, itemType);
                 if (!EmitIndexedClosureSlot(typeof(FrameLinq.LazyFallback))) return false;
                 _il.Emit(OpCodes.Ldloc, srcLocal);
-                EmitLoadFrame();
+                EmitFallbackFrame();
                 _il.Emit(OpCodes.Ldloc, outerLocal);
                 _il.Emit(OpCodes.Callvirt, runMethod);
                 if (isSum) EmitToSumType(predicate.ReturnType);
