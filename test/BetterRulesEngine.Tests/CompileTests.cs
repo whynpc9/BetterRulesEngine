@@ -171,6 +171,27 @@ public class CompileTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void Each_predicate_gets_a_fresh_copy_of_mutable_struct_inputs(bool customCompiler)
+    {
+        var options = new RuleEngineOptions().AddTypes(typeof(List<int>.Enumerator));
+        if (customCompiler) options.ExpressionCompiler = lambda => lambda.Compile();
+        var engine = new RuleEngine(options);
+        var enumerator = new List<int> { 1 }.GetEnumerator();
+
+        var match = engine.Compile<List<int>.Enumerator, int[], bool>(
+            "e.MoveNext() && numbers.Any(n => e.MoveNext() && e.Current == n)", "e", "numbers");
+        Assert.True(match(enumerator, [1]));
+        Assert.True(match(enumerator, [0, 1]));
+        Assert.False(match(enumerator, [0, 2]));
+
+        var nested = engine.Compile<List<int>.Enumerator, int[], bool>(
+            "numbers.Any(n => e.MoveNext() && numbers.Any(m => e.MoveNext() && m == n))", "e", "numbers");
+        Assert.True(nested(enumerator, [1]));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void Captures_the_right_inputs_in_lists_and_other_enumerables(bool customCompiler)
     {
         var options = new RuleEngineOptions();

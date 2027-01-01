@@ -83,10 +83,50 @@ namespace BetterRulesEngine
                 return fast;
             }
 #endif
-            // The parameters are already typed. Hoist nested lambdas as usual, treating
-            // their captures as outer parameters rather than slots in an object array.
-            var builder = new FrameLambda(Array.Empty<Slot>(), compiler);
-            return (TDelegate)compiler(Expression.Lambda<TDelegate>(builder.Rewrite(body), parameters));
+            if (!FreeVariables.Of(body).HasAssignment)
+            {
+                // Each predicate must see the original argument, even if an enclosing call
+                // mutated its own copy. Introduce these locals before hoisting the lambdas.
+                foreach (var parameter in parameters)
+                {
+                    if (IsMutableValueType(parameter.Type)) body = new InputCopies(parameter).Rewrite(body);
+                }
+                body = new FrameLambda(Array.Empty<Slot>(), compiler).Visit(body)!;
+            }
+            return (TDelegate)compiler(Expression.Lambda<TDelegate>(body, parameters));
+        }
+
+        private sealed class InputCopies : ExpressionVisitor
+        {
+            private readonly ParameterExpression _input;
+            private ParameterExpression? _local;
+
+            public InputCopies(ParameterExpression input) => _input = input;
+
+            public Expression Rewrite(Expression body)
+            {
+                var enclosing = _local;
+                _local = null;
+                var result = Visit(body)!;
+                if (_local != null)
+                {
+                    result = Expression.Block(new[] { _local }, Expression.Assign(_local, _input), result);
+                }
+                _local = enclosing;
+                return result;
+            }
+
+            protected override Expression VisitParameter(ParameterExpression node) =>
+                node == _input ? _local ??= Expression.Variable(node.Type, node.Name) : node;
+
+            protected override Expression VisitLambda<T>(Expression<T> node) =>
+                node.Parameters.Contains(_input) ? node : node.Update(Rewrite(node.Body), node.Parameters);
+
+            protected override Expression VisitBlock(BlockExpression node) =>
+                node.Variables.Contains(_input) ? node : base.VisitBlock(node);
+
+            protected override Expression VisitUnary(UnaryExpression node) =>
+                node.NodeType == ExpressionType.Quote ? node : base.VisitUnary(node);
         }
 
         /// <summary>Compiles params that may refer to earlier ones, storing each value in its slot in order.</summary>
