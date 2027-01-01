@@ -335,6 +335,8 @@ Func<Order, Customer, bool> isEligible = engine.Compile<Order, Customer, bool>(
     "order.Quantity > 18 && customer.IsActive", "order", "customer");
 ```
 
+两个重载都将参数直接传给编译后的表达式。读取属性、比较和算术运算等常见场景中，传参无需创建数组或装箱。异常诊断和部分 LINQ 回退路径仍可能创建参数数组。
+
 委托是线程安全的；表达式执行失败时，抛出的 `RuleException` 与 `EvaluateExpression` 相同。由于类型在编译时就已确定，有两点不同：
 
 - 表达式看到的是声明的类型（`Order`），而不是每个值的运行时类型，因此无法访问仅派生类才有的成员。

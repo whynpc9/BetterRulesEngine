@@ -335,6 +335,8 @@ Func<Order, Customer, bool> isEligible = engine.Compile<Order, Customer, bool>(
     "order.Quantity > 18 && customer.IsActive", "order", "customer");
 ```
 
+Both overloads pass inputs directly to the compiled expression. For ordinary property reads, comparisons and arithmetic, passing arguments requires no array allocation or boxing. Error diagnostics and some LINQ fallbacks can still allocate an input array.
+
 The delegate is thread-safe, and throws the same `RuleException` as `EvaluateExpression` if the expression fails. Two things differ, because the types are fixed when compiling:
 
 - The expression sees the declared type (`Order`), not the runtime type of each value. Members that only a derived class has are not available.
