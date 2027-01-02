@@ -41,6 +41,8 @@ namespace BetterRulesEngine
         internal ExpressionScope Scope => _program.Scope;
         internal object? EvaluateActionExpression(bool isSuccess, string expression) =>
             _program.EvaluateActionExpression(isSuccess, expression, Frame);
+        internal object? EvaluateAdditionalInput(bool isSuccess, ScopedParam[] additional, int index) =>
+            _program.EvaluateAdditionalInput(isSuccess, additional, index, Frame);
 
         public Rule Rule => Node.Rule;
         public string RuleName => Node.Rule.RuleName;
@@ -48,12 +50,21 @@ namespace BetterRulesEngine
         public bool IsSuccess => Status == RuleStatus.Passed;
 
         /// <summary>Why the rule is <see cref="RuleStatus.Faulted"/>, else null. An unmet condition is not an exception.</summary>
-        public Exception? Exception => _details?.Exception;
+        public Exception? Exception => Volatile.Read(ref _details)?.Exception;
 
         /// <summary>The rule's ErrorMessage with its $(...) placeholders filled in, or null if the rule passed or was skipped.</summary>
-        public string? ErrorMessage => IsSuccess || Status == RuleStatus.Skipped || Rule.ErrorMessage == null
-            ? null
-            : GetDetails().ErrorMessage ??= ErrorMessageFormatter.Format(Rule.ErrorMessage, Inputs, Scope.AllowReflection);
+        public string? ErrorMessage
+        {
+            get
+            {
+                if (IsSuccess || Status == RuleStatus.Skipped) return null;
+                var template = Rule.ErrorMessage;
+                if (template == null) return null;
+                if (template.IndexOf("$(", StringComparison.Ordinal) < 0) return template;
+                var details = GetDetails();
+                return details.ErrorMessage ??= ErrorMessageFormatter.Format(template, Scope.Slots, Frame, Scope.AllowReflection);
+            }
+        }
 
         /// <summary>Results of the child rules that were evaluated; empty for a rule without children.</summary>
         public IReadOnlyList<RuleResult> Children => _children;
@@ -70,7 +81,7 @@ namespace BetterRulesEngine
         /// <summary>Why <see cref="Message"/> or <see cref="Output"/> could not be produced, or the action failed.</summary>
         public Exception? OutputException
         {
-            get => _details?.OutputException;
+            get => Volatile.Read(ref _details)?.OutputException;
             internal set => GetDetails().OutputException = value;
         }
 
@@ -84,8 +95,14 @@ namespace BetterRulesEngine
             {
                 var details = GetDetails();
                 if (details.Inputs != null) return details.Inputs;
-                var inputs = new Dictionary<string, object?>();
-                foreach (var slot in Scope.Slots) inputs[slot.Name] = Frame[slot.Index];
+                var slots = Scope.Slots;
+                var inputs = new Dictionary<string, object?>(slots.Count);
+                for (var i = 0; i < slots.Count; i++)
+                {
+                    var slot = slots[i];
+                    inputs[slot.Name] = Frame[slot.Index];
+                }
+
                 return details.Inputs = inputs;
             }
         }
@@ -132,36 +149,44 @@ namespace BetterRulesEngine
         {
             get
             {
-                if (_details != null && (_details.Exception != null || _details.OutputException != null)) return true;
-                foreach (var child in _children)
-                {
-                    if (child.HasErrors) return true;
-                }
-
-                return false;
+                var details = Volatile.Read(ref _details);
+                if (details != null && (details.Exception != null || details.OutputException != null)) return true;
+                return _children.Length > 0 && HasChildErrors();
             }
+        }
+
+        private bool HasChildErrors()
+        {
+            var children = _children;
+            for (var i = 0; i < children.Length; i++)
+            {
+                if (children[i].HasErrors) return true;
+            }
+
+            return false;
         }
 
         /// <summary>
         /// Whether the rule might have passed but for a fault, in itself or in a child. A group that fails whatever its
         /// faulted children would have given is decided. Children that were not evaluated are not taken into account.
         /// </summary>
-        internal bool IsUndecided
-        {
-            get
-            {
-                if (Status != RuleStatus.Failed) return Status == RuleStatus.Faulted;
-                // Looks at each child once, as doing so twice would double the work with each level.
-                var undecided = false;
-                foreach (var child in _children)
-                {
-                    if (child.IsSuccess) continue;
-                    if (child.IsUndecided) undecided = true;
-                    else if (Node.Operator == RuleOperator.And) return false;
-                }
+        internal bool IsUndecided =>
+            Status == RuleStatus.Faulted || (Status == RuleStatus.Failed && _children.Length > 0 && IsChildrenUndecided());
 
-                return undecided;
+        private bool IsChildrenUndecided()
+        {
+            // Looks at each child once, as doing so twice would double the work with each level.
+            var undecided = false;
+            var children = _children;
+            for (var i = 0; i < children.Length; i++)
+            {
+                var child = children[i];
+                if (child.IsSuccess) continue;
+                if (child.IsUndecided) undecided = true;
+                else if (Node.Operator == RuleOperator.And) return false;
             }
+
+            return undecided;
         }
 
         private void RequireParams()
@@ -172,15 +197,21 @@ namespace BetterRulesEngine
         }
 
         // Another thread may read a result while an action of its rule still runs, so there must only ever be one instance.
-        private Details GetDetails() => _details ?? Interlocked.CompareExchange(ref _details, new Details(), null) ?? _details;
+        private Details GetDetails() => Volatile.Read(ref _details) ?? CreateDetails();
+
+        private Details CreateDetails()
+        {
+            var created = new Details();
+            return Interlocked.CompareExchange(ref _details, created, null) ?? created;
+        }
 
         /// <summary>What most results do not have, or are never asked for. Kept apart, as an execution creates many results.</summary>
         private sealed class Details
         {
             public Exception? Exception;
-            public Exception? OutputException;
-            public IReadOnlyDictionary<string, object?>? Inputs;
-            public string? ErrorMessage;
+            public volatile Exception? OutputException;
+            public volatile IReadOnlyDictionary<string, object?>? Inputs;
+            public volatile string? ErrorMessage;
         }
     }
 

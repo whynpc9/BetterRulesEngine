@@ -34,8 +34,26 @@ namespace BetterRulesEngine
         private static readonly MethodInfo FallbackAnyOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.AnyOuter))!;
         private static readonly MethodInfo FallbackAllOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.AllOuter))!;
         private static readonly MethodInfo FallbackCountOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.CountOuter))!;
-        private static readonly MethodInfo FallbackSum = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.Sum))!;
-        private static readonly MethodInfo FallbackSumOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.SumOuter))!;
+        private static readonly MethodInfo FallbackSumInt = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.SumInt))!;
+        private static readonly MethodInfo FallbackSumLong = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.SumLong))!;
+        private static readonly MethodInfo FallbackSumFloat = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.SumFloat))!;
+        private static readonly MethodInfo FallbackSumDouble = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.SumDouble))!;
+        private static readonly MethodInfo FallbackSumDecimal = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.SumDecimal))!;
+        private static readonly MethodInfo FallbackSumNullableInt = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.SumNullableInt))!;
+        private static readonly MethodInfo FallbackSumNullableLong = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.SumNullableLong))!;
+        private static readonly MethodInfo FallbackSumNullableFloat = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.SumNullableFloat))!;
+        private static readonly MethodInfo FallbackSumNullableDouble = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.SumNullableDouble))!;
+        private static readonly MethodInfo FallbackSumNullableDecimal = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.SumNullableDecimal))!;
+        private static readonly MethodInfo FallbackSumIntOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.SumIntOuter))!;
+        private static readonly MethodInfo FallbackSumLongOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.SumLongOuter))!;
+        private static readonly MethodInfo FallbackSumFloatOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.SumFloatOuter))!;
+        private static readonly MethodInfo FallbackSumDoubleOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.SumDoubleOuter))!;
+        private static readonly MethodInfo FallbackSumDecimalOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.SumDecimalOuter))!;
+        private static readonly MethodInfo FallbackSumNullableIntOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.SumNullableIntOuter))!;
+        private static readonly MethodInfo FallbackSumNullableLongOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.SumNullableLongOuter))!;
+        private static readonly MethodInfo FallbackSumNullableFloatOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.SumNullableFloatOuter))!;
+        private static readonly MethodInfo FallbackSumNullableDoubleOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.SumNullableDoubleOuter))!;
+        private static readonly MethodInfo FallbackSumNullableDecimalOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.SumNullableDecimalOuter))!;
         private static readonly MethodInfo AddDecimals = typeof(decimal).GetMethod("op_Addition", new[] { typeof(decimal), typeof(decimal) })!;
 
         // CollectionsMarshal.AsSpan, which netstandard2.1 does not have but .NET 5 and later do; null on older runtimes.
@@ -84,18 +102,13 @@ namespace BetterRulesEngine
             if (!RuntimeFeature.IsDynamicCodeCompiled) return null;
             try
             {
-                // First scan without parameterizing constants so loop-free expressions compile with inline literals
-                // and zero closure overhead. If the expression has an inlinable loop and a shape cache is available,
-                // re-scan with parameterized constants to share one JIT-compiled DynamicMethod across rules of the same shape.
-                var scan = new PreScan(slots, parameterize: false);
+                // When a shape cache is provided (workflows, rules, decision tables), parameterize constants in a single
+                // scan so rules with the same structure share one JIT-compiled DynamicMethod. Constants inside loops are
+                // hoisted into typed locals once at entry; non-loop constants load lazily at their point of use so
+                // short-circuited branches pay nothing for constants they never reach.
+                var parameterize = shapes != null;
+                var scan = new PreScan(slots, parameterize);
                 if (!scan.Scan(body, typeof(T))) return null;
-
-                var parameterize = shapes != null && scan.HasInlinableLoop;
-                if (parameterize)
-                {
-                    scan = new PreScan(slots, parameterize: true);
-                    if (!scan.Scan(body, typeof(T))) return null;
-                }
 
                 var hasClosure = scan.Constants.Count > 0;
                 DynamicMethod? method;
@@ -136,14 +149,15 @@ namespace BetterRulesEngine
 
                 var il = method.GetILGenerator();
                 LocalBuilder?[]? hoisted = null;
-                if (parameterize && hasClosure)
+                if (parameterize && hasClosure && scan.HasInlinableLoop)
                 {
-                    // Hoist parameterized ConstantExpression values into typed locals once at entry so loops never reload/unbox them.
+                    // Hoist loop-used parameterized ConstantExpression values into typed locals once at entry so loops
+                    // never reload/unbox them; non-loop constants stay null here and load lazily at their use site.
                     hoisted = new LocalBuilder?[scan.ConstantTypes!.Count];
                     for (var i = 0; i < hoisted.Length; i++)
                     {
                         var constType = scan.ConstantTypes[i];
-                        if (constType == null) continue; // cold LazyFallback stays in closure
+                        if (constType == null) continue; // non-loop constant or cold LazyFallback stays in closure
                         var local = il.DeclareLocal(constType);
                         il.Emit(OpCodes.Ldarg_0);
                         EmitInt(il, i);
@@ -749,6 +763,21 @@ namespace BetterRulesEngine
             return type == typeof(int) || type == typeof(long) || type == typeof(double) || type == typeof(decimal) ? type : null;
         }
 
+        private static MethodInfo GetFallbackSumMethod(Type valueType, bool hasOuter)
+        {
+            if (valueType == typeof(int)) return hasOuter ? FallbackSumIntOuter : FallbackSumInt;
+            if (valueType == typeof(long)) return hasOuter ? FallbackSumLongOuter : FallbackSumLong;
+            if (valueType == typeof(float)) return hasOuter ? FallbackSumFloatOuter : FallbackSumFloat;
+            if (valueType == typeof(double)) return hasOuter ? FallbackSumDoubleOuter : FallbackSumDouble;
+            if (valueType == typeof(decimal)) return hasOuter ? FallbackSumDecimalOuter : FallbackSumDecimal;
+            if (valueType == typeof(int?)) return hasOuter ? FallbackSumNullableIntOuter : FallbackSumNullableInt;
+            if (valueType == typeof(long?)) return hasOuter ? FallbackSumNullableLongOuter : FallbackSumNullableLong;
+            if (valueType == typeof(float?)) return hasOuter ? FallbackSumNullableFloatOuter : FallbackSumNullableFloat;
+            if (valueType == typeof(double?)) return hasOuter ? FallbackSumNullableDoubleOuter : FallbackSumNullableDouble;
+            if (valueType == typeof(decimal?)) return hasOuter ? FallbackSumNullableDecimalOuter : FallbackSumNullableDecimal;
+            throw new NotSupportedException($"Cannot sum {valueType}.");
+        }
+
         private bool TryEmitLinqLoop(MethodCallExpression node)
         {
             var name = node.Method.Name;
@@ -819,11 +848,13 @@ namespace BetterRulesEngine
                 return true;
             }
 
-            // List<T> fast path + lazy fallback for subclasses (e.g. Doubled : List<T>) or other IEnumerable<T>.
+            // List<T> (and exact runtime T[] via Span<T>) fast path + lazy fallback for subclasses (e.g. Doubled : List<T>) or other IEnumerable<T>.
             var freeOuter = FindFreeOuterLocalParams(predicate, _outerLocalParams);
             if (freeOuter == null) return false;
 
             var listType = typeof(List<>).MakeGenericType(itemType);
+            var arrayType = itemType.MakeArrayType();
+            var canBeArray = ListAsSpan != null && sourceType.IsAssignableFrom(arrayType);
 
             if (!Emit(sourceExpr)) return false;
             var srcLocal = _il.DeclareLocal(sourceType);
@@ -837,21 +868,8 @@ namespace BetterRulesEngine
 
             var slowPath = _il.DefineLabel();
             var endLabel = _il.DefineLabel();
-
-            _il.Emit(OpCodes.Ldloc, srcLocal);
-            _il.Emit(OpCodes.Callvirt, ObjectGetType);
-            _il.Emit(OpCodes.Ldtoken, listType);
-            _il.Emit(OpCodes.Call, TypeFromHandle);
-            _il.Emit(OpCodes.Bne_Un, slowPath);
-
             var listItemLocal = _il.DeclareLocal(itemType);
             var resLocal = _il.DeclareLocal(resultType);
-            if (isAll) _il.Emit(OpCodes.Ldc_I4_1);
-            else EmitDefault(resultType);
-            _il.Emit(OpCodes.Stloc, resLocal);
-
-            _il.Emit(OpCodes.Ldloc, srcLocal);
-            if (sourceType != listType) _il.Emit(OpCodes.Castclass, listType);
 
             // Condition at loop head so forward entry and back-edge share the exact same evaluation stack height.
             var listHead = _il.DefineLabel();
@@ -861,8 +879,44 @@ namespace BetterRulesEngine
                 var spanType = typeof(Span<>).MakeGenericType(itemType);
                 var spanLocal = _il.DeclareLocal(spanType);
                 var spanIndexLocal = _il.DeclareLocal(typeof(int));
+
+                var checkArray = canBeArray ? _il.DefineLabel() : slowPath;
+                var spanReady = canBeArray ? _il.DefineLabel() : default;
+
+                _il.Emit(OpCodes.Ldloc, srcLocal);
+                _il.Emit(OpCodes.Callvirt, ObjectGetType);
+                _il.Emit(OpCodes.Ldtoken, listType);
+                _il.Emit(OpCodes.Call, TypeFromHandle);
+                _il.Emit(OpCodes.Bne_Un, checkArray);
+
+                _il.Emit(OpCodes.Ldloc, srcLocal);
+                if (sourceType != listType) _il.Emit(OpCodes.Castclass, listType);
                 _il.Emit(OpCodes.Call, ListAsSpan.MakeGenericMethod(itemType));
                 _il.Emit(OpCodes.Stloc, spanLocal);
+
+                if (canBeArray)
+                {
+                    _il.Emit(OpCodes.Br, spanReady);
+
+                    _il.MarkLabel(checkArray);
+                    // Exact type check avoids ArrayTypeMismatchException when a covariant Derived[] is passed as IEnumerable<Base>.
+                    _il.Emit(OpCodes.Ldloc, srcLocal);
+                    _il.Emit(OpCodes.Callvirt, ObjectGetType);
+                    _il.Emit(OpCodes.Ldtoken, arrayType);
+                    _il.Emit(OpCodes.Call, TypeFromHandle);
+                    _il.Emit(OpCodes.Bne_Un, slowPath);
+
+                    _il.Emit(OpCodes.Ldloc, srcLocal);
+                    _il.Emit(OpCodes.Castclass, arrayType);
+                    _il.Emit(OpCodes.Newobj, spanType.GetConstructor(new[] { arrayType })!);
+                    _il.Emit(OpCodes.Stloc, spanLocal);
+
+                    _il.MarkLabel(spanReady);
+                }
+
+                if (isAll) _il.Emit(OpCodes.Ldc_I4_1);
+                else EmitDefault(resultType);
+                _il.Emit(OpCodes.Stloc, resLocal);
                 _il.Emit(OpCodes.Ldc_I4_0);
                 _il.Emit(OpCodes.Stloc, spanIndexLocal);
 
@@ -889,6 +943,19 @@ namespace BetterRulesEngine
             }
             else
             {
+                _il.Emit(OpCodes.Ldloc, srcLocal);
+                _il.Emit(OpCodes.Callvirt, ObjectGetType);
+                _il.Emit(OpCodes.Ldtoken, listType);
+                _il.Emit(OpCodes.Call, TypeFromHandle);
+                _il.Emit(OpCodes.Bne_Un, slowPath);
+
+                if (isAll) _il.Emit(OpCodes.Ldc_I4_1);
+                else EmitDefault(resultType);
+                _il.Emit(OpCodes.Stloc, resLocal);
+
+                _il.Emit(OpCodes.Ldloc, srcLocal);
+                if (sourceType != listType) _il.Emit(OpCodes.Castclass, listType);
+
                 var enumType = listType.GetNestedType("Enumerator")!.MakeGenericType(itemType);
                 var enumLocal = _il.DeclareLocal(enumType);
                 _il.Emit(OpCodes.Callvirt, listType.GetMethod("GetEnumerator", Type.EmptyTypes)!);
@@ -912,9 +979,9 @@ namespace BetterRulesEngine
             _il.MarkLabel(slowPath);
             if (freeOuter.Count == 0)
             {
-                var runMethod = isSum
-                    ? FallbackSum.MakeGenericMethod(itemType, predicate.ReturnType)
-                    : (isAny ? FallbackAny : isAll ? FallbackAll : FallbackCount).MakeGenericMethod(itemType);
+                var runMethod = (isSum
+                    ? GetFallbackSumMethod(predicate.ReturnType, hasOuter: false)
+                    : (isAny ? FallbackAny : isAll ? FallbackAll : FallbackCount)).MakeGenericMethod(itemType);
                 if (!EmitIndexedClosureSlot(typeof(FrameLinq.LazyFallback))) return false;
                 _il.Emit(OpCodes.Ldloc, srcLocal);
                 EmitFallbackFrame();
@@ -926,9 +993,9 @@ namespace BetterRulesEngine
             {
                 var outerParam = freeOuter[0];
                 if (!_locals.TryGetValue(outerParam, out var outerLocal)) return false;
-                var runMethod = isSum
-                    ? FallbackSumOuter.MakeGenericMethod(outerParam.Type, itemType, predicate.ReturnType)
-                    : (isAny ? FallbackAnyOuter : isAll ? FallbackAllOuter : FallbackCountOuter).MakeGenericMethod(outerParam.Type, itemType);
+                var runMethod = (isSum
+                    ? GetFallbackSumMethod(predicate.ReturnType, hasOuter: true)
+                    : (isAny ? FallbackAnyOuter : isAll ? FallbackAllOuter : FallbackCountOuter)).MakeGenericMethod(outerParam.Type, itemType);
                 if (!EmitIndexedClosureSlot(typeof(FrameLinq.LazyFallback))) return false;
                 _il.Emit(OpCodes.Ldloc, srcLocal);
                 EmitFallbackFrame();
@@ -2084,7 +2151,7 @@ namespace BetterRulesEngine
         /// <summary>Per-scope cache of compiled <see cref="DynamicMethod"/> templates keyed by expression shape.</summary>
         internal sealed class ShapeCache
         {
-            private const int MaxShapes = 1024;
+            private const int MaxShapes = 4096;
             private readonly ConcurrentDictionary<ShapeKey, Lazy<DynamicMethod?>> _methods =
                 new ConcurrentDictionary<ShapeKey, Lazy<DynamicMethod?>>();
 
@@ -2309,7 +2376,7 @@ namespace BetterRulesEngine
                         {
                             AddInt(TagParamConst);
                             Constants.Add(c.Value);
-                            ConstantTypes!.Add(c.Type);
+                            ConstantTypes!.Add(_loopDepth > 0 ? c.Type : null);
                         }
                         else if (ConstantNeedsClosure(c.Value, c.Type))
                         {

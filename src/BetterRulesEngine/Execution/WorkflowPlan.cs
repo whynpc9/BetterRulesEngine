@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -18,7 +19,7 @@ namespace BetterRulesEngine
         private readonly string _workflowName;
         private readonly RuleEngineOptions _options;
         private readonly IRuleObserver[] _observers;
-        private readonly ParamsProgram _globals;
+        private readonly ParamsProgram? _globals;
         private readonly bool _hasGlobals;
         private readonly RuleProgram[] _rules;
         private readonly InputShape _shape;
@@ -39,21 +40,25 @@ namespace BetterRulesEngine
             var slots = new Slot[inputs.Length];
             for (var i = 0; i < inputs.Length; i++) slots[i] = new Slot(inputs[i].Name, types[i], i);
             _inputs = slots;
-            _outerScope = new ExpressionScope(options, options.Languages[globalsLanguage], TypeSet.Create(options, types), slots);
+            var globalsLang = options.Languages[globalsLanguage];
+            _outerScope = new ExpressionScope(options, globalsLang, TypeSet.Create(options, types), slots);
             var builder = new PlanBuilder(options, _outerScope.Types, slots.Length);
-            _globals = new ParamsProgram(builder, globalsLanguage, globals, () => _outerScope);
             _hasGlobals = globals.Length > 0;
+            _globals = _hasGlobals ? new ParamsProgram(builder, globalsLanguage, globals, () => _outerScope) : null;
             _rules = new RuleProgram[rules.Length];
             var hasActions = false;
-            Func<ExpressionScope> scopeProvider = () => _globals.Scope;
+            var fixedOuter = _hasGlobals ? null : _outerScope;
+            Func<ExpressionScope>? scopeProvider = _hasGlobals ? () => _globals!.Scope : null;
             for (var i = 0; i < rules.Length; i++)
             {
-                _rules[i] = new RuleProgram(builder, rules[i], scopeProvider);
+                _rules[i] = new RuleProgram(builder, rules[i], fixedOuter, scopeProvider, globalsLang);
                 if (rules[i].HasActions) hasActions = true;
             }
             _frameSize = builder.FrameSize;
             HasActions = hasActions;
         }
+
+        private ExpressionScope GlobalsScope => _globals != null ? _globals.Scope : _outerScope;
 
         public bool HasActions { get; }
 
@@ -98,30 +103,58 @@ namespace BetterRulesEngine
         private RuleResult[] EvaluateUntilHit(object?[] frame, ErrorCause? fault, CancellationToken cancellationToken)
         {
             var rules = _rules;
-            var results = new RuleResult[Math.Min(rules.Length, 16)];
-            var count = 0;
+            if (rules.Length == 0) return Array.Empty<RuleResult>();
+
             var fast = fault == null && _observers.Length == 0;
             var stopOnUndecided = _hitPolicy == HitPolicy.First;
-            for (var i = 0; i < rules.Length; i++)
-            {
-                if (count == results.Length) Array.Resize(ref results, Math.Min(rules.Length, results.Length * 2));
-                RuleResult result;
-                if (fast)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    result = rules[i].Evaluate(frame, cancellationToken);
-                }
-                else
-                {
-                    result = Evaluate(rules[i], frame, fault, cancellationToken);
-                }
 
-                results[count++] = result;
-                if (result.IsSuccess || stopOnUndecided && result.IsUndecided) break;
+            RuleResult first;
+            if (fast)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                first = rules[0].Evaluate(frame, cancellationToken);
+            }
+            else
+            {
+                first = Evaluate(rules[0], frame, fault, cancellationToken);
             }
 
-            if (count != results.Length) Array.Resize(ref results, count);
-            return results;
+            if (rules.Length == 1 || first.IsSuccess || (stopOnUndecided && first.IsUndecided))
+            {
+                return new[] { first };
+            }
+
+            var rented = ArrayPool<RuleResult>.Shared.Rent(rules.Length);
+            var count = 0;
+            try
+            {
+                rented[count++] = first;
+                for (var i = 1; i < rules.Length; i++)
+                {
+                    RuleResult result;
+                    if (fast)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        result = rules[i].Evaluate(frame, cancellationToken);
+                    }
+                    else
+                    {
+                        result = Evaluate(rules[i], frame, fault, cancellationToken);
+                    }
+
+                    rented[count++] = result;
+                    if (result.IsSuccess || (stopOnUndecided && result.IsUndecided)) break;
+                }
+
+                var exact = new RuleResult[count];
+                Array.Copy(rented, 0, exact, 0, count);
+                return exact;
+            }
+            finally
+            {
+                Array.Clear(rented, 0, count);
+                ArrayPool<RuleResult>.Shared.Return(rented);
+            }
         }
 
         public RuleResult? EvaluateRuleFrame(string ruleName, object?[] frame, CancellationToken cancellationToken)
@@ -167,8 +200,11 @@ namespace BetterRulesEngine
 
         public TableAnalysis AnalyzeTable(IReadOnlyDictionary<string, string>? domains)
         {
-            var globals = _globals.Scope;
-            var scope = new ExpressionScope(_options, _options.Languages[RuleExpressionType.LambdaExpression], globals.Types, globals.Slots);
+            var globals = GlobalsScope;
+            var lambdaLang = _options.Languages[RuleExpressionType.LambdaExpression];
+            var scope = ReferenceEquals(globals.Language, lambdaLang)
+                ? globals
+                : new ExpressionScope(_options, lambdaLang, globals.Types, globals.Slots);
             return TableAnalyzer.Analyze(scope, _options, Table!, _rules.Select(r => r.Node.Row!).ToArray(), domains);
         }
 
@@ -176,14 +212,17 @@ namespace BetterRulesEngine
         public List<RuleException> Validate()
         {
             var errors = new List<RuleException>();
-            try
+            if (_globals != null)
             {
-                _globals.Compile();
-            }
-            catch (RuleExpressionException ex)
-            {
-                errors.Add(new RuleException($"Error in global params - {ex.Message}", null, ex.Expression, ex));
-                return errors; // every rule depends on them
+                try
+                {
+                    _globals.Compile();
+                }
+                catch (RuleExpressionException ex)
+                {
+                    errors.Add(new RuleException($"Error in global params - {ex.Message}", null, ex.Expression, ex));
+                    return errors; // every rule depends on them
+                }
             }
 
             var invalidInputs = ValidateTableInputs(errors);
@@ -208,8 +247,11 @@ namespace BetterRulesEngine
         {
             if (Table == null) return null;
             var invalid = new HashSet<int>();
-            var globals = _globals.Scope;
-            var scope = new ExpressionScope(_options, _options.Languages[RuleExpressionType.LambdaExpression], globals.Types, globals.Slots);
+            var globals = GlobalsScope;
+            var lambdaLang = _options.Languages[RuleExpressionType.LambdaExpression];
+            var scope = ReferenceEquals(globals.Language, lambdaLang)
+                ? globals
+                : new ExpressionScope(_options, lambdaLang, globals.Types, globals.Slots);
             for (var i = 0; i < Table.Inputs.Length; i++)
             {
                 try
@@ -233,7 +275,7 @@ namespace BetterRulesEngine
             {
                 var references = new ReferenceCollector(_inputs);
                 var errors = new List<RuleException>();
-                if (_globals.Declare(references) is { } error)
+                if (_globals != null && _globals.Declare(references) is { } error)
                 {
                     errors.Add(new RuleException($"Error in global params - {error.Message}", null, error.Expression, error));
                 }
@@ -260,18 +302,20 @@ namespace BetterRulesEngine
         {
             try
             {
-                _globals.Run(frame);
+                _globals!.Run(frame);
                 return null;
             }
             catch (Exception ex)
             {
-                return _globals.Explain(frame, ex);
+                return _globals!.Explain(frame, ex);
             }
         }
     }
 
     internal sealed class PlanBuilder
     {
+        private Dictionary<(ExpressionScope Outer, IExpressionLanguage Language), ExpressionScope>? _languageScopes;
+
         public PlanBuilder(RuleEngineOptions options, TypeSet types, int frameSize)
         {
             Options = options;
@@ -288,6 +332,20 @@ namespace BetterRulesEngine
             var first = FrameSize;
             FrameSize += count;
             return first;
+        }
+
+        public ExpressionScope GetScopeForLanguage(ExpressionScope outer, IExpressionLanguage language)
+        {
+            if (ReferenceEquals(outer.Language, language)) return outer;
+            _languageScopes ??= new Dictionary<(ExpressionScope, IExpressionLanguage), ExpressionScope>();
+            var key = (outer, language);
+            if (!_languageScopes.TryGetValue(key, out var scope))
+            {
+                scope = new ExpressionScope(Options, language, Types, outer.Slots, outer.Conditions);
+                _languageScopes[key] = scope;
+            }
+
+            return scope;
         }
     }
 
@@ -428,18 +486,18 @@ namespace BetterRulesEngine
             {
                 if (_scope != null) return;
                 var outer = _outer();
-                var slots = outer.Slots.ToList();
-                var assignments = new List<(Slot, System.Linq.Expressions.Expression, ScopedParam)>();
-                var scope = CreateScope(slots, outer.Conditions);
+                var outerSlots = outer.Slots;
+                var slots = new List<Slot>(outerSlots.Count + _params.Length);
+                for (var i = 0; i < outerSlots.Count; i++) slots.Add(outerSlots[i]);
+                var assignments = new List<(Slot, System.Linq.Expressions.Expression, ScopedParam)>(_params.Length);
                 for (var i = 0; i < _params.Length; i++)
                 {
                     try
                     {
-                        var value = scope.Parse(_params[i].Expression, null);
+                        var value = ParseExpression(_params[i].Expression, slots, null);
                         var slot = new Slot(_params[i].Name, value.Type, _firstSlot + i);
                         assignments.Add((slot, value, _params[i]));
-                        slots = AddAndHide(slots, slot);
-                        scope = CreateScope(slots);
+                        AddAndHideInPlace(slots, slot);
                     }
                     catch (Exception ex)
                     {
@@ -450,35 +508,62 @@ namespace BetterRulesEngine
                     }
                 }
 
-                _assignments = _guard == null ? assignments : MoveForGuard(assignments, scope);
-                if (assignments.Count > 0) _allSlots = outer.Slots.Concat(assignments.Select(a => a.Item1)).ToList();
-                _scope = scope;
+                _assignments = _guard == null ? assignments : MoveForGuard(assignments, slots);
+                if (assignments.Count > 0)
+                {
+                    var all = new List<Slot>(outerSlots.Count + assignments.Count);
+                    for (var i = 0; i < outerSlots.Count; i++) all.Add(outerSlots[i]);
+                    for (var i = 0; i < assignments.Count; i++) all.Add(assignments[i].Item1);
+                    _allSlots = all;
+                }
+
+                _scope = assignments.Count == 0 && ReferenceEquals(_language, outer.Language)
+                    ? outer
+                    : CreateScope(slots, assignments.Count == 0 ? outer.Conditions : null);
+            }
+        }
+
+        private System.Linq.Expressions.Expression ParseExpression(string? text, List<Slot> slots, Type? resultType)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(text)) throw new ArgumentException("The expression is empty.");
+                var parameters = new System.Linq.Expressions.ParameterExpression[slots.Count];
+                for (var i = 0; i < slots.Count; i++) parameters[i] = slots[i].Parameter;
+                var body = _language.Parse(new ExpressionSource(text!, parameters, resultType, _builder.Types));
+                return _builder.Options.AllowReflection ? body : ReflectionGuard.Apply(body, text!);
+            }
+            catch (Exception ex)
+            {
+                throw new RuleExpressionException(text ?? "", ex);
             }
         }
 
         /// <summary>Puts the params that the guard uses, directly or through others, before the rest.</summary>
         private List<(Slot, System.Linq.Expressions.Expression, ScopedParam)> MoveForGuard(
-            List<(Slot Slot, System.Linq.Expressions.Expression Value, ScopedParam Param)> assignments, ExpressionScope scope)
+            List<(Slot Slot, System.Linq.Expressions.Expression Value, ScopedParam Param)> assignments, List<Slot> slots)
         {
             // An invalid param and those after it have no type, but the guard may still name them, and must then not be
             // taken to mean something else, such as an input they hide.
             var unknown = new List<Slot>();
+            var guardSlots = slots;
             if (_error != null)
             {
-                var slots = scope.Slots.ToList();
-                foreach (var param in _params.Skip(assignments.Count).Where(p => !string.IsNullOrWhiteSpace(p.Name)))
+                guardSlots = new List<Slot>(slots);
+                for (var i = assignments.Count; i < _params.Length; i++)
                 {
-                    unknown.Add(new Slot(param.Name, typeof(object), -1)); // only parsed with, and never compiled
-                    slots = AddAndHide(slots, unknown[unknown.Count - 1]);
+                    var name = _params[i].Name;
+                    if (string.IsNullOrWhiteSpace(name)) continue;
+                    var u = new Slot(name, typeof(object), -1); // only parsed with, and never compiled
+                    unknown.Add(u);
+                    AddAndHideInPlace(guardSlots, u);
                 }
-
-                scope = CreateScope(slots);
             }
 
             HashSet<System.Linq.Expressions.ParameterExpression> needed;
             try
             {
-                needed = FrameLambda.FreeVariables.Of(scope.Parse(_guard, typeof(bool))).Free;
+                needed = FrameLambda.FreeVariables.Of(ParseExpression(_guard, guardSlots, typeof(bool))).Free;
             }
             catch (RuleExpressionException)
             {
@@ -498,8 +583,16 @@ namespace BetterRulesEngine
         }
 
         /// <summary>An inner param hides an outer one of the same name.</summary>
-        private List<Slot> AddAndHide(List<Slot> slots, Slot added) => slots.Where(s => !string.Equals(s.Name, added.Name,
-            _builder.Options.CaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase)).Append(added).ToList();
+        private void AddAndHideInPlace(List<Slot> slots, Slot added)
+        {
+            var comparison = _builder.Options.CaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+            for (var i = slots.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(slots[i].Name, added.Name, comparison)) slots.RemoveAt(i);
+            }
+
+            slots.Add(added);
+        }
 
         private ExpressionScope CreateScope(IReadOnlyList<Slot> slots, ConditionCache? conditions = null) =>
             new ExpressionScope(_builder.Options, _language, _builder.Types, slots, conditions);
@@ -514,18 +607,23 @@ namespace BetterRulesEngine
         private readonly bool _hasProblems;
         private readonly bool _hasLocalParams;
         private readonly bool _isPerformanceMode;
-        private readonly ParamsProgram _locals;
+        private readonly ParamsProgram? _locals;
+        private readonly Func<ExpressionScope>? _outer;
         private readonly RuleProgram[] _children;
         private readonly string? _guardText;
         private readonly string? _conditionText;
-        private Func<object?[], bool>? _guardCompiled;
-        private Func<object?[], bool>? _conditionCompiled;
-        private Template? _message;
-        private LateExpression? _output;
-        private LateExpression? _onSuccessOutput;
-        private LateExpression? _onFailureOutput;
+        private volatile ExpressionScope? _scope;
+        private volatile Func<object?[], bool>? _guardCompiled;
+        private volatile Func<object?[], bool>? _conditionCompiled;
+        private volatile Template? _message;
+        private volatile LateExpression? _output;
+        private volatile LateExpression? _onSuccessOutput;
+        private volatile LateExpression? _onFailureOutput;
+        private volatile LateExpression[]? _onSuccessAdditional;
+        private volatile LateExpression[]? _onFailureAdditional;
 
-        public RuleProgram(PlanBuilder builder, RuleNode node, Func<ExpressionScope> outer)
+        public RuleProgram(PlanBuilder builder, RuleNode node, ExpressionScope? fixedOuter, Func<ExpressionScope>? outer,
+            IExpressionLanguage outerLanguage)
         {
             _options = builder.Options;
             Node = node;
@@ -536,7 +634,21 @@ namespace BetterRulesEngine
             _isPerformanceMode = builder.Options.NestedRuleExecutionMode == NestedRuleExecutionMode.Performance;
             _guardText = string.IsNullOrWhiteSpace(node.Rule.Guard) ? null : node.Rule.Guard;
             _conditionText = node.Rule.Expression;
-            _locals = new ParamsProgram(builder, node.Language, node.LocalParams, outer, _guardText);
+            var ruleLang = builder.Options.Languages[node.Language];
+            if (!_hasLocalParams && fixedOuter != null)
+            {
+                _scope = builder.GetScopeForLanguage(fixedOuter, ruleLang);
+            }
+            else if (!_hasLocalParams && ReferenceEquals(ruleLang, outerLanguage))
+            {
+                _outer = outer;
+            }
+            else
+            {
+                _locals = new ParamsProgram(builder, node.Language, node.LocalParams,
+                    fixedOuter != null ? () => fixedOuter : outer!, _guardText);
+            }
+
             if (_hasProblems || node.Children.Length == 0)
             {
                 _children = Array.Empty<RuleProgram>();
@@ -544,10 +656,11 @@ namespace BetterRulesEngine
             else
             {
                 _children = new RuleProgram[node.Children.Length];
-                Func<ExpressionScope> scopeProvider = () => _locals.Scope;
+                var childFixedOuter = _scope;
+                Func<ExpressionScope>? scopeProvider = childFixedOuter == null ? () => Scope : null;
                 for (var i = 0; i < node.Children.Length; i++)
                 {
-                    _children[i] = new RuleProgram(builder, node.Children[i], scopeProvider);
+                    _children[i] = new RuleProgram(builder, node.Children[i], childFixedOuter, scopeProvider, ruleLang);
                 }
             }
         }
@@ -555,7 +668,10 @@ namespace BetterRulesEngine
         public RuleNode Node { get; }
 
         /// <summary>The names the rule can see.</summary>
-        public ExpressionScope Scope => _locals.Scope;
+        public ExpressionScope Scope => _scope ?? ResolveScope();
+
+        private ExpressionScope ResolveScope() =>
+            _scope = _locals != null ? _locals.Scope : _outer!();
 
         public object? EvaluateActionExpression(bool isSuccess, string expression, object?[] frame)
         {
@@ -569,6 +685,20 @@ namespace BetterRulesEngine
                 var late = _onFailureOutput ??= new LateExpression(expression);
                 return late.Evaluate(Scope, frame);
             }
+        }
+
+        public object? EvaluateAdditionalInput(bool isSuccess, ScopedParam[] additional, int index, object?[] frame)
+        {
+            var cache = isSuccess ? _onSuccessAdditional : _onFailureAdditional;
+            if (cache == null)
+            {
+                cache = new LateExpression[additional.Length];
+                for (var i = 0; i < additional.Length; i++) cache[i] = new LateExpression(additional[i].Expression ?? "");
+                if (isSuccess) _onSuccessAdditional = cache;
+                else _onFailureAdditional = cache;
+            }
+
+            return cache[index].Evaluate(Scope, frame);
         }
 
         public RuleResult Evaluate(object?[] frame, CancellationToken cancellationToken)
@@ -613,13 +743,13 @@ namespace BetterRulesEngine
 
         private Func<object?[], bool> CompileCondition()
         {
-            var scope = _locals.Scope;
+            var scope = Scope;
             return _conditionCompiled = scope.Conditions.Get(scope, _conditionText ?? "");
         }
 
         private Func<object?[], bool> CompileGuard()
         {
-            var scope = _locals.Scope;
+            var scope = Scope;
             return _guardCompiled = scope.Conditions.Get(scope, _guardText ?? "");
         }
 
@@ -651,8 +781,8 @@ namespace BetterRulesEngine
         {
             try
             {
-                if (forGuard) _locals.RunForGuard(frame);
-                else _locals.Run(frame);
+                if (forGuard) _locals!.RunForGuard(frame);
+                else _locals!.Run(frame);
                 return null;
             }
             catch (RuleExpressionException ex)
@@ -661,7 +791,7 @@ namespace BetterRulesEngine
             }
             catch (Exception ex)
             {
-                return Fault(frame, _locals.Explain(frame, ex, forGuard).ToException($"Error while executing scoped params for rule `{_rule.RuleName}`", _rule.RuleName));
+                return Fault(frame, _locals!.Explain(frame, ex, forGuard).ToException($"Error while executing scoped params for rule `{_rule.RuleName}`", _rule.RuleName));
             }
         }
 
@@ -697,7 +827,7 @@ namespace BetterRulesEngine
         // A row's cells have already been run again, so its whole condition is not run a third time.
         private RuleException EvaluationError(object?[] frame, string? expressionText, Exception error) =>
             FindFailedCell(frame, false, error) ??
-            new ErrorCause(error, expressionText, Node.Row == null ? _locals.Scope.Explain<bool>(expressionText ?? "", frame, error) : null)
+            new ErrorCause(error, expressionText, Node.Row == null ? Scope.Explain<bool>(expressionText ?? "", frame, error) : null)
                 .ToException($"Error while executing rule : {_rule.RuleName}", _rule.RuleName);
 
         /// <summary>For a row of a decision table: the cell that failed, or null if that is not known.</summary>
@@ -726,7 +856,7 @@ namespace BetterRulesEngine
 
             try
             {
-                _locals.Compile();
+                _locals?.Compile();
                 if (_guardText != null && _guardCompiled == null) CompileGuard();
                 if (_operator == RuleOperator.None && _conditionCompiled == null) CompileCondition();
             }
@@ -739,7 +869,7 @@ namespace BetterRulesEngine
 
             foreach (var child in _children) child.Validate(errors);
 
-            var scope = _locals.Scope;
+            var scope = Scope;
             if (scope.HasUntypedSlots) return; // only an execution can tell the types action expressions will see
             if (_rule.Message != null)
             {
@@ -774,12 +904,15 @@ namespace BetterRulesEngine
                 if (ex != null) errors.Add(CompileError(ex));
             }
 
-            var error = _locals.Declare(references);
-            Add(error);
-            if (error != null) return; // the rest may use the missing param
+            if (_locals != null)
+            {
+                var error = _locals.Declare(references);
+                Add(error);
+                if (error != null) return; // the rest may use the missing param
+            }
 
             var rule = _rule;
-            var scope = _locals.Scope;
+            var scope = Scope;
             if (_guardText != null) Add(scope.Collect<bool>(rule.Guard, references));
             if (_operator == RuleOperator.None) Add(scope.Collect<bool>(rule.Expression, references));
             foreach (var child in _children) child.CollectReferences(references, errors);
@@ -795,9 +928,10 @@ namespace BetterRulesEngine
 
         private void CollectErrorMessage(string message, ReferenceCollector references)
         {
+            var slots = Scope.Slots;
             foreach (var path in ErrorMessageFormatter.GetPaths(message))
             {
-                var slot = _locals.Scope.Slots.FirstOrDefault(s => s.Name == path[0]);
+                var slot = slots.FirstOrDefault(s => s.Name == path[0]);
                 if (slot == null) continue;
                 System.Linq.Expressions.Expression value = slot.Parameter;
                 foreach (var name in path.Skip(1))
@@ -853,7 +987,7 @@ namespace BetterRulesEngine
         /// <summary>Reports the cells of a table row that cause <paramref name="error"/>, or the error itself if none does.</summary>
         private void AddCellErrors(List<RuleException> errors, RuleExpressionException error, bool outputs, ICollection<int>? invalidInputs)
         {
-            var cells = Node.Row!.FindCellErrors(_locals.Scope, outputs, invalidInputs);
+            var cells = Node.Row!.FindCellErrors(Scope, outputs, invalidInputs);
             errors.AddRange(cells);
             var explained = cells.Count > 0 || !outputs && invalidInputs != null &&
                 invalidInputs.Any(i => Node.Row.Conditions[i] != null);
@@ -864,7 +998,7 @@ namespace BetterRulesEngine
         {
             if (Node.Row != null)
             {
-                var cells = Node.Row.FindCellErrors(_locals.Scope, ex.Expression == _rule.Output, null);
+                var cells = Node.Row.FindCellErrors(Scope, ex.Expression == _rule.Output, null);
                 if (cells.Count > 0) return cells[0];
             }
 

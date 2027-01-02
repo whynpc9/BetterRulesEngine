@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Linq.Expressions;
+using System.Runtime.CompilerServices;
 
 namespace BetterRulesEngine
 {
@@ -12,10 +13,13 @@ namespace BetterRulesEngine
     internal sealed class ReferenceCollector : ExpressionVisitor
     {
         private static readonly Origin[] Unknown = Array.Empty<Origin>();
+        private static readonly ConditionalWeakTable<Type, StrongBox<Type?>> ItemTypes =
+            new ConditionalWeakTable<Type, StrongBox<Type?>>();
 
         private readonly HashSet<ParameterExpression> _inputs;
         private readonly Dictionary<ParameterExpression, Expression> _params = new Dictionary<ParameterExpression, Expression>();
         private readonly Dictionary<ParameterExpression, Origin[]> _lambdaParameters = new Dictionary<ParameterExpression, Origin[]>();
+        private readonly Dictionary<Expression, Origin[]> _originCache = new Dictionary<Expression, Origin[]>();
         private readonly HashSet<ParameterExpression> _visitedParams = new HashSet<ParameterExpression>();
 
         public ReferenceCollector(IEnumerable<Slot> inputs) => _inputs = new HashSet<ParameterExpression>(inputs.Select(s => s.Parameter));
@@ -24,7 +28,11 @@ namespace BetterRulesEngine
         public HashSet<string> Members { get; } = new HashSet<string>();
 
         /// <summary>Makes a param known. What it reads only counts once something uses it.</summary>
-        public void AddParam(Slot slot, Expression value) => _params[slot.Parameter] = value;
+        public void AddParam(Slot slot, Expression value)
+        {
+            _params[slot.Parameter] = value;
+            _originCache.Remove(slot.Parameter);
+        }
 
         protected override Expression VisitParameter(ParameterExpression node)
         {
@@ -50,37 +58,59 @@ namespace BetterRulesEngine
         }
 
         /// <summary>The inputs or members a value may come from. A sequence and its items have the same origin.</summary>
-        private IReadOnlyCollection<Origin> GetOrigins(Expression? node)
+        private Origin[] GetOrigins(Expression? node)
         {
+            if (node == null) return Unknown;
+            if (_originCache.TryGetValue(node, out var cached)) return cached;
+
+            Origin[] result;
             switch (node)
             {
                 case ParameterExpression parameter:
-                    if (_inputs.Contains(parameter)) return new[] { new Origin(parameter.Name!) };
-                    if (_params.TryGetValue(parameter, out var value)) return GetOrigins(value);
-                    return _lambdaParameters.TryGetValue(parameter, out var origins) ? origins : Unknown;
+                    if (_inputs.Contains(parameter)) result = new[] { new Origin(parameter.Name!) };
+                    else if (_params.TryGetValue(parameter, out var value)) result = GetOrigins(value);
+                    else return _lambdaParameters.TryGetValue(parameter, out var origins) ? origins : Unknown;
+                    break;
                 case MemberExpression member:
                     var owners = GetOrigins(member.Expression);
-                    if (IsNullableMember(member)) return owners;
-                    if (IsGroupKey(member)) return owners.SelectMany(o => GetOrigins(o.GroupKey)).ToArray();
-                    return owners.Select(o => new Origin(o.Path + "." + member.Member.Name)).ToArray();
+                    if (IsNullableMember(member)) result = owners;
+                    else if (IsGroupKey(member)) result = MergeOrigins(owners.SelectMany(o => GetOrigins(o.GroupKey)));
+                    else if (owners.Length == 0) result = Unknown;
+                    else if (owners.Length == 1) result = new[] { new Origin(owners[0].Path + "." + member.Member.Name) };
+                    else
+                    {
+                        var projected = new Origin[owners.Length];
+                        for (var i = 0; i < owners.Length; i++) projected[i] = new Origin(owners[i].Path + "." + member.Member.Name);
+                        result = Deduplicate(projected);
+                    }
+                    break;
                 case UnaryExpression unary when unary.NodeType == ExpressionType.Convert || unary.NodeType == ExpressionType.TypeAs:
-                    return GetOrigins(unary.Operand);
+                    result = GetOrigins(unary.Operand);
+                    break;
                 case ConditionalExpression conditional:
-                    return GetOrigins(conditional.IfTrue).Concat(GetOrigins(conditional.IfFalse)).ToArray();
+                    result = CombineOrigins(GetOrigins(conditional.IfTrue), GetOrigins(conditional.IfFalse));
+                    break;
                 case BinaryExpression coalesce when coalesce.NodeType == ExpressionType.Coalesce:
-                    return GetOrigins(coalesce.Left).Concat(GetOrigins(coalesce.Right)).ToArray();
+                    result = CombineOrigins(GetOrigins(coalesce.Left), GetOrigins(coalesce.Right));
+                    break;
                 case BinaryExpression index when index.NodeType == ExpressionType.ArrayIndex:
-                    return GetOrigins(index.Left);
+                    result = GetOrigins(index.Left);
+                    break;
                 case IndexExpression index:
-                    return GetOrigins(index.Object);
+                    result = GetOrigins(index.Object);
+                    break;
                 case MethodCallExpression call:
-                    return GetOrigins(call);
+                    result = GetOrigins(call);
+                    break;
                 default:
                     return Unknown;
             }
+
+            _originCache[node] = result;
+            return result;
         }
 
-        private IReadOnlyCollection<Origin> GetOrigins(MethodCallExpression call)
+        private Origin[] GetOrigins(MethodCallExpression call)
         {
             if (call.Object != null && call.Method.IsSpecialName && call.Method.Name.StartsWith("get_", StringComparison.Ordinal))
             {
@@ -101,14 +131,95 @@ namespace BetterRulesEngine
                 case "GroupBy" when selectors.Count > 0:
                     TraceLambdaParameters(call);
                     var items = selectors.Count > 1 ? selectors[1]!.Body : source;
-                    return GetOrigins(items).Select(o => new Origin(o.Path, selectors[0]!.Body)).ToArray();
+                    var itemOrigins = GetOrigins(items);
+                    if (itemOrigins.Length == 0) return Unknown;
+                    var groupKey = selectors[0]!.Body;
+                    var grouped = new Origin[itemOrigins.Length];
+                    for (var i = 0; i < itemOrigins.Length; i++) grouped[i] = new Origin(itemOrigins[i].Path, groupKey);
+                    return Deduplicate(grouped);
             }
 
             // First(), Where(...), OrderBy(...), Concat(...): still an item, or items, of the sequences.
             if (call.Type != item && GetItemType(call.Type) != item) return Unknown;
-            return call.Arguments.Prepend(source!).Distinct().Where(a => a == source || GetItemType(a.Type) == item || a.Type == item)
-                .SelectMany(GetOrigins).ToArray();
+            return MergeOrigins(call.Arguments.Prepend(source!).Distinct()
+                .Where(a => a == source || GetItemType(a.Type) == item || a.Type == item)
+                .SelectMany(GetOrigins));
         }
+
+        private static Origin[] CombineOrigins(Origin[] left, Origin[] right)
+        {
+            if (left.Length == 0) return right;
+            if (right.Length == 0) return left;
+            if (left.Length == 1 && right.Length == 1 && SameOrigin(left[0], right[0])) return left;
+
+            var total = left.Length + right.Length;
+            if (total <= 8)
+            {
+                var list = new List<Origin>(total);
+                for (var i = 0; i < left.Length; i++) list.Add(left[i]);
+                for (var i = 0; i < right.Length; i++)
+                {
+                    var candidate = right[i];
+                    var dup = false;
+                    for (var j = 0; j < list.Count; j++)
+                    {
+                        if (SameOrigin(list[j], candidate)) { dup = true; break; }
+                    }
+
+                    if (!dup) list.Add(candidate);
+                }
+
+                return list.Count == left.Length ? left : list.ToArray();
+            }
+
+            var seen = new HashSet<(string, Expression?)>();
+            var merged = new List<Origin>(total);
+            for (var i = 0; i < left.Length; i++)
+            {
+                if (seen.Add((left[i].Path, left[i].GroupKey))) merged.Add(left[i]);
+            }
+
+            for (var i = 0; i < right.Length; i++)
+            {
+                if (seen.Add((right[i].Path, right[i].GroupKey))) merged.Add(right[i]);
+            }
+
+            return merged.ToArray();
+        }
+
+        private static Origin[] MergeOrigins(IEnumerable<Origin> origins)
+        {
+            var seen = new HashSet<(string, Expression?)>();
+            List<Origin>? list = null;
+            foreach (var origin in origins)
+            {
+                if (seen.Add((origin.Path, origin.GroupKey)))
+                {
+                    (list ??= new List<Origin>()).Add(origin);
+                }
+            }
+
+            return list == null ? Unknown : list.ToArray();
+        }
+
+        private static Origin[] Deduplicate(Origin[] origins)
+        {
+            if (origins.Length <= 1) return origins;
+            var seen = new HashSet<(string, Expression?)>();
+            var write = 0;
+            for (var i = 0; i < origins.Length; i++)
+            {
+                if (seen.Add((origins[i].Path, origins[i].GroupKey))) origins[write++] = origins[i];
+            }
+
+            if (write == origins.Length) return origins;
+            var trimmed = new Origin[write];
+            Array.Copy(origins, trimmed, write);
+            return trimmed;
+        }
+
+        private static bool SameOrigin(Origin a, Origin b) =>
+            ReferenceEquals(a.GroupKey, b.GroupKey) && string.Equals(a.Path, b.Path, StringComparison.Ordinal);
 
         /// <summary>Lambda parameters stand for items of a sequence that is passed to the same method.</summary>
         private void TraceLambdaParameters(MethodCallExpression call)
@@ -117,7 +228,7 @@ namespace BetterRulesEngine
             {
                 if (_lambdaParameters.ContainsKey(parameter)) continue;
                 var source = call.Arguments.Prepend(call.Object!).FirstOrDefault(a => a != null && GetItemType(a.Type) == parameter.Type);
-                _lambdaParameters[parameter] = GetOrigins(source).ToArray();
+                _lambdaParameters[parameter] = GetOrigins(source);
             }
         }
 
@@ -133,9 +244,46 @@ namespace BetterRulesEngine
 
         public static Type? GetItemType(Type type)
         {
-            if (type == typeof(string)) return null;
-            return type.GetInterfaces().Append(type)
-                .FirstOrDefault(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IEnumerable<>))?.GetGenericArguments()[0];
+            if (type == typeof(string) || type.IsPrimitive) return null;
+            if (type.IsArray)
+            {
+                var elem = type.GetElementType()!;
+                return type.GetArrayRank() == 1 && type == elem.MakeArrayType() ? elem : null;
+            }
+
+            if (type.IsGenericType)
+            {
+                var def = type.GetGenericTypeDefinition();
+                if (def == typeof(List<>) || def == typeof(IEnumerable<>) || def == typeof(IList<>) ||
+                    def == typeof(IReadOnlyList<>) || def == typeof(ICollection<>) || def == typeof(IReadOnlyCollection<>) ||
+                    def == typeof(HashSet<>))
+                {
+                    return type.GetGenericArguments()[0];
+                }
+            }
+
+            if (ItemTypes.TryGetValue(type, out var box)) return box.Value;
+            return ItemTypes.GetValue(type, t => new StrongBox<Type?>(FindItemType(t))).Value;
+        }
+
+        private static Type? FindItemType(Type type)
+        {
+            if (type.IsInterface && type.IsGenericType && type.GetGenericTypeDefinition() == typeof(IEnumerable<>))
+            {
+                return type.GetGenericArguments()[0];
+            }
+
+            var interfaces = type.GetInterfaces();
+            for (var i = 0; i < interfaces.Length; i++)
+            {
+                var iface = interfaces[i];
+                if (iface.IsGenericType && iface.GetGenericTypeDefinition() == typeof(IEnumerable<>))
+                {
+                    return iface.GetGenericArguments()[0];
+                }
+            }
+
+            return null;
         }
 
         private sealed class Origin

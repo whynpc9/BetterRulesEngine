@@ -2,18 +2,22 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 
 namespace BetterRulesEngine
 {
     /// <summary>A registered workflow and the plans made for the input types seen so far.</summary>
     internal sealed class WorkflowEntry
     {
+        private const int FastCacheLimit = 8;
+
         private readonly ConcurrentDictionary<InputShape, WorkflowPlan> _plans = new ConcurrentDictionary<InputShape, WorkflowPlan>();
         private readonly string _globalsLanguage;
         private readonly ScopedParam[] _globals;
         private readonly RuleNode[] _rules;
         private readonly HitPolicy _hitPolicy;
-        private WorkflowPlan? _lastPlan;
+        private WorkflowPlan[] _fastPlans = Array.Empty<WorkflowPlan>();
+        private int _planCount;
 
         private WorkflowEntry(string name, string[] injected, string globalsLanguage, ScopedParam[] globals, RuleNode[] rules,
             TableNode? table, HitPolicy hitPolicy)
@@ -33,7 +37,7 @@ namespace BetterRulesEngine
         /// <summary>The decision table the rules were made from, if any.</summary>
         public TableNode? Table { get; }
 
-        public WorkflowPlan? LastPlan => _lastPlan;
+        public WorkflowPlan[] FastPlans => Volatile.Read(ref _fastPlans);
 
         public WorkflowEntry WithoutPlans() => new WorkflowEntry(Name, Injected, _globalsLanguage, _globals, _rules, Table, _hitPolicy);
 
@@ -82,22 +86,60 @@ namespace BetterRulesEngine
                 table?.HitPolicy ?? workflow.HitPolicy ?? HitPolicy.Collect);
         }
 
-        public WorkflowPlan GetPlan(Dictionary<string, WorkflowEntry> workflows, RuleEngineOptions options, RuleInput[] inputs, Type[] types)
+        public WorkflowPlan GetPlan(Dictionary<string, WorkflowEntry> workflows, RuleEngineOptions options, RuleInput[] inputs, Type[] types,
+            bool skipFastCheck = false)
         {
-            // Nearly all calls repeat the shape of the previous one.
-            var last = _lastPlan;
-            if (last != null && last.Matches(inputs, types)) return last;
+            if (!skipFastCheck)
+            {
+                var fast = Volatile.Read(ref _fastPlans);
+                for (var i = 0; i < fast.Length; i++)
+                {
+                    if (fast[i].Matches(inputs, types)) return fast[i];
+                }
+            }
 
-            var shape = new InputShape(inputs.Select(i => i.Name).ToArray(), types);
+            var names = inputs.Length == 0 ? Array.Empty<string>() : new string[inputs.Length];
+            for (var i = 0; i < inputs.Length; i++)
+            {
+                names[i] = inputs[i].Name ?? throw new ArgumentException("An input needs a name.");
+            }
+
+            var shape = new InputShape(names, types);
             if (!_plans.TryGetValue(shape, out var plan))
             {
                 RuleEngine.CheckNames(inputs);
-                plan = new WorkflowPlan(Name, options, _globalsLanguage, _globals, CollectRules(workflows, options), Table, _hitPolicy, inputs, types, shape);
-                if (_plans.Count >= options.MaxCachedExpressions) _plans.Clear();
-                plan = _plans.GetOrAdd(shape, plan);
+                var created = new WorkflowPlan(Name, options, _globalsLanguage, _globals, CollectRules(workflows, options), Table, _hitPolicy, inputs, types, shape);
+                if (Volatile.Read(ref _planCount) >= options.MaxCachedExpressions)
+                {
+                    _plans.Clear();
+                    Volatile.Write(ref _planCount, 0);
+                    Volatile.Write(ref _fastPlans, Array.Empty<WorkflowPlan>());
+                }
+
+                plan = _plans.GetOrAdd(shape, created);
+                if (ReferenceEquals(plan, created)) Interlocked.Increment(ref _planCount);
             }
 
-            return _lastPlan = plan;
+            TryCacheFast(plan);
+            return plan;
+        }
+
+        private void TryCacheFast(WorkflowPlan plan)
+        {
+            while (true)
+            {
+                var current = Volatile.Read(ref _fastPlans);
+                if (current.Length >= FastCacheLimit) return;
+                for (var i = 0; i < current.Length; i++)
+                {
+                    if (ReferenceEquals(current[i], plan)) return;
+                }
+
+                var next = new WorkflowPlan[current.Length + 1];
+                Array.Copy(current, next, current.Length);
+                next[current.Length] = plan;
+                if (ReferenceEquals(Interlocked.CompareExchange(ref _fastPlans, next, current), current)) return;
+            }
         }
 
         public IReadOnlyList<RuleLoadError> GetLoadErrors(Dictionary<string, WorkflowEntry> workflows, RuleEngineOptions options) =>

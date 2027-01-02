@@ -24,7 +24,7 @@ namespace BetterRulesEngine
     internal sealed class EvaluateRuleAction : IRuleAction
     {
         // Rules that trigger each other would otherwise end in a stack overflow, which kills the process.
-        private const int MaxDepth = 64;
+        internal const int MaxDepth = 64;
 
         public async ValueTask<object?> ExecuteAsync(ActionContext context)
         {
