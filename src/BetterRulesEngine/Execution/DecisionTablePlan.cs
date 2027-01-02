@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq.Dynamic.Core;
 using System.Linq.Expressions;
 using System.Reflection;
 using System.Threading;
@@ -418,16 +419,17 @@ namespace BetterRulesEngine
         }
 
         /// <summary>Parses an unambiguous standalone output literal without invoking Dynamic LINQ.</summary>
-        public static bool TryParseOutputLiteral(string text, out object? value)
+        public static bool TryParseOutputLiteral(string text, out object? value, out Type valueType)
         {
             value = null;
+            valueType = typeof(object);
             if (DecisionTableRules.IsEmpty(text)) return true;
             text = text.Trim();
             if (text.Length == 0) return true;
             if (text == "null") return true;
-            if (text == "true") { value = true; return true; }
-            if (text == "false") { value = false; return true; }
-            if (TryParseSimpleString(text, out var str)) { value = str; return true; }
+            if (text == "true") { value = true; valueType = typeof(bool); return true; }
+            if (text == "false") { value = false; valueType = typeof(bool); return true; }
+            if (TryParseSimpleString(text, out var str)) { value = str; valueType = typeof(string); return true; }
 
             var last = text[text.Length - 1];
             if (last == 'm' || last == 'M')
@@ -436,6 +438,7 @@ namespace BetterRulesEngine
                 if (IsPlainDecimalToken(num) && decimal.TryParse(num, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var dec))
                 {
                     value = dec;
+                    valueType = typeof(decimal);
                     return true;
                 }
 
@@ -445,6 +448,7 @@ namespace BetterRulesEngine
             if (IsPlainIntegerToken(text) && int.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var i32))
             {
                 value = i32;
+                valueType = typeof(int);
                 return true;
             }
 
@@ -454,6 +458,7 @@ namespace BetterRulesEngine
                 if (IsPlainIntegerToken(num) && long.TryParse(num, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var i64))
                 {
                     value = i64;
+                    valueType = typeof(long);
                     return true;
                 }
             }
@@ -557,7 +562,7 @@ namespace BetterRulesEngine
                     return false;
                 }
 
-                if (IsPlainIntegerToken(token) && int.TryParse(token, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var i32) && Math.Abs(i32) <= 1 << 24)
+                if (IsPlainIntegerToken(token) && int.TryParse(token, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var i32) && i32 >= -(1 << 24) && i32 <= (1 << 24))
                 {
                     value = (float)i32;
                     return true;
@@ -1123,15 +1128,22 @@ namespace BetterRulesEngine
         public DecisionResult Evaluate(object?[] frame, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (_hasGlobals && _workflowPlan.RunGlobals(frame) != null)
+            if (_hasGlobals)
             {
-                return _workflowPlan.EvaluateTableFallback(frame, cancellationToken);
+                var globalsError = _workflowPlan.RunGlobals(frame);
+                if (globalsError != null)
+                {
+                    return _workflowPlan.EvaluateTableFallback(frame, cancellationToken, true, globalsError);
+                }
             }
 
             return _use64
                 ? Evaluate64(frame, cancellationToken)
                 : EvaluateWide(frame, cancellationToken);
         }
+
+        private DecisionResult Fallback(object?[] frame, CancellationToken cancellationToken) =>
+            _workflowPlan.EvaluateTableFallback(frame, cancellationToken, _hasGlobals, null);
 
         private DecisionResult Evaluate64(object?[] frame, CancellationToken cancellationToken)
         {
@@ -1141,7 +1153,7 @@ namespace BetterRulesEngine
             {
                 if (!cols[c].TryMatch64(frame, out var colMask))
                 {
-                    return _workflowPlan.EvaluateTableFallback(frame, cancellationToken);
+                    return Fallback(frame, cancellationToken);
                 }
 
                 mask &= colMask;
@@ -1176,7 +1188,7 @@ namespace BetterRulesEngine
                     }
 
                     return new DecisionResult(_workflowPlan, frame, r + 1,
-                        new[] { new DecisionHit(_rules[r], frame, outValues, r + 1, _table) });
+                        new[] { new DecisionHit(_rules[r], frame, outValues, _outputs[r].Shape, r + 1, _table) });
                 }
 
                 return new DecisionResult(_workflowPlan, frame, _rowCount, Array.Empty<DecisionHit>());
@@ -1199,7 +1211,7 @@ namespace BetterRulesEngine
                     {
                         if (condErr == null)
                         {
-                            if (errors == null) return _workflowPlan.EvaluateTableFallback(frame, cancellationToken);
+                            if (errors == null) return Fallback(frame, cancellationToken);
                             errors.Add(CompileFallbackError(r, frame, false, cancellationToken));
                             continue;
                         }
@@ -1215,7 +1227,7 @@ namespace BetterRulesEngine
                 {
                     if (outErr == null)
                     {
-                        if (errors == null) return _workflowPlan.EvaluateTableFallback(frame, cancellationToken);
+                        if (errors == null) return Fallback(frame, cancellationToken);
                         errors.Add(CompileFallbackError(r, frame, true, cancellationToken));
                         continue;
                     }
@@ -1224,7 +1236,7 @@ namespace BetterRulesEngine
                     continue;
                 }
 
-                var hit = new DecisionHit(_rules[r], frame, outValues, r + 1, _table);
+                var hit = new DecisionHit(_rules[r], frame, outValues, _outputs[r].Shape, r + 1, _table);
                 if (firstHit == null) firstHit = hit;
                 else
                 {
@@ -1252,7 +1264,7 @@ namespace BetterRulesEngine
             // Fast lookup on column 0: handles Empty and SingleRow buckets in O(1) without touching other words.
             if (!cols[0].TryLookupWide(frame, out var b0))
             {
-                return _workflowPlan.EvaluateTableFallback(frame, cancellationToken);
+                return Fallback(frame, cancellationToken);
             }
 
             if (b0.SingleRow == BucketRef.Empty)
@@ -1271,7 +1283,7 @@ namespace BetterRulesEngine
             {
                 if (!cols[c].TryLookupWide(frame, out var bc))
                 {
-                    return _workflowPlan.EvaluateTableFallback(frame, cancellationToken);
+                    return Fallback(frame, cancellationToken);
                 }
 
                 if (bc.SingleRow == BucketRef.Empty)
@@ -1330,7 +1342,7 @@ namespace BetterRulesEngine
                         }
 
                         return new DecisionResult(_workflowPlan, frame, r + 1,
-                            new[] { new DecisionHit(_rules[r], frame, outValues, r + 1, _table) });
+                            new[] { new DecisionHit(_rules[r], frame, outValues, _outputs[r].Shape, r + 1, _table) });
                     }
                 }
 
@@ -1360,7 +1372,7 @@ namespace BetterRulesEngine
                         {
                             if (condErr == null)
                             {
-                                if (errors == null) return _workflowPlan.EvaluateTableFallback(frame, cancellationToken);
+                                if (errors == null) return Fallback(frame, cancellationToken);
                                 errors.Add(CompileFallbackError(r, frame, false, cancellationToken));
                                 continue;
                             }
@@ -1376,7 +1388,7 @@ namespace BetterRulesEngine
                     {
                         if (outErr == null)
                         {
-                            if (errors == null) return _workflowPlan.EvaluateTableFallback(frame, cancellationToken);
+                            if (errors == null) return Fallback(frame, cancellationToken);
                             errors.Add(CompileFallbackError(r, frame, true, cancellationToken));
                             continue;
                         }
@@ -1385,7 +1397,7 @@ namespace BetterRulesEngine
                         continue;
                     }
 
-                    var hit = new DecisionHit(_rules[r], frame, outValues, r + 1, _table);
+                    var hit = new DecisionHit(_rules[r], frame, outValues, _outputs[r].Shape, r + 1, _table);
                     if (firstHit == null) firstHit = hit;
                     else
                     {
@@ -1410,7 +1422,7 @@ namespace BetterRulesEngine
             {
                 if (!cols[c].TryTestRow(frame, r, out var matched))
                 {
-                    return _workflowPlan.EvaluateTableFallback(frame, cancellationToken);
+                    return Fallback(frame, cancellationToken);
                 }
 
                 if (!matched)
@@ -1440,7 +1452,7 @@ namespace BetterRulesEngine
 
             var evalCount = _hitPolicy == HitPolicy.First ? r + 1 : _rowCount;
             return new DecisionResult(_workflowPlan, frame, evalCount,
-                new[] { new DecisionHit(_rules[r], frame, outValues, r + 1, _table) });
+                new[] { new DecisionHit(_rules[r], frame, outValues, _outputs[r].Shape, r + 1, _table) });
         }
 
         private DecisionResult EvaluateAllWide(object?[] frame, CancellationToken cancellationToken)
@@ -1468,7 +1480,7 @@ namespace BetterRulesEngine
                     }
 
                     return new DecisionResult(_workflowPlan, frame, r + 1,
-                        new[] { new DecisionHit(_rules[r], frame, outValues, r + 1, _table) });
+                        new[] { new DecisionHit(_rules[r], frame, outValues, _outputs[r].Shape, r + 1, _table) });
                 }
 
                 return new DecisionResult(_workflowPlan, frame, _rowCount, Array.Empty<DecisionHit>());
@@ -1487,7 +1499,7 @@ namespace BetterRulesEngine
                     {
                         if (condErr == null)
                         {
-                            if (errors == null) return _workflowPlan.EvaluateTableFallback(frame, cancellationToken);
+                            if (errors == null) return Fallback(frame, cancellationToken);
                             errors.Add(CompileFallbackError(r, frame, false, cancellationToken));
                             continue;
                         }
@@ -1503,7 +1515,7 @@ namespace BetterRulesEngine
                 {
                     if (outErr == null)
                     {
-                        if (errors == null) return _workflowPlan.EvaluateTableFallback(frame, cancellationToken);
+                        if (errors == null) return Fallback(frame, cancellationToken);
                         errors.Add(CompileFallbackError(r, frame, true, cancellationToken));
                         continue;
                     }
@@ -1512,7 +1524,7 @@ namespace BetterRulesEngine
                     continue;
                 }
 
-                var hit = new DecisionHit(_rules[r], frame, outValues, r + 1, _table);
+                var hit = new DecisionHit(_rules[r], frame, outValues, _outputs[r].Shape, r + 1, _table);
                 if (firstHit == null) firstHit = hit;
                 else
                 {
@@ -1533,7 +1545,7 @@ namespace BetterRulesEngine
         {
             if (runtimeError == null)
             {
-                return _workflowPlan.EvaluateTableFallback(frame, cancellationToken);
+                return Fallback(frame, cancellationToken);
             }
 
             var err = BuildRowError(r, frame, isOutput, runtimeError);
@@ -1695,25 +1707,29 @@ namespace BetterRulesEngine
                 return result;
             }
 
-            var dynamicGetterCache = new Dictionary<string, Func<object?[], object?>?>();
-            var constantCache = new Dictionary<string, (bool IsConst, object? Value)>();
+            var dynamicGetterCache = new Dictionary<string, (Func<object?[], object?>? Getter, Type ValueType)>();
+            var constantCache = new Dictionary<string, (bool IsConst, object? Value, Type ValueType)>();
+            var shapes = new Dictionary<OutputShapeKey, DecisionOutputShape>();
 
             for (var r = 0; r < rowCount; r++)
             {
                 var then = rules[r].Node.Row!.Then;
-                var hasAny = false;
+                var nonEmptyCount = 0;
                 for (var o = 0; o < outputCount; o++)
                 {
-                    if (!DecisionTableRules.IsEmpty(then[o])) { hasAny = true; break; }
+                    if (!DecisionTableRules.IsEmpty(then[o])) nonEmptyCount++;
                 }
 
-                if (!hasAny)
+                if (nonEmptyCount == 0)
                 {
                     result[r] = RowOutput.Empty;
                     continue;
                 }
 
                 var template = new object?[outputCount];
+                var activeIndices = new int[nonEmptyCount];
+                var activeTypes = new Type[nonEmptyCount];
+                var activePos = 0;
                 List<(int Index, Func<object?[], object?> Getter)>? dynamicSlots = null;
                 var compileFault = false;
 
@@ -1726,57 +1742,110 @@ namespace BetterRulesEngine
                         continue;
                     }
 
-                    if (isDynamicLinq && CellLiteralParser.TryParseOutputLiteral(text, out var litVal))
+                    activeIndices[activePos] = o;
+
+                    if (isDynamicLinq && CellLiteralParser.TryParseOutputLiteral(text, out var litVal, out var litType))
                     {
                         template[o] = litVal;
+                        activeTypes[activePos++] = litType;
                         continue;
                     }
 
-                    if (constantCache.TryGetValue(text, out var cachedConst))
+                    if (constantCache.TryGetValue(text, out var cachedConst) && cachedConst.IsConst)
                     {
-                        if (cachedConst.IsConst)
-                        {
-                            template[o] = cachedConst.Value;
-                            continue;
-                        }
+                        template[o] = cachedConst.Value;
+                        activeTypes[activePos++] = cachedConst.ValueType;
+                        continue;
                     }
 
                     if (dynamicGetterCache.TryGetValue(text, out var cachedGetter))
                     {
-                        if (cachedGetter == null) { compileFault = true; break; }
-                        (dynamicSlots ??= new List<(int, Func<object?[], object?>)>()).Add((o, cachedGetter));
+                        if (cachedGetter.Getter == null) { compileFault = true; break; }
+                        activeTypes[activePos++] = cachedGetter.ValueType;
+                        (dynamicSlots ??= new List<(int, Func<object?[], object?>)>()).Add((o, cachedGetter.Getter));
                         continue;
                     }
 
                     try
                     {
                         var expr = scope.Parse(text, null);
+                        var exprType = expr.Type == typeof(void) ? typeof(object) : expr.Type;
                         if (CellReader.TryEvaluateConstant(expr, out var folded))
                         {
-                            constantCache[text] = (true, folded);
+                            constantCache[text] = (true, folded, exprType);
                             template[o] = folded;
+                            activeTypes[activePos++] = exprType;
                             continue;
                         }
 
-                        constantCache[text] = (false, null);
+                        constantCache[text] = (false, null, exprType);
                         var compiled = CompileTyped<object?>(expr, scope, options);
-                        dynamicGetterCache[text] = compiled;
+                        dynamicGetterCache[text] = (compiled, exprType);
+                        activeTypes[activePos++] = exprType;
                         (dynamicSlots ??= new List<(int, Func<object?[], object?>)>()).Add((o, compiled));
                     }
                     catch (RuleExpressionException)
                     {
-                        dynamicGetterCache[text] = null;
+                        dynamicGetterCache[text] = (null, typeof(object));
                         compileFault = true;
                         break;
                     }
                 }
 
-                if (compileFault) result[r] = RowOutput.CompileFault;
-                else if (dynamicSlots == null) result[r] = new RowOutput(template, null);
-                else result[r] = new RowOutput(template, dynamicSlots.ToArray());
+                if (compileFault)
+                {
+                    result[r] = RowOutput.CompileFault;
+                }
+                else
+                {
+                    var shapeKey = new OutputShapeKey(activeIndices, activeTypes);
+                    if (!shapes.TryGetValue(shapeKey, out var shape))
+                    {
+                        var names = new string[activeIndices.Length];
+                        for (var i = 0; i < activeIndices.Length; i++) names[i] = table.Outputs[activeIndices[i]];
+                        shape = new DecisionOutputShape(names, activeIndices, activeTypes);
+                        shapes[shapeKey] = shape;
+                    }
+
+                    result[r] = new RowOutput(template, dynamicSlots?.ToArray(), shape);
+                }
             }
 
             return result;
+        }
+
+        private sealed class OutputShapeKey : IEquatable<OutputShapeKey>
+        {
+            private readonly int[] _indices;
+            private readonly Type[] _types;
+            private readonly int _hash;
+
+            public OutputShapeKey(int[] indices, Type[] types)
+            {
+                _indices = indices;
+                _types = types;
+                unchecked
+                {
+                    var h = 17;
+                    for (var i = 0; i < indices.Length; i++) h = h * 31 + indices[i];
+                    for (var i = 0; i < types.Length; i++) h = h * 31 + types[i].GetHashCode();
+                    _hash = h;
+                }
+            }
+
+            public bool Equals(OutputShapeKey? other)
+            {
+                if (other == null || _hash != other._hash || _indices.Length != other._indices.Length) return false;
+                for (var i = 0; i < _indices.Length; i++)
+                {
+                    if (_indices[i] != other._indices[i] || _types[i] != other._types[i]) return false;
+                }
+
+                return true;
+            }
+
+            public override bool Equals(object? obj) => Equals(obj as OutputShapeKey);
+            public override int GetHashCode() => _hash;
         }
 
         internal readonly struct BucketRef
@@ -1845,19 +1914,22 @@ namespace BetterRulesEngine
 
         private sealed class RowOutput
         {
-            public static readonly RowOutput Empty = new RowOutput(null, null, false);
-            public static readonly RowOutput CompileFault = new RowOutput(null, null, true);
+            public static readonly RowOutput Empty = new RowOutput(null, null, null, false);
+            public static readonly RowOutput CompileFault = new RowOutput(null, null, null, true);
 
             private readonly object?[]? _template;
             private readonly (int Index, Func<object?[], object?> Getter)[]? _dynamic;
             private readonly bool _isCompileFault;
 
-            public RowOutput(object?[]? template, (int Index, Func<object?[], object?> Getter)[]? dynamic, bool isCompileFault = false)
+            public RowOutput(object?[]? template, (int Index, Func<object?[], object?> Getter)[]? dynamic, DecisionOutputShape? shape, bool isCompileFault = false)
             {
                 _template = template;
                 _dynamic = dynamic;
+                Shape = shape;
                 _isCompileFault = isCompileFault;
             }
+
+            public DecisionOutputShape? Shape { get; }
 
             public bool TryEvaluate(object?[] frame, out object?[]? values, out Exception? error)
             {
@@ -2483,6 +2555,54 @@ namespace BetterRulesEngine
                 }
                 catch (Exception) { matched = false; return false; }
             }
+        }
+    }
+
+    /// <summary>
+    /// Lazily constructs a Dynamic LINQ output object directly from already-evaluated <c>object?[]</c> output values
+    /// when <see cref="DecisionHit.Result"/> is accessed, avoiding re-evaluating output expressions.
+    /// </summary>
+    internal sealed class DecisionOutputShape
+    {
+        private readonly string[] _names;
+        private readonly int[] _indices;
+        private readonly Type[] _types;
+        private Func<object?[], object>? _factory;
+
+        public DecisionOutputShape(string[] names, int[] indices, Type[] types)
+        {
+            _names = names;
+            _indices = indices;
+            _types = types;
+        }
+
+        public object Create(object?[] outputValues)
+        {
+            var factory = Volatile.Read(ref _factory) ?? BuildFactory();
+            return factory(outputValues);
+        }
+
+        private Func<object?[], object> BuildFactory()
+        {
+            var props = new DynamicProperty[_names.Length];
+            for (var i = 0; i < _names.Length; i++)
+            {
+                props[i] = new DynamicProperty(_names[i], _types[i]);
+            }
+
+            var dynType = DynamicClassFactory.CreateType(props);
+            var valuesParam = Expression.Parameter(typeof(object[]), "values");
+            var bindings = new MemberBinding[_names.Length];
+            for (var i = 0; i < _names.Length; i++)
+            {
+                var prop = dynType.GetProperty(_names[i])!;
+                var elem = Expression.ArrayIndex(valuesParam, Expression.Constant(_indices[i]));
+                bindings[i] = Expression.Bind(prop, Expression.Convert(elem, _types[i]));
+            }
+
+            var body = Expression.Convert(Expression.MemberInit(Expression.New(dynType), bindings), typeof(object));
+            var created = Expression.Lambda<Func<object?[], object>>(body, valuesParam).Compile();
+            return Interlocked.CompareExchange(ref _factory, created, null) ?? created;
         }
     }
 }

@@ -34,6 +34,18 @@ public class P1ExecutionPerformanceTests
         public int Priority { get; set; }
         public CountingEnumerable<LineItem> Lines { get; set; }
         public List<LineItem> Items { get; set; }
+
+        public bool SetPriority(int value)
+        {
+            Priority = value;
+            return true;
+        }
+
+        public bool AddItem(decimal price)
+        {
+            Items.Add(new LineItem { Sku = "NEW", Price = price });
+            return true;
+        }
     }
 
     public sealed class SideEffectProbe
@@ -339,5 +351,115 @@ public class P1ExecutionPerformanceTests
         var hit = Assert.Single(result);
         Assert.Equal(2, hit.Get<int>("Out"));
         Assert.Equal(2, observer.RuleEvents); // R1 (failed) + R2 (matched)
+    }
+
+    // --- P1-6 CSE invalidation on intervening mutations ---
+
+    [Fact]
+    public void Shared_condition_cse_invalidates_after_mutating_intervening_rule()
+    {
+        var set = new RuleSet(
+        [
+            new Rule("Before", "b.Priority == 0"),
+            new Rule("Mutate", "b.SetPriority(1)"),
+            new Rule("After", "b.Priority == 0"),
+        ]);
+
+        var res = set.Evaluate(("b", new Basket { Priority = 0 })).ThrowIfErrors();
+        Assert.True(res["Before"].IsSuccess);
+        Assert.True(res["Mutate"].IsSuccess);
+        Assert.False(res["After"].IsSuccess);
+    }
+
+    [Fact]
+    public void Subexpression_cse_invalidates_after_mutating_rule_and_intra_rule_mutation()
+    {
+        var set = new RuleSet(
+        [
+            new Rule("Before", "b.Items.Sum(x => x.Price) > 100m"),
+            new Rule("Mutate", "b.AddItem(150m)"),
+            new Rule("After", "b.Items.Sum(x => x.Price) > 100m"),
+            new Rule("IntraMutate", "b.AddItem(50m) && b.Items.Sum(x => x.Price) >= 210m"),
+            new Rule("Final", "b.Items.Sum(x => x.Price) >= 210m"),
+        ]);
+
+        var basket = new Basket { Items = [new LineItem { Price = 10m }] };
+        var res = set.Evaluate(("b", basket)).ThrowIfErrors();
+        Assert.False(res["Before"].IsSuccess);      // sum = 10m
+        Assert.True(res["Mutate"].IsSuccess);       // sum -> 160m
+        Assert.True(res["After"].IsSuccess);        // sum = 160m > 100m
+        Assert.True(res["IntraMutate"].IsSuccess);  // sum -> 210m >= 210m
+        Assert.True(res["Final"].IsSuccess);        // sum = 210m >= 210m
+    }
+
+    [Fact]
+    public void Mutating_guard_localParam_output_message_and_child_rule_all_invalidate_cse()
+    {
+        // Mutating Guard invalidates before the rule's own condition AND subsequent rules.
+        var guardSet = new RuleSet(
+        [
+            new Rule("Before", "b.Priority == 0"),
+            new Rule("Guarded", "b.Priority == 0") { Guard = "b.SetPriority(1)" },
+            new Rule("After", "b.Priority == 0"),
+        ]);
+        var gRes = guardSet.Evaluate(("b", new Basket { Priority = 0 })).ThrowIfErrors();
+        Assert.True(gRes["Before"].IsSuccess);
+        Assert.False(gRes["Guarded"].IsSuccess);
+        Assert.False(gRes["After"].IsSuccess);
+
+        // Mutating LocalParam invalidates before subsequent rules.
+        var localSet = new RuleSet(
+        [
+            new Rule("Before", "b.Priority == 0"),
+            new Rule("Local", "p") { LocalParams = [new ScopedParam("p", "b.SetPriority(1)")] },
+            new Rule("After", "b.Priority == 0"),
+        ]);
+        var lRes = localSet.Evaluate(("b", new Basket { Priority = 0 })).ThrowIfErrors();
+        Assert.True(lRes["Before"].IsSuccess);
+        Assert.True(lRes["Local"].IsSuccess);
+        Assert.False(lRes["After"].IsSuccess);
+
+        // Mutating Rule.Output invalidates before subsequent rules.
+        var outputSet = new RuleSet(
+        [
+            new Rule("Before", "b.Priority == 0") { Output = "b.SetPriority(1)" },
+            new Rule("After", "b.Priority == 0"),
+        ]);
+        var oRes = outputSet.Evaluate(("b", new Basket { Priority = 0 })).ThrowIfErrors();
+        Assert.True(oRes["Before"].IsSuccess);
+        Assert.False(oRes["After"].IsSuccess);
+
+        // Mutating Rule.Message invalidates before subsequent rules.
+        var msgSet = new RuleSet(
+        [
+            new Rule("Before", "b.Priority == 0") { Message = "set={b.SetPriority(1)}" },
+            new Rule("After", "b.Priority == 0"),
+        ]);
+        var mRes = msgSet.Evaluate(("b", new Basket { Priority = 0 })).ThrowIfErrors();
+        Assert.True(mRes["Before"].IsSuccess);
+        Assert.False(mRes["After"].IsSuccess);
+
+        // Mutating child rule invalidates before sibling child and next top-level rule.
+        var childSet = new RuleSet(
+        [
+            new Rule
+            {
+                RuleName = "Group",
+                Operator = "And",
+                Rules =
+                [
+                    new Rule("C1", "b.Priority == 0"),
+                    new Rule("C2", "b.SetPriority(1)"),
+                    new Rule("C3", "b.Priority == 0"),
+                ],
+            },
+            new Rule("After", "b.Priority == 0"),
+        ]);
+        var cRes = childSet.Evaluate(("b", new Basket { Priority = 0 })).ThrowIfErrors();
+        Assert.True(cRes["Group"].Children[0].IsSuccess);
+        Assert.True(cRes["Group"].Children[1].IsSuccess);
+        Assert.False(cRes["Group"].Children[2].IsSuccess);
+        Assert.False(cRes["Group"].IsSuccess);
+        Assert.False(cRes["After"].IsSuccess);
     }
 }

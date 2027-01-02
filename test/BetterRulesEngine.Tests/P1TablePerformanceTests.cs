@@ -461,4 +461,141 @@ public class P1TablePerformanceTests
             ["Gap: No row matches when `x` is -1.", "Gap: No row matches when `n` is 4."],
             gapAnalysis.Findings.Select(f => f.ToString()));
     }
+
+    public sealed class SideEffectProbe
+    {
+        public int Calls;
+        public int NextValue() => ++Calls;
+        public int FailOnce() => ++Calls == 1 ? throw new InvalidOperationException("global boom") : 10;
+        public int CountCall() => ++Calls;
+    }
+
+    [Fact]
+    public void DecisionHit_Result_does_not_reevaluate_outputs_after_input_mutation_or_side_effects()
+    {
+        var order = MakeOrder(100m, 2);
+        var probe = new SideEffectProbe();
+        var table = new DecisionTable
+        {
+            HitPolicy = HitPolicy.First,
+            Inputs = ["order.Total"],
+            Outputs = ["Fee", "Seq", "Empty"],
+            Rows = [new("Match", [">= 50"], ["order.Total * 0.1m", "probe.NextValue()", ""])],
+        };
+        var engine = new RuleEngine([new Workflow { WorkflowName = "T", DecisionTable = table }]);
+
+        var result = engine.EvaluateTable("T", ("order", order), ("probe", probe));
+        var hit = Assert.Single(result);
+        Assert.Equal(1, probe.Calls);
+        Assert.Equal(10.0m, hit.Get<decimal>("Fee"));
+        Assert.Equal(1, hit.Get<int>("Seq"));
+        Assert.Null(hit["Empty"]);
+
+        // Mutate input after EvaluateTable, then materialize Result and Results.
+        order.Total = 9999m;
+        var ruleResult = hit.Result;
+        Assert.Equal(1, probe.Calls); // Must NOT re-execute output expression!
+        Assert.NotNull(ruleResult.Output);
+        var outType = ruleResult.Output.GetType();
+        Assert.Equal(10.0m, outType.GetProperty("Fee")!.GetValue(ruleResult.Output));
+        Assert.Equal(1, outType.GetProperty("Seq")!.GetValue(ruleResult.Output));
+        Assert.Null(outType.GetProperty("Empty")); // Empty cell omitted just like Dynamic LINQ new(...)
+
+        var allResults = result.Results;
+        Assert.Single(allResults);
+        Assert.Same(ruleResult, allResults[0]);
+        Assert.Equal(1, probe.Calls);
+    }
+
+    [Fact]
+    public void GlobalParams_run_only_once_when_failing_or_falling_back()
+    {
+        // Case A: failing-once GlobalParam must fail on EvaluateTable and NOT be masked by a second RunGlobals call.
+        var failProbe = new SideEffectProbe();
+        var failingWf = new Workflow
+        {
+            WorkflowName = "G1",
+            GlobalParams = [new ScopedParam("g", "probe.FailOnce()")],
+            DecisionTable = new DecisionTable
+            {
+                HitPolicy = HitPolicy.First,
+                Inputs = ["g"],
+                Outputs = ["Out"],
+                Rows = [new("R1", [">= 0"], ["1"])],
+            },
+        };
+        var engine1 = new RuleEngine([failingWf], new RuleEngineOptions { ExplainErrors = false });
+        var agg = Assert.Throws<AggregateException>(() => engine1.EvaluateTable("G1", ("probe", failProbe)));
+        var inner = Assert.IsType<RuleException>(Assert.Single(agg.InnerExceptions));
+        Assert.Equal("global boom", inner.InnerException!.Message);
+        Assert.Equal(1, failProbe.Calls);
+
+        // Case B: succeeding side-effecting GlobalParam + later column throw triggering fallback -> RunGlobals still runs ONCE!
+        var countProbe = new SideEffectProbe();
+        var fallbackWf = new Workflow
+        {
+            WorkflowName = "G2",
+            GlobalParams = [new ScopedParam("g", "probe.CountCall()")],
+            DecisionTable = new DecisionTable
+            {
+                HitPolicy = HitPolicy.First,
+                Inputs = ["g", "order.Lines.Count"],
+                Outputs = ["Out"],
+                Rows =
+                [
+                    new("VIP", [">= 1", ""], ["\"VIP\""]),
+                    new("Other", ["", "> 0"], ["\"Other\""]),
+                ],
+            },
+        };
+        var engine2 = new RuleEngine([fallbackWf], new RuleEngineOptions { ExplainErrors = false });
+        // order.Lines is null -> col 1 throws during indexed lookup -> falls back to EvaluateTableFallback -> matches VIP without re-running GlobalParams!
+        var res = engine2.EvaluateTable("G2", ("probe", countProbe), ("order", MakeOrder(10m, 1, lines: -1)));
+        Assert.Equal("VIP", Assert.Single(res).Get<string>("Out"));
+        Assert.Equal(1, countProbe.Calls);
+    }
+
+    [Fact]
+    public void Float_column_handles_int_MinValue_literal_without_overflow()
+    {
+        var table = new DecisionTable
+        {
+            HitPolicy = HitPolicy.First,
+            Inputs = ["f"],
+            Outputs = ["Tag"],
+            Rows =
+            [
+                new("Min", ["<= -2147483648"], ["\"Min\""]),
+                new("Rest", ["> -2147483648"], ["\"Rest\""]),
+            ],
+        };
+        var engine = new RuleEngine([new Workflow { WorkflowName = "F", DecisionTable = table }]);
+        Assert.Equal("Min", engine.EvaluateTable("F", ("f", -3e9f)).FirstHit!.Get<string>("Tag"));
+        Assert.Equal("Rest", engine.EvaluateTable("F", ("f", 0f)).FirstHit!.Get<string>("Tag"));
+
+        var analysis = engine.AnalyzeTable("F", RuleInput.OfType("f", typeof(float)));
+        Assert.True(analysis.IsConclusive);
+        Assert.Empty(analysis.Findings);
+
+        var nullableTable = new DecisionTable
+        {
+            HitPolicy = HitPolicy.First,
+            Inputs = ["f"],
+            Outputs = ["Tag"],
+            Rows =
+            [
+                new("Null", ["null"], ["\"Null\""]),
+                new("Min", ["<= -2147483648"], ["\"Min\""]),
+                new("Rest", ["> -2147483648"], ["\"Rest\""]),
+            ],
+        };
+        var nEngine = new RuleEngine([new Workflow { WorkflowName = "FN", DecisionTable = nullableTable }]);
+        Assert.Equal("Null", nEngine.EvaluateTable("FN", RuleInput.Of<float?>("f", null)).FirstHit!.Get<string>("Tag"));
+        Assert.Equal("Min", nEngine.EvaluateTable("FN", RuleInput.Of<float?>("f", -3e9f)).FirstHit!.Get<string>("Tag"));
+        Assert.Equal("Rest", nEngine.EvaluateTable("FN", RuleInput.Of<float?>("f", 1f)).FirstHit!.Get<string>("Tag"));
+
+        var nAnalysis = nEngine.AnalyzeTable("FN", RuleInput.OfType("f", typeof(float?)));
+        Assert.True(nAnalysis.IsConclusive);
+        Assert.Empty(nAnalysis.Findings);
+    }
 }

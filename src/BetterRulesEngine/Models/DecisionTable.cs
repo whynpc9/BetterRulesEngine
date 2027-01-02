@@ -207,6 +207,7 @@ namespace BetterRulesEngine
         private readonly RuleProgram? _program;
         private readonly object?[]? _frame;
         private readonly object?[]? _outputValues;
+        private readonly DecisionOutputShape? _outputShape;
         private readonly bool _hasDirectOutputs;
         private RuleResult? _result;
         private IReadOnlyDictionary<string, object?>? _values;
@@ -218,11 +219,12 @@ namespace BetterRulesEngine
             _table = table;
         }
 
-        internal DecisionHit(RuleProgram program, object?[] frame, object?[]? outputValues, int rowNumber, TableNode table)
+        internal DecisionHit(RuleProgram program, object?[] frame, object?[]? outputValues, DecisionOutputShape? outputShape, int rowNumber, TableNode table)
         {
             _program = program;
             _frame = frame;
             _outputValues = outputValues;
+            _outputShape = outputShape;
             _hasDirectOutputs = true;
             RowNumber = rowNumber;
             _table = table;
@@ -380,7 +382,11 @@ namespace BetterRulesEngine
         {
             var program = _program!;
             var created = new RuleResult(program, RuleStatus.Passed, _frame!, null, null);
-            if (program.Node.Rule.Output != null) program.PopulateOutput(created);
+            if (_outputShape != null && _outputValues != null)
+            {
+                created.Output = _outputShape.Create(_outputValues);
+            }
+
             return Interlocked.CompareExchange(ref _result, created, null) ?? created;
         }
 

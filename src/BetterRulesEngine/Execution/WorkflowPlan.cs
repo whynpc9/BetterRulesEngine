@@ -38,6 +38,8 @@ namespace BetterRulesEngine
         private readonly Dictionary<string, SharedConditionEntry>? _sharedConditions;
         private readonly SubexpressionCsePlan? _subexprCse;
         private readonly int _cseSelfSlot = -1;
+        private readonly int _cseClearStart;
+        private readonly int _cseClearCount;
         private volatile object? _tablePlan;
 
         public WorkflowPlan(string workflowName, RuleEngineOptions options, string globalsLanguage, ScopedParam[] globals, RuleNode[] rules,
@@ -70,7 +72,7 @@ namespace BetterRulesEngine
 
             if (enableCse)
             {
-                ConfigureCse(builder, out _sharedConditions, out _subexprCse, out _cseSelfSlot);
+                ConfigureCse(builder, out _sharedConditions, out _subexprCse, out _cseSelfSlot, out _cseClearStart, out _cseClearCount);
             }
 
             _frameSize = builder.FrameSize;
@@ -94,7 +96,13 @@ namespace BetterRulesEngine
         internal string WorkflowName => _workflowName;
         internal RuleProgram[] Rules => _rules;
         internal bool HasGlobals => _hasGlobals;
+        internal bool HasCse => _cseClearCount > 0;
         public bool HasActions { get; }
+
+        internal void InvalidateCse(object?[] frame)
+        {
+            if (_cseClearCount > 0) Array.Clear(frame, _cseClearStart, _cseClearCount);
+        }
 
         public TableNode? Table { get; }
         public int FrameSize => _frameSize;
@@ -118,10 +126,13 @@ namespace BetterRulesEngine
             }
         }
 
-        internal DecisionResult EvaluateTableFallback(object?[] frame, CancellationToken cancellationToken)
+        internal DecisionResult EvaluateTableFallback(object?[] frame, CancellationToken cancellationToken,
+            bool globalsAlreadyRun = false, ErrorCause? globalsError = null)
         {
             var table = Table!;
-            var evaluated = EvaluateFrame(frame, cancellationToken);
+            var evaluated = globalsAlreadyRun
+                ? EvaluateFrameAfterGlobals(frame, globalsError, cancellationToken)
+                : EvaluateFrame(frame, cancellationToken);
             var results = new WorkflowResult(_workflowName, evaluated);
             DecisionHit[] hits;
             if (table.HitPolicy == HitPolicy.First)
@@ -174,6 +185,13 @@ namespace BetterRulesEngine
             cancellationToken.ThrowIfCancellationRequested();
             if (_cseSelfSlot >= 0) frame[_cseSelfSlot] = frame;
             var fault = _hasGlobals ? RunGlobals(frame) : null;
+            return EvaluateFrameAfterGlobals(frame, fault, cancellationToken);
+        }
+
+        private RuleResult[] EvaluateFrameAfterGlobals(object?[] frame, ErrorCause? fault, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (_cseSelfSlot >= 0) frame[_cseSelfSlot] = frame;
             if (_hitPolicy == HitPolicy.First || _hitPolicy == HitPolicy.FirstPassed) return EvaluateUntilHit(frame, fault, cancellationToken);
             var rules = _rules;
             var results = new RuleResult[rules.Length];
@@ -401,28 +419,38 @@ namespace BetterRulesEngine
             }
         }
 
-        internal Func<object?[], bool>? TryCompileCseCondition(ExpressionScope scope, string text)
+        internal bool TryCompileCseCondition(ExpressionScope scope, string text, out Func<object?[], bool> compiled, out bool isPure)
         {
             Func<object?[], bool>? baseCompiled = null;
-            if (_subexprCse != null)
-            {
-                baseCompiled = _subexprCse.TryGetOrCompile(scope, text);
-            }
+            var basePure = false;
+            var hasBase = _subexprCse != null && _subexprCse.TryGetOrCompile(scope, text, out baseCompiled, out basePure);
 
             if (_sharedConditions != null && _sharedConditions.TryGetValue(text, out var shared))
             {
-                return shared.GetOrCompile(scope, text, baseCompiled);
+                compiled = shared.GetOrCompile(scope, text, baseCompiled, out isPure);
+                return true;
             }
 
-            return baseCompiled;
+            if (hasBase)
+            {
+                compiled = baseCompiled!;
+                isPure = basePure;
+                return true;
+            }
+
+            compiled = null!;
+            isPure = false;
+            return false;
         }
 
         private void ConfigureCse(PlanBuilder builder, out Dictionary<string, SharedConditionEntry>? sharedConditions,
-            out SubexpressionCsePlan? subexprCse, out int cseSelfSlot)
+            out SubexpressionCsePlan? subexprCse, out int cseSelfSlot, out int cseClearStart, out int cseClearCount)
         {
             sharedConditions = null;
             subexprCse = null;
             cseSelfSlot = -1;
+            cseClearStart = 0;
+            cseClearCount = 0;
 
             Dictionary<string, int>? counts = null;
             List<string>? linqTexts = null;
@@ -458,6 +486,15 @@ namespace BetterRulesEngine
 
             Collect(_rules);
 
+            var hasSubexpr = linqTexts != null && linqTexts.Count >= 2;
+            if (hasSubexpr)
+            {
+                // Keep self-reference slot outside the cleared CSE cache range.
+                cseSelfSlot = builder.Reserve(1);
+            }
+
+            cseClearStart = builder.FrameSize;
+
             if (counts != null)
             {
                 var reserved = 0;
@@ -471,12 +508,13 @@ namespace BetterRulesEngine
                 }
             }
 
-            if (linqTexts != null && linqTexts.Count >= 2)
+            if (hasSubexpr)
             {
-                cseSelfSlot = builder.Reserve(1);
                 var dataSlot = builder.Reserve(1);
-                subexprCse = new SubexpressionCsePlan(linqTexts.ToArray(), linqTextSet!, cseSelfSlot, dataSlot);
+                subexprCse = new SubexpressionCsePlan(linqTexts!.ToArray(), linqTextSet!, cseSelfSlot, dataSlot);
             }
+
+            cseClearCount = builder.FrameSize - cseClearStart;
         }
     }
 
@@ -537,9 +575,14 @@ namespace BetterRulesEngine
         private bool _guardNeedsInvalid; // the guard uses the param that _error is about, or one after it
         private List<Slot>? _allSlots; // including outer ones hidden by a param, which may be computed from them
         private RuleExpressionException? _error;
+        private volatile bool _guardParamsMayMutate;
+        private volatile bool _restParamsMayMutate;
         private volatile Action<object?[]>? _assignForGuard;
         private volatile Action<object?[]>? _assign; // the params that the guard does not need
         private volatile TracedExpression?[]? _traced; // created by the first failure
+
+        public bool GuardParamsMayMutate => _guardParamsMayMutate;
+        public bool RestParamsMayMutate => _restParamsMayMutate;
 
         public ParamsProgram(PlanBuilder builder, string language, ScopedParam[] parameters, Func<ExpressionScope> outer, string? guard = null)
         {
@@ -683,6 +726,30 @@ namespace BetterRulesEngine
                     for (var i = 0; i < outerSlots.Count; i++) all.Add(outerSlots[i]);
                     for (var i = 0; i < assignments.Count; i++) all.Add(assignments[i].Item1);
                     _allSlots = all;
+
+                    var allParams = CseAnalyzer.CreateScopeParamSet(all);
+                    var guardMutates = false;
+                    for (var i = 0; i < _guardCount; i++)
+                    {
+                        if (!CseAnalyzer.IsProvablyPure(_assignments[i].Value, allParams))
+                        {
+                            guardMutates = true;
+                            break;
+                        }
+                    }
+
+                    var restMutates = false;
+                    for (var i = _guardCount; i < _assignments.Count; i++)
+                    {
+                        if (!CseAnalyzer.IsProvablyPure(_assignments[i].Value, allParams))
+                        {
+                            restMutates = true;
+                            break;
+                        }
+                    }
+
+                    _guardParamsMayMutate = guardMutates;
+                    _restParamsMayMutate = restMutates;
                 }
 
                 _scope = assignments.Count == 0 && ReferenceEquals(_language, outer.Language)
@@ -785,8 +852,12 @@ namespace BetterRulesEngine
         private volatile ExpressionScope? _scope;
         private volatile Func<object?[], bool>? _guardCompiled;
         private volatile Func<object?[], bool>? _conditionCompiled;
+        private volatile bool _guardMayMutate;
+        private volatile bool _conditionMayMutate;
         private volatile Template? _message;
+        private volatile bool _messageMayMutate;
         private volatile LateExpression? _output;
+        private volatile bool _outputMayMutate;
         private volatile LateExpression? _onSuccessOutput;
         private volatile LateExpression? _onFailureOutput;
         private volatile LateExpression[]? _onSuccessAdditional;
@@ -896,7 +967,24 @@ namespace BetterRulesEngine
                 else
                 {
                     var condition = _conditionCompiled ?? CompileCondition();
-                    result = new RuleResult(this, condition(frame) ? RuleStatus.Passed : RuleStatus.Failed, frame, null, null);
+                    bool passed;
+                    if (_conditionMayMutate)
+                    {
+                        try
+                        {
+                            passed = condition(frame);
+                        }
+                        finally
+                        {
+                            _plan.InvalidateCse(frame);
+                        }
+                    }
+                    else
+                    {
+                        passed = condition(frame);
+                    }
+
+                    result = new RuleResult(this, passed ? RuleStatus.Passed : RuleStatus.Failed, frame, null, null);
                 }
             }
             catch (RuleExpressionException ex)
@@ -924,16 +1012,40 @@ namespace BetterRulesEngine
         {
             var scope = Scope;
             var text = _conditionText ?? "";
-            var compiled = _sharesGlobalsScope ? _plan.TryCompileCseCondition(scope, text) : null;
-            return _conditionCompiled = compiled ?? scope.Conditions.Get(scope, text);
+            if (!_plan.HasCse)
+            {
+                return _conditionCompiled = scope.Conditions.Get(scope, text);
+            }
+
+            if (_sharesGlobalsScope && _plan.TryCompileCseCondition(scope, text, out var cseCompiled, out var isPure))
+            {
+                _conditionMayMutate = !isPure;
+                return _conditionCompiled = cseCompiled;
+            }
+
+            var body = scope.Parse(text, typeof(bool));
+            _conditionMayMutate = !CseAnalyzer.IsProvablyPure(body, scope.Slots);
+            return _conditionCompiled = scope.CompileExpression<bool>(body);
         }
 
         private Func<object?[], bool> CompileGuard()
         {
             var scope = Scope;
             var text = _guardText ?? "";
-            var compiled = _sharesGlobalsScope ? _plan.TryCompileCseCondition(scope, text) : null;
-            return _guardCompiled = compiled ?? scope.Conditions.Get(scope, text);
+            if (!_plan.HasCse)
+            {
+                return _guardCompiled = scope.Conditions.Get(scope, text);
+            }
+
+            if (_sharesGlobalsScope && _plan.TryCompileCseCondition(scope, text, out var cseCompiled, out var isPure))
+            {
+                _guardMayMutate = !isPure;
+                return _guardCompiled = cseCompiled;
+            }
+
+            var body = scope.Parse(text, typeof(bool));
+            _guardMayMutate = !CseAnalyzer.IsProvablyPure(body, scope.Slots);
+            return _guardCompiled = scope.CompileExpression<bool>(body);
         }
 
         /// <summary>Returns the rule's result if the guard, or a local param it needs, ends the evaluation, else null.</summary>
@@ -943,7 +1055,24 @@ namespace BetterRulesEngine
             try
             {
                 var guard = _guardCompiled ?? CompileGuard();
-                return guard(frame) ? null : Result(RuleStatus.Skipped, frame);
+                bool applies;
+                if (_guardMayMutate)
+                {
+                    try
+                    {
+                        applies = guard(frame);
+                    }
+                    finally
+                    {
+                        _plan.InvalidateCse(frame);
+                    }
+                }
+                else
+                {
+                    applies = guard(frame);
+                }
+
+                return applies ? null : Result(RuleStatus.Skipped, frame);
             }
             catch (RuleExpressionException ex)
             {
@@ -962,10 +1091,12 @@ namespace BetterRulesEngine
         /// <summary>Computes the local params that the guard needs, or all others. Returns the rule's result if one fails, else null.</summary>
         private RuleResult? RunLocals(object?[] frame, bool forGuard)
         {
+            var locals = _locals!;
+            var checkInvalidate = _plan.HasCse;
             try
             {
-                if (forGuard) _locals!.RunForGuard(frame);
-                else _locals!.Run(frame);
+                if (forGuard) locals.RunForGuard(frame);
+                else locals.Run(frame);
                 return null;
             }
             catch (RuleExpressionException ex)
@@ -974,7 +1105,14 @@ namespace BetterRulesEngine
             }
             catch (Exception ex)
             {
-                return Fault(frame, _locals!.Explain(frame, ex, forGuard).ToException($"Error while executing scoped params for rule `{_rule.RuleName}`", _rule.RuleName));
+                return Fault(frame, locals.Explain(frame, ex, forGuard).ToException($"Error while executing scoped params for rule `{_rule.RuleName}`", _rule.RuleName));
+            }
+            finally
+            {
+                if (checkInvalidate && (forGuard ? locals.GuardParamsMayMutate : locals.RestParamsMayMutate))
+                {
+                    _plan.InvalidateCse(frame);
+                }
             }
         }
 
@@ -983,19 +1121,34 @@ namespace BetterRulesEngine
             // The application may still change these two properties of its rule, so what is kept is only used for the same text.
             var message = _rule.Message;
             var output = _rule.Output;
+            var invalidate = false;
             try
             {
                 if (message != null)
                 {
                     var template = _message;
-                    if (template == null || !ReferenceEquals(template.Text, message)) _message = template = Scope.GetTemplate(message);
+                    if (template == null || !ReferenceEquals(template.Text, message))
+                    {
+                        template = Scope.GetTemplate(message);
+                        if (_plan.HasCse) _messageMayMutate = TemplateMayMutate(Scope, template);
+                        _message = template;
+                    }
+
+                    if (_messageMayMutate) invalidate = true;
                     result.Message = template.Format(Scope, result.Frame);
                 }
 
                 if (!string.IsNullOrWhiteSpace(output))
                 {
                     var expression = _output;
-                    if (expression == null || !ReferenceEquals(expression.Text, output)) _output = expression = new LateExpression(output!);
+                    if (expression == null || !ReferenceEquals(expression.Text, output))
+                    {
+                        expression = new LateExpression(output!);
+                        if (_plan.HasCse) _outputMayMutate = ExpressionMayMutate(Scope, output!);
+                        _output = expression;
+                    }
+
+                    if (_outputMayMutate) invalidate = true;
                     result.Output = expression.Evaluate(Scope, result.Frame, explain: Node.Row == null);
                 }
             }
@@ -1005,6 +1158,33 @@ namespace BetterRulesEngine
                 result.OutputException = FindFailedCell(result.Frame, true, cause.Error) ??
                     cause.ToException($"Error in the message or output of rule `{_rule.RuleName}`", _rule.RuleName);
             }
+            finally
+            {
+                if (invalidate) _plan.InvalidateCse(result.Frame);
+            }
+        }
+
+        private static bool ExpressionMayMutate(ExpressionScope scope, string text)
+        {
+            if (scope.HasUntypedSlots) return true;
+            try
+            {
+                return !CseAnalyzer.IsProvablyPure(scope.Parse(text, null), scope.Slots);
+            }
+            catch (RuleExpressionException)
+            {
+                return true;
+            }
+        }
+
+        private static bool TemplateMayMutate(ExpressionScope scope, Template template)
+        {
+            foreach (var expr in template.Expressions)
+            {
+                if (ExpressionMayMutate(scope, expr)) return true;
+            }
+
+            return false;
         }
 
         // A row's cells have already been run again, so its whole condition is not run a third time.
@@ -1305,21 +1485,32 @@ namespace BetterRulesEngine
         private readonly object _lock = new object();
         private readonly int _slot;
         private volatile Func<object?[], bool>? _compiled;
+        private volatile bool _isPure;
         private volatile RuleExpressionException? _error;
 
         public SharedConditionEntry(int slot) => _slot = slot;
 
-        public Func<object?[], bool> GetOrCompile(ExpressionScope scope, string text, Func<object?[], bool>? precompiled)
+        public Func<object?[], bool> GetOrCompile(ExpressionScope scope, string text, Func<object?[], bool>? precompiled, out bool isPure)
         {
             var compiled = _compiled;
-            if (compiled != null) return compiled;
+            if (compiled != null)
+            {
+                isPure = _isPure;
+                return compiled;
+            }
+
             var error = _error;
             if (error != null) throw new RuleExpressionException(text, error.InnerException!);
 
             lock (_lock)
             {
                 compiled = _compiled;
-                if (compiled != null) return compiled;
+                if (compiled != null)
+                {
+                    isPure = _isPure;
+                    return compiled;
+                }
+
                 error = _error;
                 if (error != null) throw new RuleExpressionException(text, error.InnerException!);
 
@@ -1335,7 +1526,8 @@ namespace BetterRulesEngine
                 }
 
                 var raw = precompiled ?? scope.CompileExpression<bool>(body);
-                if (CseAnalyzer.IsProvablyPure(body, scope.Slots))
+                var pure = CseAnalyzer.IsProvablyPure(body, scope.Slots);
+                if (pure)
                 {
                     var slot = _slot;
                     compiled = frame => CseRuntime.GetOrComputeBool(frame, slot, raw);
@@ -1345,6 +1537,8 @@ namespace BetterRulesEngine
                     compiled = raw;
                 }
 
+                _isPure = pure;
+                isPure = pure;
                 return _compiled = compiled;
             }
         }
@@ -1370,8 +1564,8 @@ namespace BetterRulesEngine
         private readonly int _dataSlot;
         private volatile bool _initialized;
         private Dictionary<string, Func<object?[], bool>>? _rewritten;
-        private ConcurrentDictionary<string, Expression>? _unrewrittenParsed;
-        private ConcurrentDictionary<string, Func<object?[], bool>>? _unrewrittenCompiled;
+        private ConcurrentDictionary<string, (Expression Body, bool IsPure)>? _unrewrittenParsed;
+        private ConcurrentDictionary<string, (Func<object?[], bool> Compiled, bool IsPure)>? _unrewrittenCompiled;
 
         public SubexpressionCsePlan(string[] candidateTexts, HashSet<string> candidateTextSet, int selfSlot, int dataSlot)
         {
@@ -1381,25 +1575,53 @@ namespace BetterRulesEngine
             _dataSlot = dataSlot;
         }
 
-        public Func<object?[], bool>? TryGetOrCompile(ExpressionScope scope, string text)
+        public bool TryGetOrCompile(ExpressionScope scope, string text, out Func<object?[], bool>? compiled, out bool isPure)
         {
-            if (!_candidateTextSet.Contains(text)) return null;
-            if (!_initialized) Initialize(scope);
-            if (_rewritten != null && _rewritten.TryGetValue(text, out var rewritten)) return rewritten;
-            if (_unrewrittenCompiled != null)
+            if (!_candidateTextSet.Contains(text))
             {
-                if (_unrewrittenCompiled.TryGetValue(text, out var existing)) return existing;
-                if (_unrewrittenParsed != null && _unrewrittenParsed.TryGetValue(text, out var parsed))
-                {
-                    var compiled = _unrewrittenCompiled.GetOrAdd(text, _ => scope.CompileExpression<bool>(parsed));
-                    _unrewrittenParsed.TryRemove(text, out _);
-                    return compiled;
-                }
-
-                if (_unrewrittenCompiled.TryGetValue(text, out existing)) return existing;
+                compiled = null;
+                isPure = false;
+                return false;
             }
 
-            return null;
+            if (!_initialized) Initialize(scope);
+            if (_rewritten != null && _rewritten.TryGetValue(text, out var rewritten))
+            {
+                // Only provably-pure rule expressions are rewritten, so a rewritten rule never mutates.
+                compiled = rewritten;
+                isPure = true;
+                return true;
+            }
+
+            if (_unrewrittenCompiled != null)
+            {
+                if (_unrewrittenCompiled.TryGetValue(text, out var existing))
+                {
+                    compiled = existing.Compiled;
+                    isPure = existing.IsPure;
+                    return true;
+                }
+
+                if (_unrewrittenParsed != null && _unrewrittenParsed.TryGetValue(text, out var entry))
+                {
+                    var res = _unrewrittenCompiled.GetOrAdd(text, _ => (scope.CompileExpression<bool>(entry.Body), entry.IsPure));
+                    _unrewrittenParsed.TryRemove(text, out _);
+                    compiled = res.Compiled;
+                    isPure = res.IsPure;
+                    return true;
+                }
+
+                if (_unrewrittenCompiled.TryGetValue(text, out existing))
+                {
+                    compiled = existing.Compiled;
+                    isPure = existing.IsPure;
+                    return true;
+                }
+            }
+
+            compiled = null;
+            isPure = false;
+            return false;
         }
 
         private void Initialize(ExpressionScope scope)
@@ -1422,11 +1644,20 @@ namespace BetterRulesEngine
                 }
 
                 var scopeParams = CseAnalyzer.CreateScopeParamSet(scope.Slots);
+                var wholePure = new bool[parsed.Length];
                 var counts = new Dictionary<StructuralExpressionKey, CandidateInfo>();
                 var collector = new SubexpressionCollector(scopeParams, counts);
                 for (var i = 0; i < parsed.Length; i++)
                 {
-                    if (parsed[i] != null) collector.Visit(parsed[i]);
+                    var body = parsed[i];
+                    if (body == null) continue;
+                    // Only provably-pure rule expressions participate in subexpression CSE so an impure rule
+                    // (e.g. b.Mutate() && b.Items.Sum(...) > 0) never reads a stale value after mutating in-place.
+                    if (CseAnalyzer.IsProvablyPure(body, scopeParams))
+                    {
+                        wholePure[i] = true;
+                        collector.Visit(body);
+                    }
                 }
 
                 // First filter to subexpressions occurring >= 2 times, then recount top-down so inner subexpressions
@@ -1446,7 +1677,7 @@ namespace BetterRulesEngine
                     var counter = new MaximalCounter(eligible, effectiveCounts);
                     for (var i = 0; i < parsed.Length; i++)
                     {
-                        if (parsed[i] != null) counter.Visit(parsed[i]);
+                        if (wholePure[i]) counter.Visit(parsed[i]!);
                     }
 
                     foreach (var pair in effectiveCounts)
@@ -1490,22 +1721,24 @@ namespace BetterRulesEngine
                     }
 
                     var toCompile = new List<(string Text, Expression Body)>();
-                    ConcurrentDictionary<string, Expression>? unrewrittenMap = null;
+                    ConcurrentDictionary<string, (Expression Body, bool IsPure)>? unrewrittenMap = null;
                     for (var i = 0; i < parsed.Length; i++)
                     {
                         var body = parsed[i];
                         if (body == null) continue;
-                        var rewriter = new SubexpressionRewriter(replacements);
-                        var rewrittenBody = rewriter.Visit(body)!;
-                        if (rewriter.ReplacedCount > 0)
+                        if (wholePure[i])
                         {
-                            toCompile.Add((texts[i], rewrittenBody));
+                            var rewriter = new SubexpressionRewriter(replacements);
+                            var rewrittenBody = rewriter.Visit(body)!;
+                            if (rewriter.ReplacedCount > 0)
+                            {
+                                toCompile.Add((texts[i], rewrittenBody));
+                                continue;
+                            }
                         }
-                        else
-                        {
-                            unrewrittenMap ??= new ConcurrentDictionary<string, Expression>(StringComparer.Ordinal);
-                            unrewrittenMap[texts[i]] = body;
-                        }
+
+                        unrewrittenMap ??= new ConcurrentDictionary<string, (Expression Body, bool IsPure)>(StringComparer.Ordinal);
+                        unrewrittenMap[texts[i]] = (body, wholePure[i]);
                     }
 
                     var compiledArr = new Func<object?[], bool>[toCompile.Count];
@@ -1527,21 +1760,21 @@ namespace BetterRulesEngine
                     if (unrewrittenMap != null)
                     {
                         _unrewrittenParsed = unrewrittenMap;
-                        _unrewrittenCompiled = new ConcurrentDictionary<string, Func<object?[], bool>>(StringComparer.Ordinal);
+                        _unrewrittenCompiled = new ConcurrentDictionary<string, (Func<object?[], bool> Compiled, bool IsPure)>(StringComparer.Ordinal);
                     }
                 }
                 else
                 {
-                    var unrewrittenMap = new ConcurrentDictionary<string, Expression>(StringComparer.Ordinal);
+                    var unrewrittenMap = new ConcurrentDictionary<string, (Expression Body, bool IsPure)>(StringComparer.Ordinal);
                     for (var i = 0; i < parsed.Length; i++)
                     {
-                        if (parsed[i] != null) unrewrittenMap[texts[i]] = parsed[i]!;
+                        if (parsed[i] != null) unrewrittenMap[texts[i]] = (parsed[i]!, wholePure[i]);
                     }
 
                     if (!unrewrittenMap.IsEmpty)
                     {
                         _unrewrittenParsed = unrewrittenMap;
-                        _unrewrittenCompiled = new ConcurrentDictionary<string, Func<object?[], bool>>(StringComparer.Ordinal);
+                        _unrewrittenCompiled = new ConcurrentDictionary<string, (Func<object?[], bool> Compiled, bool IsPure)>(StringComparer.Ordinal);
                     }
                 }
 
