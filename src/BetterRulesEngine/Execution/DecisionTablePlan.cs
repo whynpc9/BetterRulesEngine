@@ -960,6 +960,7 @@ namespace BetterRulesEngine
                 try
                 {
                     var expr = scope.Parse(table.Inputs[c], null);
+                    if (!IsProvablyNonMutating(expr)) return null;
                     colExprs[c] = expr;
                     colPure[c] = IsPureColumnExpression(expr);
                 }
@@ -1030,6 +1031,8 @@ namespace BetterRulesEngine
                     {
                         try
                         {
+                            var parsedCond = scope.Parse(condText, typeof(bool));
+                            if (!IsProvablyNonMutating(parsedCond)) return null;
                             compiled = scope.Conditions.Get(scope, condText);
                         }
                         catch (RuleExpressionException)
@@ -1121,6 +1124,7 @@ namespace BetterRulesEngine
 
             // Build per-row direct object?[] outputs (precomputing constant rows = 0 B/hit).
             var outputs = BuildOutputs(table, rules, scope, options, isDynamicLinq);
+            if (outputs == null) return null;
 
             return new DecisionTablePlan(table, workflowPlan, scope, options, rules, indexedColumns.ToArray(), verifiers, outputs);
         }
@@ -1696,7 +1700,149 @@ namespace BetterRulesEngine
 #endif
         }
 
-        private static RowOutput[] BuildOutputs(TableNode table, RuleProgram[] rules, ExpressionScope scope, RuleEngineOptions options, bool isDynamicLinq)
+        private static bool IsPureConstantOutput(Expression node)
+        {
+            switch (node)
+            {
+                case ConstantExpression _:
+                    return true;
+                case UnaryExpression u:
+                    return (u.NodeType == ExpressionType.Convert || u.NodeType == ExpressionType.ConvertChecked ||
+                            u.NodeType == ExpressionType.Negate || u.NodeType == ExpressionType.NegateChecked ||
+                            u.NodeType == ExpressionType.UnaryPlus || u.NodeType == ExpressionType.Not ||
+                            u.NodeType == ExpressionType.OnesComplement) &&
+                        (u.Method == null || IsPureOperatorOwner(u.Method.DeclaringType)) &&
+                        IsPureConstantOutput(u.Operand);
+                case BinaryExpression b:
+                    return !FrameLambda.FreeVariables.IsAssignment(b.NodeType) &&
+                        (b.Method == null || IsPureOperatorOwner(b.Method.DeclaringType)) &&
+                        IsPureConstantOutput(b.Left) && IsPureConstantOutput(b.Right);
+                case ConditionalExpression c:
+                    return IsPureConstantOutput(c.Test) && IsPureConstantOutput(c.IfTrue) && IsPureConstantOutput(c.IfFalse);
+                case MemberExpression { Expression: null, Member: FieldInfo field }:
+                    return field.IsLiteral || field.IsInitOnly;
+                case NewExpression creation:
+                    if (!(creation.Type == typeof(decimal) || creation.Type == typeof(DateTime) ||
+                          creation.Type == typeof(DateTimeOffset) || creation.Type == typeof(TimeSpan) ||
+                          creation.Type == typeof(Guid)))
+                    {
+                        return false;
+                    }
+
+                    for (var i = 0; i < creation.Arguments.Count; i++)
+                    {
+                        if (!IsPureConstantOutput(creation.Arguments[i])) return false;
+                    }
+
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private static bool IsProvablyNonMutating(Expression? node)
+        {
+            if (node == null) return true;
+            switch (node)
+            {
+                case ConstantExpression _:
+                case ParameterExpression _:
+                case DefaultExpression _:
+                    return true;
+                case UnaryExpression u:
+                    return (u.Method == null || IsPureOperatorOwner(u.Method.DeclaringType)) &&
+                        IsProvablyNonMutating(u.Operand);
+                case BinaryExpression b:
+                    return !FrameLambda.FreeVariables.IsAssignment(b.NodeType) &&
+                        (b.Method == null || IsPureOperatorOwner(b.Method.DeclaringType)) &&
+                        IsProvablyNonMutating(b.Left) && IsProvablyNonMutating(b.Right) &&
+                        IsProvablyNonMutating(b.Conversion);
+                case ConditionalExpression c:
+                    return IsProvablyNonMutating(c.Test) && IsProvablyNonMutating(c.IfTrue) && IsProvablyNonMutating(c.IfFalse);
+                case TypeBinaryExpression tb:
+                    return IsProvablyNonMutating(tb.Expression);
+                case MemberExpression m:
+                    if (m.Expression == null)
+                    {
+                        return (m.Member is FieldInfo f && (f.IsLiteral || f.IsInitOnly)) || IsPureBclType(m.Member.DeclaringType);
+                    }
+
+                    return !FrameLambda.IsMutableValueType(m.Expression.Type) && IsProvablyNonMutating(m.Expression);
+                case IndexExpression idx:
+                    if (!IsProvablyNonMutating(idx.Object)) return false;
+                    for (var i = 0; i < idx.Arguments.Count; i++)
+                    {
+                        if (!IsProvablyNonMutating(idx.Arguments[i])) return false;
+                    }
+
+                    return true;
+                case NewExpression creation:
+                    if (!IsPureBclType(creation.Type)) return false;
+                    for (var i = 0; i < creation.Arguments.Count; i++)
+                    {
+                        if (!IsProvablyNonMutating(creation.Arguments[i])) return false;
+                    }
+
+                    return true;
+                case NewArrayExpression arr:
+                    for (var i = 0; i < arr.Expressions.Count; i++)
+                    {
+                        if (!IsProvablyNonMutating(arr.Expressions[i])) return false;
+                    }
+
+                    return true;
+                case LambdaExpression lam:
+                    return IsProvablyNonMutating(lam.Body);
+                case MethodCallExpression call:
+                    if (!IsPureMethod(call.Method)) return false;
+                    if (!IsProvablyNonMutating(call.Object)) return false;
+                    for (var i = 0; i < call.Arguments.Count; i++)
+                    {
+                        if (!IsProvablyNonMutating(call.Arguments[i])) return false;
+                    }
+
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private static bool IsPureOperatorOwner(Type? type) =>
+            type == typeof(decimal) || type == typeof(DateTime) || type == typeof(DateTimeOffset) ||
+            type == typeof(TimeSpan) || type == typeof(string) || type == typeof(Guid);
+
+        private static bool IsPureBclType(Type? type) =>
+            type == typeof(decimal) || type == typeof(DateTime) || type == typeof(DateTimeOffset) ||
+            type == typeof(TimeSpan) || type == typeof(Guid) || type == typeof(string) ||
+            type == typeof(Math) || type == typeof(Convert) || type == typeof(char) ||
+            type == typeof(bool) || type == typeof(int) || type == typeof(long) ||
+            type == typeof(double) || type == typeof(float);
+
+        private static bool IsPureMethod(MethodInfo method)
+        {
+            var decl = method.DeclaringType;
+            if (decl == null) return false;
+            if (decl == typeof(string) || decl == typeof(Math) || decl == typeof(ExpressionUtils) ||
+                decl == typeof(System.Linq.Enumerable) || IsPureBclType(decl))
+            {
+                return true;
+            }
+
+            if (decl.IsGenericType)
+            {
+                var def = decl.GetGenericTypeDefinition();
+                if (def == typeof(List<>) || def == typeof(IList<>) || def == typeof(IReadOnlyList<>) ||
+                    def == typeof(Dictionary<,>) || def == typeof(IDictionary<,>) || def == typeof(IReadOnlyDictionary<,>) ||
+                    def == typeof(HashSet<>))
+                {
+                    return method.Name == "get_Item" || method.Name == "Contains" || method.Name == "ContainsKey";
+                }
+            }
+
+            return false;
+        }
+
+        private static RowOutput[]? BuildOutputs(TableNode table, RuleProgram[] rules, ExpressionScope scope, RuleEngineOptions options, bool isDynamicLinq)
         {
             var outputCount = table.Outputs.Length;
             var rowCount = rules.Length;
@@ -1707,6 +1853,9 @@ namespace BetterRulesEngine
                 return result;
             }
 
+            // For Collect/Unique, EvaluateFrame executes row 1's output before row 2's condition;
+            // bail out of indexed evaluation if any output expression can mutate inputs.
+            var requireNonMutatingOutputs = table.HitPolicy != HitPolicy.First;
             var dynamicGetterCache = new Dictionary<string, (Func<object?[], object?>? Getter, Type ValueType)>();
             var constantCache = new Dictionary<string, (bool IsConst, object? Value, Type ValueType)>();
             var shapes = new Dictionary<OutputShapeKey, DecisionOutputShape>();
@@ -1769,8 +1918,9 @@ namespace BetterRulesEngine
                     try
                     {
                         var expr = scope.Parse(text, null);
+                        if (requireNonMutatingOutputs && !IsProvablyNonMutating(expr)) return null;
                         var exprType = expr.Type == typeof(void) ? typeof(object) : expr.Type;
-                        if (CellReader.TryEvaluateConstant(expr, out var folded))
+                        if (IsPureConstantOutput(expr) && CellReader.TryEvaluateConstant(expr, out var folded))
                         {
                             constantCache[text] = (true, folded, exprType);
                             template[o] = folded;

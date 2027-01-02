@@ -598,4 +598,117 @@ public class P1TablePerformanceTests
         Assert.True(nAnalysis.IsConclusive);
         Assert.Empty(nAnalysis.Findings);
     }
+
+    public static class StaticCounter
+    {
+        private static int _next;
+        public static int Next => Interlocked.Increment(ref _next);
+    }
+
+    public sealed class MutablePriority
+    {
+        public int Priority { get; set; }
+        public int SetPriority(int value) { Priority = value; return value; }
+        public bool SetPriorityAndMatch(int value) { Priority = value; return true; }
+    }
+
+    [Fact]
+    public void Non_constant_static_outputs_are_not_folded_across_evaluations()
+    {
+        var table = new DecisionTable
+        {
+            HitPolicy = HitPolicy.First,
+            Inputs = ["x"],
+            Outputs = ["Id", "Seq"],
+            Rows = [new("R1", [">= 0"], ["Guid.NewGuid()", "StaticCounter.Next"])],
+        };
+        var options = new RuleEngineOptions().AddTypes(typeof(Guid), typeof(StaticCounter));
+        var engine = new RuleEngine([new Workflow { WorkflowName = "NC", DecisionTable = table }], options);
+
+        var h1 = Assert.Single(engine.EvaluateTable("NC", ("x", 1)));
+        var h2 = Assert.Single(engine.EvaluateTable("NC", ("x", 1)));
+
+        var id1 = h1.Get<Guid>("Id");
+        var id2 = h2.Get<Guid>("Id");
+        Assert.NotEqual(id1, id2);
+
+        var seq1 = h1.Get<int>("Seq");
+        var seq2 = h2.Get<int>("Seq");
+        Assert.NotEqual(seq1, seq2);
+
+        // Materializing Result must still return the originally evaluated values without re-evaluating.
+        Assert.Equal(id1, h1.Result.Output!.GetType().GetProperty("Id")!.GetValue(h1.Result.Output));
+        Assert.Equal(seq1, h1.Result.Output.GetType().GetProperty("Seq")!.GetValue(h1.Result.Output));
+    }
+
+    [Fact]
+    public void Mutating_outputs_or_conditions_preserve_sequential_evaluation_in_narrow_and_wide_tables()
+    {
+        // Collect & Unique with wildcard row 1 whose output mutates b.Priority to 1, followed by row 2 testing b.Priority == 1.
+        foreach (var padRows in new[] { 0, 80 })
+        {
+            var rows = new List<DecisionRow>
+            {
+                new("Mutate", [""], ["b.SetPriority(1)"]),
+            };
+            for (var i = 0; i < padRows; i++)
+            {
+                rows.Add(new DecisionRow($"Pad{i}", [$"{i + 100}"], ["0"]));
+            }
+
+            rows.Add(new DecisionRow("SeeMutated", ["1"], ["2"]));
+
+            var collectTable = new DecisionTable
+            {
+                HitPolicy = HitPolicy.Collect,
+                Inputs = ["b.Priority"],
+                Outputs = ["Out"],
+                Rows = rows,
+            };
+            var collectEngine = new RuleEngine([new Workflow { WorkflowName = "C", DecisionTable = collectTable }]);
+            var b1 = new MutablePriority { Priority = 0 };
+            var hits = collectEngine.EvaluateTable("C", ("b", b1));
+            Assert.Equal(["Mutate", "SeeMutated"], hits.Select(h => h.Row));
+            Assert.Equal([1, 2], hits.Select(h => h.Get<int>("Out")));
+
+            var uniqueTable = new DecisionTable
+            {
+                HitPolicy = HitPolicy.Unique,
+                Inputs = ["b.Priority"],
+                Outputs = ["Out"],
+                Rows = rows.Select(r => new DecisionRow(r.Name, r.When, r.Then)).ToList(),
+            };
+            var uniqueEngine = new RuleEngine([new Workflow { WorkflowName = "U", DecisionTable = uniqueTable }]);
+            var b2 = new MutablePriority { Priority = 0 };
+            var conflict = Assert.Throws<DecisionConflictException>(() => uniqueEngine.EvaluateTable("U", ("b", b2)));
+            Assert.Equal(["Mutate", "SeeMutated"], conflict.Hits.Select(h => h.Row));
+        }
+
+        // Mutating complex cell condition in row 1 affects indexed column read in row 2 (both <=64 and >64 rows).
+        foreach (var padRows in new[] { 0, 80 })
+        {
+            var rows = new List<DecisionRow>
+            {
+                new("MutateCond", ["", "_.SetPriorityAndMatch(1)"], ["1"]),
+            };
+            for (var i = 0; i < padRows; i++)
+            {
+                rows.Add(new DecisionRow($"Pad{i}", [$"{i + 100}", ""], ["0"]));
+            }
+
+            rows.Add(new DecisionRow("SeeMutated", ["1", ""], ["2"]));
+
+            var table = new DecisionTable
+            {
+                HitPolicy = HitPolicy.Collect,
+                Inputs = ["b.Priority", "b"],
+                Outputs = ["Out"],
+                Rows = rows,
+            };
+            var engine = new RuleEngine([new Workflow { WorkflowName = "MC", DecisionTable = table }]);
+            var b = new MutablePriority { Priority = 0 };
+            var hits = engine.EvaluateTable("MC", ("b", b));
+            Assert.Equal(["MutateCond", "SeeMutated"], hits.Select(h => h.Row));
+        }
+    }
 }
