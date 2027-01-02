@@ -63,7 +63,7 @@ namespace BetterRulesEngine
             var hasActions = false;
             var fixedOuter = _hasGlobals ? null : _outerScope;
             Func<ExpressionScope>? scopeProvider = _hasGlobals ? () => _globals!.Scope : null;
-            var enableCse = table == null && ReferenceEquals(options.ExpressionCompiler, RuleEngineOptions.DefaultCompiler);
+            var enableCse = table == null && options.Observers.Length == 0 && ReferenceEquals(options.ExpressionCompiler, RuleEngineOptions.DefaultCompiler);
             for (var i = 0; i < rules.Length; i++)
             {
                 _rules[i] = new RuleProgram(this, builder, rules[i], fixedOuter, scopeProvider, globalsLang, enableCse);

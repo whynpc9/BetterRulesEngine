@@ -462,4 +462,46 @@ public class P1ExecutionPerformanceTests
         Assert.False(cRes["Group"].IsSuccess);
         Assert.False(cRes["After"].IsSuccess);
     }
+
+    private sealed class MutatingObserver(Action<RuleEvent> onRule) : IRuleObserver
+    {
+        public void OnRuleEvaluated(RuleEvent evaluated) => onRule(evaluated);
+        public void OnActionExecuted(RuleEvent executed) { }
+    }
+
+    [Fact]
+    public void Observer_mutating_input_between_rules_disables_cse_for_shared_conditions_and_subexpressions()
+    {
+        // Shared condition CSE must be disabled when an observer mutates b.Priority after Rule 1.
+        var condObserver = new MutatingObserver(e =>
+        {
+            if (e.Result.RuleName == "R1") ((Basket)e.Result.Inputs["b"]).Priority = 1;
+        });
+        var condSet = new RuleSet(
+        [
+            new Rule("R1", "b.Priority == 0"),
+            new Rule("R2", "b.Priority == 0"),
+        ], new RuleEngineOptions().AddObserver(condObserver));
+
+        var condRes = condSet.Evaluate(("b", new Basket { Priority = 0 })).ThrowIfErrors();
+        Assert.True(condRes["R1"].IsSuccess);
+        Assert.False(condRes["R2"].IsSuccess);
+
+        // Subexpression CSE must also be disabled when an observer mutates b.Items after Rule 1.
+        var sumObserver = new MutatingObserver(e =>
+        {
+            if (e.Result.RuleName == "S1") ((Basket)e.Result.Inputs["b"]).Items.Add(new LineItem { Price = 200m });
+        });
+        var sumSet = new RuleSet(
+        [
+            new Rule("S1", "b.Items.Sum(x => x.Price) > 100m"),
+            new Rule("S2", "b.Items.Sum(x => x.Price) > 100m"),
+            new Rule("S3", "b.Items.Sum(x => x.Price) > 150m"),
+        ], new RuleEngineOptions().AddObserver(sumObserver));
+
+        var sumRes = sumSet.Evaluate(("b", new Basket { Items = [new LineItem { Price = 10m }] })).ThrowIfErrors();
+        Assert.False(sumRes["S1"].IsSuccess); // sum = 10m
+        Assert.True(sumRes["S2"].IsSuccess);  // observer added 200m -> sum = 210m > 100m
+        Assert.True(sumRes["S3"].IsSuccess);  // sum = 210m > 150m
+    }
 }
