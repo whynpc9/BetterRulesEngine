@@ -1095,8 +1095,8 @@ namespace BetterRulesEngine
                 foreach (var item in (List<T>)source)
                 {
                     var v = selector.Select(item);
-                    if (!hasValue) { best = v; hasValue = true; }
-                    else if (v < best || float.IsNaN(v)) best = v;
+                    if (float.IsNaN(v)) return v;
+                    if (!hasValue || v < best) { best = v; hasValue = true; }
                 }
             }
             else if (source is T[] array)
@@ -1104,8 +1104,8 @@ namespace BetterRulesEngine
                 foreach (var item in array)
                 {
                     var v = selector.Select(item);
-                    if (!hasValue) { best = v; hasValue = true; }
-                    else if (v < best || float.IsNaN(v)) best = v;
+                    if (float.IsNaN(v)) return v;
+                    if (!hasValue || v < best) { best = v; hasValue = true; }
                 }
             }
             else
@@ -1113,8 +1113,8 @@ namespace BetterRulesEngine
                 foreach (var item in source)
                 {
                     var v = selector.Select(item);
-                    if (!hasValue) { best = v; hasValue = true; }
-                    else if (v < best || float.IsNaN(v)) best = v;
+                    if (float.IsNaN(v)) return v;
+                    if (!hasValue || v < best) { best = v; hasValue = true; }
                 }
             }
 
@@ -1132,8 +1132,8 @@ namespace BetterRulesEngine
                 foreach (var item in (List<T>)source)
                 {
                     var v = selector.Select(item);
-                    if (!hasValue) { best = v; hasValue = true; }
-                    else if (v < best || double.IsNaN(v)) best = v;
+                    if (double.IsNaN(v)) return v;
+                    if (!hasValue || v < best) { best = v; hasValue = true; }
                 }
             }
             else if (source is T[] array)
@@ -1141,8 +1141,8 @@ namespace BetterRulesEngine
                 foreach (var item in array)
                 {
                     var v = selector.Select(item);
-                    if (!hasValue) { best = v; hasValue = true; }
-                    else if (v < best || double.IsNaN(v)) best = v;
+                    if (double.IsNaN(v)) return v;
+                    if (!hasValue || v < best) { best = v; hasValue = true; }
                 }
             }
             else
@@ -1150,8 +1150,8 @@ namespace BetterRulesEngine
                 foreach (var item in source)
                 {
                     var v = selector.Select(item);
-                    if (!hasValue) { best = v; hasValue = true; }
-                    else if (v < best || double.IsNaN(v)) best = v;
+                    if (double.IsNaN(v)) return v;
+                    if (!hasValue || v < best) { best = v; hasValue = true; }
                 }
             }
 
@@ -1296,8 +1296,8 @@ namespace BetterRulesEngine
                     if (nv.HasValue)
                     {
                         var v = nv.GetValueOrDefault();
-                        if (!hasValue) { best = v; hasValue = true; }
-                        else if (v < best || float.IsNaN(v)) best = v;
+                        if (float.IsNaN(v)) return v;
+                        if (!hasValue || v < best) { best = v; hasValue = true; }
                     }
                 }
             }
@@ -1309,8 +1309,8 @@ namespace BetterRulesEngine
                     if (nv.HasValue)
                     {
                         var v = nv.GetValueOrDefault();
-                        if (!hasValue) { best = v; hasValue = true; }
-                        else if (v < best || float.IsNaN(v)) best = v;
+                        if (float.IsNaN(v)) return v;
+                        if (!hasValue || v < best) { best = v; hasValue = true; }
                     }
                 }
             }
@@ -1322,8 +1322,8 @@ namespace BetterRulesEngine
                     if (nv.HasValue)
                     {
                         var v = nv.GetValueOrDefault();
-                        if (!hasValue) { best = v; hasValue = true; }
-                        else if (v < best || float.IsNaN(v)) best = v;
+                        if (float.IsNaN(v)) return v;
+                        if (!hasValue || v < best) { best = v; hasValue = true; }
                     }
                 }
             }
@@ -1344,8 +1344,8 @@ namespace BetterRulesEngine
                     if (nv.HasValue)
                     {
                         var v = nv.GetValueOrDefault();
-                        if (!hasValue) { best = v; hasValue = true; }
-                        else if (v < best || double.IsNaN(v)) best = v;
+                        if (double.IsNaN(v)) return v;
+                        if (!hasValue || v < best) { best = v; hasValue = true; }
                     }
                 }
             }
@@ -1357,8 +1357,8 @@ namespace BetterRulesEngine
                     if (nv.HasValue)
                     {
                         var v = nv.GetValueOrDefault();
-                        if (!hasValue) { best = v; hasValue = true; }
-                        else if (v < best || double.IsNaN(v)) best = v;
+                        if (double.IsNaN(v)) return v;
+                        if (!hasValue || v < best) { best = v; hasValue = true; }
                     }
                 }
             }
@@ -1370,8 +1370,8 @@ namespace BetterRulesEngine
                     if (nv.HasValue)
                     {
                         var v = nv.GetValueOrDefault();
-                        if (!hasValue) { best = v; hasValue = true; }
-                        else if (v < best || double.IsNaN(v)) best = v;
+                        if (double.IsNaN(v)) return v;
+                        if (!hasValue || v < best) { best = v; hasValue = true; }
                     }
                 }
             }

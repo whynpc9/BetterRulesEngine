@@ -1123,7 +1123,7 @@ namespace BetterRulesEngine
             return new MinMaxState(isMin, valueType, bestType, isDirect, throwOnEmpty, hasValueLocal, bestLocal, comparerLocal);
         }
 
-        private bool EmitMinMaxStep(Expression? selectorBody, LocalBuilder itemLocal, in MinMaxState state, Label nextLabel)
+        private bool EmitMinMaxStep(Expression? selectorBody, LocalBuilder itemLocal, LocalBuilder resLocal, in MinMaxState state, Label nextLabel, Label doneLabel)
         {
             if (selectorBody == null)
             {
@@ -1167,6 +1167,20 @@ namespace BetterRulesEngine
                 candLocal = valLocal;
             }
 
+            // BCL Enumerable.Min immediately short-circuits and returns NaN on float/double/float?/double?.
+            if (state.IsMin && (state.BestType == typeof(float) || state.BestType == typeof(double)))
+            {
+                var notNaN = _il.DefineLabel();
+                _il.Emit(OpCodes.Ldloc, candLocal);
+                _il.Emit(OpCodes.Ldloc, candLocal);
+                _il.Emit(OpCodes.Beq, notNaN);
+                _il.Emit(OpCodes.Ldloc, candLocal);
+                if (underlying != null) _il.Emit(OpCodes.Newobj, state.ValueType.GetConstructor(new[] { underlying })!);
+                _il.Emit(OpCodes.Stloc, resLocal);
+                _il.Emit(OpCodes.Br, doneLabel);
+                _il.MarkLabel(notNaN);
+            }
+
             var compareLabel = _il.DefineLabel();
             _il.Emit(OpCodes.Ldloc, state.HasValueLocal);
             _il.Emit(OpCodes.Brtrue, compareLabel);
@@ -1201,29 +1215,28 @@ namespace BetterRulesEngine
             }
             else if (state.BestType == typeof(float) || state.BestType == typeof(double))
             {
-                var updateLabel = _il.DefineLabel();
                 if (state.IsMin)
                 {
+                    // Neither candLocal nor BestLocal can be NaN here because NaN short-circuited above.
                     _il.Emit(OpCodes.Ldloc, candLocal);
                     _il.Emit(OpCodes.Ldloc, state.BestLocal);
-                    _il.Emit(OpCodes.Blt, updateLabel);
+                    _il.Emit(OpCodes.Bge, nextLabel);
                     _il.Emit(OpCodes.Ldloc, candLocal);
-                    _il.Emit(OpCodes.Ldloc, candLocal);
-                    _il.Emit(OpCodes.Beq, nextLabel);
+                    _il.Emit(OpCodes.Stloc, state.BestLocal);
                 }
                 else
                 {
+                    var updateLabel = _il.DefineLabel();
                     _il.Emit(OpCodes.Ldloc, candLocal);
                     _il.Emit(OpCodes.Ldloc, state.BestLocal);
                     _il.Emit(OpCodes.Bgt, updateLabel);
                     _il.Emit(OpCodes.Ldloc, state.BestLocal);
                     _il.Emit(OpCodes.Ldloc, state.BestLocal);
                     _il.Emit(OpCodes.Beq, nextLabel);
+                    _il.MarkLabel(updateLabel);
+                    _il.Emit(OpCodes.Ldloc, candLocal);
+                    _il.Emit(OpCodes.Stloc, state.BestLocal);
                 }
-
-                _il.MarkLabel(updateLabel);
-                _il.Emit(OpCodes.Ldloc, candLocal);
-                _il.Emit(OpCodes.Stloc, state.BestLocal);
             }
             else
             {
@@ -1626,7 +1639,7 @@ namespace BetterRulesEngine
         {
             if (itemParam == null)
             {
-                return EmitMinMaxStep(null, itemLocal, in minMax, nextLabel);
+                return EmitMinMaxStep(null, itemLocal, resultLocal, in minMax, nextLabel, doneLabel);
             }
 
             var hadPrevious = _locals.TryGetValue(itemParam, out var previousLocal);
@@ -1673,7 +1686,7 @@ namespace BetterRulesEngine
                             return true;
                         case LinqLoopKind.Min:
                         case LinqLoopKind.Max:
-                            return EmitMinMaxStep(bodyExpr, itemLocal, in minMax, nextLabel);
+                            return EmitMinMaxStep(bodyExpr, itemLocal, resultLocal, in minMax, nextLabel, doneLabel);
                         default:
                             return false;
                     }

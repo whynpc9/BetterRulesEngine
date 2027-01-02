@@ -524,6 +524,108 @@ public class P1ExpressionPerformanceTests
         }
     }
 
+    public sealed class NaNShortCircuitProbe
+    {
+        public int Calls { get; private set; }
+        public double PickDouble(int x) { Calls++; if (x == 2) throw new InvalidOperationException("after NaN"); return x == 1 ? double.NaN : x; }
+        public float PickFloat(int x) { Calls++; if (x == 2) throw new InvalidOperationException("after NaN"); return x == 1 ? float.NaN : x; }
+        public double? PickNullableDouble(int x) { Calls++; if (x == 2) throw new InvalidOperationException("after NaN"); return x == -1 ? null : x == 1 ? double.NaN : x; }
+        public float? PickNullableFloat(int x) { Calls++; if (x == 2) throw new InvalidOperationException("after NaN"); return x == -1 ? null : x == 1 ? float.NaN : x; }
+    }
+
+    private static IEnumerable<double> DoublesThenThrow(bool nanFirst)
+    {
+        if (!nanFirst) yield return 1.0;
+        yield return double.NaN;
+        throw new InvalidOperationException("enumerated past NaN");
+    }
+
+    private static IEnumerable<float> FloatsThenThrow(bool nanFirst)
+    {
+        if (!nanFirst) yield return 1.0f;
+        yield return float.NaN;
+        throw new InvalidOperationException("enumerated past NaN");
+    }
+
+    private static IEnumerable<double?> NullableDoublesThenThrow(bool nanFirst)
+    {
+        yield return null;
+        if (!nanFirst) yield return 1.0;
+        yield return double.NaN;
+        throw new InvalidOperationException("enumerated past NaN");
+    }
+
+    private static IEnumerable<float?> NullableFloatsThenThrow(bool nanFirst)
+    {
+        yield return null;
+        if (!nanFirst) yield return 1.0f;
+        yield return float.NaN;
+        throw new InvalidOperationException("enumerated past NaN");
+    }
+
+    [Fact]
+    public void Min_floating_point_short_circuits_immediately_on_NaN()
+    {
+        if (Environment.Version.Major == 4) return; // FastCompiler is netstandard2.1+ only; .NET Framework 4.8 Enumerable.Min does not short-circuit on NaN
+
+        var engine = new RuleEngine();
+
+        // 1. Lazy IEnumerable<T> yielding NaN (first or second) then throwing: Min short-circuits without throwing, while Max does not.
+        foreach (var nanFirst in new[] { false, true })
+        {
+            Assert.True(double.IsNaN(engine.EvaluateExpression<double>("xs.Min()", RuleInput.Of("xs", DoublesThenThrow(nanFirst)))));
+            Assert.True(double.IsNaN(engine.EvaluateExpression<double>("xs.Min(x => x)", RuleInput.Of("xs", DoublesThenThrow(nanFirst)))));
+            Assert.True(float.IsNaN(engine.EvaluateExpression<float>("xs.Min()", RuleInput.Of("xs", FloatsThenThrow(nanFirst)))));
+            Assert.True(float.IsNaN(engine.EvaluateExpression<float>("xs.Min(x => x)", RuleInput.Of("xs", FloatsThenThrow(nanFirst)))));
+            Assert.True(double.IsNaN(engine.EvaluateExpression<double?>("xs.Min()", RuleInput.Of("xs", NullableDoublesThenThrow(nanFirst))).Value));
+            Assert.True(double.IsNaN(engine.EvaluateExpression<double?>("xs.Min(x => x)", RuleInput.Of("xs", NullableDoublesThenThrow(nanFirst))).Value));
+            Assert.True(float.IsNaN(engine.EvaluateExpression<float?>("xs.Min()", RuleInput.Of("xs", NullableFloatsThenThrow(nanFirst))).Value));
+            Assert.True(float.IsNaN(engine.EvaluateExpression<float?>("xs.Min(x => x)", RuleInput.Of("xs", NullableFloatsThenThrow(nanFirst))).Value));
+
+            // Max must NOT short-circuit on NaN
+            Assert.IsType<InvalidOperationException>(Assert.Throws<RuleException>(() =>
+                engine.EvaluateExpression<double>("xs.Max()", RuleInput.Of("xs", DoublesThenThrow(nanFirst)))).InnerException);
+        }
+
+        // 2. List<T> and T[] with a throwing selector after a NaN element: selector must never run past NaN.
+        int[] arr = [0, 1, 2];
+        List<int> list = [0, 1, 2];
+        int[] nullableArr = [-1, 0, 1, 2];
+        List<int> nullableList = [-1, 0, 1, 2];
+
+        var p1 = new NaNShortCircuitProbe();
+        Assert.True(double.IsNaN(engine.EvaluateExpression<double>("xs.Min(x => p.PickDouble(x))", ("xs", arr), ("p", p1))));
+        Assert.Equal(2, p1.Calls);
+
+        var p2 = new NaNShortCircuitProbe();
+        Assert.True(double.IsNaN(engine.EvaluateExpression<double>("xs.Min(x => p.PickDouble(x))", ("xs", list), ("p", p2))));
+        Assert.Equal(2, p2.Calls);
+
+        var p3 = new NaNShortCircuitProbe();
+        Assert.True(float.IsNaN(engine.EvaluateExpression<float>("xs.Min(x => p.PickFloat(x))", ("xs", arr), ("p", p3))));
+        Assert.Equal(2, p3.Calls);
+
+        var p4 = new NaNShortCircuitProbe();
+        Assert.True(float.IsNaN(engine.EvaluateExpression<float>("xs.Min(x => p.PickFloat(x))", ("xs", list), ("p", p4))));
+        Assert.Equal(2, p4.Calls);
+
+        var p5 = new NaNShortCircuitProbe();
+        Assert.True(double.IsNaN(engine.EvaluateExpression<double?>("xs.Min(x => p.PickNullableDouble(x))", ("xs", nullableArr), ("p", p5)).Value));
+        Assert.Equal(3, p5.Calls);
+
+        var p6 = new NaNShortCircuitProbe();
+        Assert.True(double.IsNaN(engine.EvaluateExpression<double?>("xs.Min(x => p.PickNullableDouble(x))", ("xs", nullableList), ("p", p6)).Value));
+        Assert.Equal(3, p6.Calls);
+
+        var p7 = new NaNShortCircuitProbe();
+        Assert.True(float.IsNaN(engine.EvaluateExpression<float?>("xs.Min(x => p.PickNullableFloat(x))", ("xs", nullableArr), ("p", p7)).Value));
+        Assert.Equal(3, p7.Calls);
+
+        var p8 = new NaNShortCircuitProbe();
+        Assert.True(float.IsNaN(engine.EvaluateExpression<float?>("xs.Min(x => p.PickNullableFloat(x))", ("xs", nullableList), ("p", p8)).Value));
+        Assert.Equal(3, p8.Calls);
+    }
+
     // --- P1-5: Shape-cached ExpandoAdapter & single-delegate DynamicObjectBinder ---
 
     [Fact]
