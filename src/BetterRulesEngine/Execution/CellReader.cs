@@ -661,6 +661,16 @@ namespace BetterRulesEngine
                 return true;
             }
 
+            if (binary.Type == typeof(bool?) &&
+                (binary.NodeType == ExpressionType.And || binary.NodeType == ExpressionType.Or) &&
+                (left == null || left is bool) && (right == null || right is bool))
+            {
+                var lb = (bool?)left;
+                var rb = (bool?)right;
+                value = binary.NodeType == ExpressionType.And ? lb & rb : lb | rb;
+                return true;
+            }
+
             if (left == null || right == null)
             {
                 if (binary.IsLiftedToNull)

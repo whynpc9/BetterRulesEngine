@@ -338,6 +338,41 @@ public class P1ExpressionPerformanceTests
         AssertSameInvalidOp(() => nums.Where(x => x > 1).Single(y => y > 2), "xs.Where(x => x > 1).Single(y => y > 2)");
         AssertSameInvalidOp(() => nums.Where(x => x > 1).SingleOrDefault(y => y > 2), "xs.Where(x => x > 1).SingleOrDefault(y => y > 2)");
 
+        // Where(...).Last* MUST match BCL evaluation order (not fused into backward-scanning Enumerable.Last*(IList<T>, pred))
+        var zeroFirstArr = new[] { 0, 1 };
+        var zeroFirstList = new List<int> { 0, 1 };
+        foreach (var expr in new[]
+        {
+            "xs.Where(x => 1 / x > 0).LastOrDefault(y => true)",
+            "xs.Where(x => 1 / x > 0).Last(y => true)",
+        })
+        {
+            Assert.IsType<DivideByZeroException>(Assert.Throws<RuleException>(() => engine.EvaluateExpression<int>(expr, ("xs", zeroFirstArr))).InnerException);
+            Assert.IsType<DivideByZeroException>(Assert.Throws<RuleException>(() => engine.EvaluateExpression<int>(expr, ("xs", zeroFirstList))).InnerException);
+        }
+
+        void AssertSameOutcome(Func<int> bcl, string expr, RuleInput input)
+        {
+            Exception expectedEx = null;
+            int expectedVal = 0;
+            try { expectedVal = bcl(); }
+            catch (Exception ex) { expectedEx = ex; }
+
+            if (expectedEx != null)
+            {
+                Assert.IsType(expectedEx.GetType(), Assert.Throws<RuleException>(() => engine.EvaluateExpression<int>(expr, input)).InnerException);
+            }
+            else
+            {
+                Assert.Equal(expectedVal, engine.EvaluateExpression<int>(expr, input));
+            }
+        }
+
+        AssertSameOutcome(() => zeroFirstArr.Where(x => 1 / x > 0).LastOrDefault(), "xs.Where(x => 1 / x > 0).LastOrDefault()", ("xs", zeroFirstArr));
+        AssertSameOutcome(() => zeroFirstList.Where(x => 1 / x > 0).LastOrDefault(), "xs.Where(x => 1 / x > 0).LastOrDefault()", ("xs", zeroFirstList));
+        AssertSameOutcome(() => zeroFirstArr.Where(x => 1 / x > 0).Last(), "xs.Where(x => 1 / x > 0).Last()", ("xs", zeroFirstArr));
+        AssertSameOutcome(() => zeroFirstList.Where(x => 1 / x > 0).Last(), "xs.Where(x => 1 / x > 0).Last()", ("xs", zeroFirstList));
+
         // List<T> subclass with custom enumerator: 1-arg First()/FirstOrDefault() use IList<T> indexer like BCL,
         // while 2-arg First(predicate) enumerates via GetEnumerator().
         var doubled = new FrameLinqTests.Doubled { 1, 2 };

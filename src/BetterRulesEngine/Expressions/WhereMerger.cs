@@ -17,7 +17,6 @@ namespace BetterRulesEngine
         private static readonly MethodInfo AnyMethod = GetPredicateMethod(nameof(Enumerable.Any));
         private static readonly MethodInfo CountMethod = GetPredicateMethod(nameof(Enumerable.Count));
         private static readonly MethodInfo FirstOrDefaultMethod = GetPredicateMethod(nameof(Enumerable.FirstOrDefault));
-        private static readonly MethodInfo LastOrDefaultMethod = GetPredicateMethod(nameof(Enumerable.LastOrDefault));
 
         private static readonly Dictionary<(string Name, Type SelectorReturn), MethodInfo> SelectorAggregates =
             typeof(Enumerable).GetMethods(BindingFlags.Public | BindingFlags.Static)
@@ -140,14 +139,13 @@ namespace BetterRulesEngine
 
             if (call.Arguments.Count == 1)
             {
-                // Do NOT fuse 1-arg First/Last/Single/SingleOrDefault: their 2-arg overloads throw
-                // "matching element" instead of "elements" / "element" on empty or multiple results.
+                // Do NOT fuse 1-arg First/Single/SingleOrDefault (different exception messages) or
+                // Last/LastOrDefault (2-arg scans IList<T>/T[] backward instead of forward).
                 switch (call.Method.Name)
                 {
                     case nameof(Enumerable.Any): return Expression.Call(AnyMethod.MakeGenericMethod(item.Type), source, condition);
                     case nameof(Enumerable.Count): return Expression.Call(CountMethod.MakeGenericMethod(item.Type), source, condition);
                     case nameof(Enumerable.FirstOrDefault): return Expression.Call(FirstOrDefaultMethod.MakeGenericMethod(item.Type), source, condition);
-                    case nameof(Enumerable.LastOrDefault): return Expression.Call(LastOrDefaultMethod.MakeGenericMethod(item.Type), source, condition);
                     default: return null;
                 }
             }
@@ -162,8 +160,6 @@ namespace BetterRulesEngine
                 case nameof(Enumerable.Count):
                 case nameof(Enumerable.First):
                 case nameof(Enumerable.FirstOrDefault):
-                case nameof(Enumerable.Last):
-                case nameof(Enumerable.LastOrDefault):
                 case nameof(Enumerable.Single):
                 case nameof(Enumerable.SingleOrDefault):
                     if (next.ReturnType != typeof(bool)) return null;

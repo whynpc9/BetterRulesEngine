@@ -798,4 +798,44 @@ public class P1TablePerformanceTests
             }
         }
     }
+
+    [Fact]
+    public void Constant_nullable_bool_and_or_outputs_preserve_three_valued_logic()
+    {
+        bool?[] vals = [null, false, true];
+        string Lit(bool? v) => v == null ? "bool?(null)" : v.Value ? "bool?(true)" : "bool?(false)";
+
+        var rows = new List<DecisionRow>();
+        var expected = new List<bool?>();
+        var idx = 0;
+        foreach (var a in vals)
+        {
+            foreach (var b in vals)
+            {
+                rows.Add(new DecisionRow($"And_{idx}", [$"{idx}"], [$"{Lit(a)} & {Lit(b)}"]));
+                expected.Add(a & b);
+                idx++;
+
+                rows.Add(new DecisionRow($"Or_{idx}", [$"{idx}"], [$"{Lit(a)} | {Lit(b)}"]));
+                expected.Add(a | b);
+                idx++;
+            }
+        }
+
+        var table = new DecisionTable
+        {
+            HitPolicy = HitPolicy.First,
+            Inputs = ["i"],
+            Outputs = ["Out"],
+            Rows = rows,
+        };
+        var engine = new RuleEngine([new Workflow { WorkflowName = "B3", DecisionTable = table }]);
+
+        for (var i = 0; i < expected.Count; i++)
+        {
+            var hit = Assert.Single(engine.EvaluateTable("B3", ("i", i)));
+            Assert.Equal(expected[i], hit.Get<bool?>("Out"));
+            Assert.Equal(expected[i], hit.Result.Output!.GetType().GetProperty("Out")!.GetValue(hit.Result.Output));
+        }
+    }
 }
