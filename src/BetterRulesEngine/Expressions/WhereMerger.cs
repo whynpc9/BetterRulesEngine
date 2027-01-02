@@ -7,14 +7,29 @@ using System.Reflection;
 namespace BetterRulesEngine
 {
     /// <summary>
-    /// Moves the condition of <c>Where</c> into the call that follows, which saves an enumerator and can be compiled as one
-    /// loop: <c>lines.Where(l => l.IsGift).Any()</c> becomes <c>lines.Any(l => l.IsGift)</c>. Results, exceptions and the
-    /// order in which conditions run stay the same.
+    /// Moves the condition of <c>Where</c> or projection of <c>Select</c> into the call that follows, which saves an
+    /// enumerator and can be compiled as one loop: <c>lines.Where(l => l.IsGift).Any()</c> becomes
+    /// <c>lines.Any(l => l.IsGift)</c> and <c>lines.Select(l => l.Position).Sum()</c> becomes
+    /// <c>lines.Sum(l => l.Position)</c>. Results, exceptions and the order in which conditions run stay the same.
     /// </summary>
     internal sealed class WhereMerger : ChainVisitor
     {
-        private static readonly MethodInfo AnyMethod = GetMethod(nameof(Enumerable.Any));
-        private static readonly MethodInfo CountMethod = GetMethod(nameof(Enumerable.Count));
+        private static readonly MethodInfo AnyMethod = GetPredicateMethod(nameof(Enumerable.Any));
+        private static readonly MethodInfo CountMethod = GetPredicateMethod(nameof(Enumerable.Count));
+        private static readonly MethodInfo FirstOrDefaultMethod = GetPredicateMethod(nameof(Enumerable.FirstOrDefault));
+
+        private static readonly Dictionary<(string Name, Type SelectorReturn), MethodInfo> SelectorAggregates =
+            typeof(Enumerable).GetMethods(BindingFlags.Public | BindingFlags.Static)
+                .Where(m => (m.Name == nameof(Enumerable.Sum) || m.Name == nameof(Enumerable.Average) ||
+                        m.Name == nameof(Enumerable.Min) || m.Name == nameof(Enumerable.Max)) &&
+                    m.IsGenericMethodDefinition && m.GetGenericArguments().Length == 1 &&
+                    m.GetParameters() is { Length: 2 } p &&
+                    p[1].ParameterType.IsGenericType && p[1].ParameterType.GetGenericTypeDefinition() == typeof(Func<,>) &&
+                    !p[1].ParameterType.GetGenericArguments()[1].IsGenericParameter)
+                .ToDictionary(m => (m.Name, m.GetParameters()[1].ParameterType.GetGenericArguments()[1]));
+
+        private static readonly MethodInfo MinGenericSelectorMethod = GetGenericSelectorMethod(nameof(Enumerable.Min));
+        private static readonly MethodInfo MaxGenericSelectorMethod = GetGenericSelectorMethod(nameof(Enumerable.Max));
         private static readonly MethodInfo ReadAsWhereMethod = typeof(WhereMerger).GetMethod(nameof(ReadAsWhere))!;
 
         private readonly IReadOnlyList<Slot> _slots;
@@ -39,10 +54,74 @@ namespace BetterRulesEngine
         protected override Expression VisitMethodCall(MethodCallExpression node)
         {
             var visited = base.VisitMethodCall(node);
-            return visited is MethodCallExpression call ? Merge(call) ?? call : visited;
+            if (!(visited is MethodCallExpression call)) return visited;
+            if (MergeSelect(call) is { } fromSelect)
+            {
+                return fromSelect is MethodCallExpression merged ? MergeWhere(merged) ?? merged : fromSelect;
+            }
+
+            return MergeWhere(call) ?? call;
         }
 
-        private Expression? Merge(MethodCallExpression call)
+        private static Expression? MergeSelect(MethodCallExpression call)
+        {
+            if (call.Method.DeclaringType != typeof(Enumerable) || call.Arguments.Count != 1) return null;
+            var name = call.Method.Name;
+            if (name != nameof(Enumerable.Sum) && name != nameof(Enumerable.Min) &&
+                name != nameof(Enumerable.Max) && name != nameof(Enumerable.Average))
+            {
+                return null;
+            }
+
+            if (!(call.Arguments[0] is MethodCallExpression { Method: { Name: nameof(Enumerable.Select) } } select) ||
+                select.Method.DeclaringType != typeof(Enumerable) || select.Arguments.Count != 2 ||
+                !(AsLambda(select.Arguments[1]) is { } selector))
+            {
+                return null;
+            }
+
+            var selectTypes = select.Method.GetGenericArguments();
+            if (selectTypes.Length != 2 || selectTypes[0] != selector.Parameters[0].Type || selectTypes[1] != selector.ReturnType)
+            {
+                return null;
+            }
+
+            var callSourceType = call.Method.GetParameters()[0].ParameterType;
+            if (!callSourceType.IsGenericType || callSourceType.GetGenericArguments()[0] != selector.ReturnType)
+            {
+                return null;
+            }
+
+            MethodInfo targetMethod;
+            if (SelectorAggregates.TryGetValue((name, selector.ReturnType), out var typed))
+            {
+                targetMethod = typed.MakeGenericMethod(selector.Parameters[0].Type);
+            }
+            else if (name == nameof(Enumerable.Min))
+            {
+                targetMethod = MinGenericSelectorMethod.MakeGenericMethod(selector.Parameters[0].Type, selector.ReturnType);
+            }
+            else if (name == nameof(Enumerable.Max))
+            {
+                targetMethod = MaxGenericSelectorMethod.MakeGenericMethod(selector.Parameters[0].Type, selector.ReturnType);
+            }
+            else
+            {
+                return null;
+            }
+
+            var source = select.Arguments[0];
+            // Keep Enumerable.Where unwrapped so MergeWhere can immediately fuse Where(p).Select(s).Sum().
+            if (!(source is MethodCallExpression { Method: { Name: nameof(Enumerable.Where) } } where &&
+                where.Method.DeclaringType == typeof(Enumerable)))
+            {
+                source = WrapReadAsWhere(source, selector.Parameters[0].Type);
+            }
+
+            return Expression.Call(targetMethod, source, selector);
+        }
+
+        private Expression? MergeWhere(MethodCallExpression call)
         {
             if (call.Method.DeclaringType != typeof(Enumerable) || call.Arguments.Count == 0 || call.Arguments.Count > 2 ||
                 !(call.Arguments[0] is MethodCallExpression { Method: { Name: nameof(Enumerable.Where) } } where) ||
@@ -56,18 +135,17 @@ namespace BetterRulesEngine
             var types = call.Method.GetGenericArguments();
             if (types.Length != 1 || types[0] != item.Type) return null;
 
-            var source = where.Arguments[0];
-            if (!source.Type.IsArray && !(source is MethodCallExpression { Method: { Name: nameof(ReadAsWhere) } } read && read.Method.DeclaringType == typeof(WhereMerger)))
-            {
-                source = Expression.Call(ReadAsWhereMethod.MakeGenericMethod(item.Type), source);
-            }
+            var source = WrapReadAsWhere(where.Arguments[0], item.Type);
 
             if (call.Arguments.Count == 1)
             {
+                // Do NOT fuse 1-arg First/Single/SingleOrDefault (different exception messages) or
+                // Last/LastOrDefault (2-arg scans IList<T>/T[] backward instead of forward).
                 switch (call.Method.Name)
                 {
                     case nameof(Enumerable.Any): return Expression.Call(AnyMethod.MakeGenericMethod(item.Type), source, condition);
                     case nameof(Enumerable.Count): return Expression.Call(CountMethod.MakeGenericMethod(item.Type), source, condition);
+                    case nameof(Enumerable.FirstOrDefault): return Expression.Call(FirstOrDefaultMethod.MakeGenericMethod(item.Type), source, condition);
                     default: return null;
                 }
             }
@@ -80,9 +158,15 @@ namespace BetterRulesEngine
                 case nameof(Enumerable.Where):
                 case nameof(Enumerable.Any):
                 case nameof(Enumerable.Count):
+                case nameof(Enumerable.First):
+                case nameof(Enumerable.FirstOrDefault):
+                case nameof(Enumerable.Single):
+                case nameof(Enumerable.SingleOrDefault):
+                    if (next.ReturnType != typeof(bool)) return null;
                     body = Expression.AndAlso(condition.Body, second);
                     break;
                 case nameof(Enumerable.All):
+                    if (next.ReturnType != typeof(bool)) return null;
                     body = Expression.OrElse(Expression.Not(condition.Body), second);
                     break;
                 case nameof(Enumerable.Sum):
@@ -95,6 +179,12 @@ namespace BetterRulesEngine
 
             return Expression.Call(call.Method, source, Expression.Lambda(next.Type, body, item));
         }
+
+        private static Expression WrapReadAsWhere(Expression source, Type itemType) =>
+            !source.Type.IsArray &&
+            !(source is MethodCallExpression { Method: { Name: nameof(ReadAsWhere) } } read && read.Method.DeclaringType == typeof(WhereMerger))
+                ? Expression.Call(ReadAsWhereMethod.MakeGenericMethod(itemType), source)
+                : source;
 
         /// <summary>
         /// A lambda that needs more than one variable of the lambdas around it is slower than two that need one each. And a
@@ -112,15 +202,22 @@ namespace BetterRulesEngine
         }
 
         /// <summary>
-        /// Where reads a list of a derived class as the list it is, but other methods use the enumerator that class may define.
+        /// Where and Select read a list of a derived class as the list it is, but other methods use the enumerator that class may define.
         /// </summary>
         public static IEnumerable<T> ReadAsWhere<T>(IEnumerable<T> source) =>
             source is List<T> && source.GetType() != typeof(List<T>) ? source.Where(_ => true) : source;
 
         private static LambdaExpression? AsLambda(Expression node) => node is LambdaExpression { Parameters: { Count: 1 } } lambda ? lambda : null;
 
-        private static MethodInfo GetMethod(string name) => typeof(Enumerable).GetMethods(BindingFlags.Public | BindingFlags.Static)
-            .Single(m => m.Name == name && m.GetParameters().Length == 2);
+        private static MethodInfo GetPredicateMethod(string name) => typeof(Enumerable).GetMethods(BindingFlags.Public | BindingFlags.Static)
+            .Single(m => m.Name == name && m.IsGenericMethodDefinition && m.GetGenericArguments().Length == 1 &&
+                m.GetParameters() is { Length: 2 } p &&
+                p[1].ParameterType.IsGenericType && p[1].ParameterType.GetGenericTypeDefinition() == typeof(Func<,>));
+
+        private static MethodInfo GetGenericSelectorMethod(string name) => typeof(Enumerable).GetMethods(BindingFlags.Public | BindingFlags.Static)
+            .Single(m => m.Name == name && m.IsGenericMethodDefinition && m.GetGenericArguments().Length == 2 &&
+                m.GetParameters() is { Length: 2 } p &&
+                p[1].ParameterType.IsGenericType && p[1].ParameterType.GetGenericTypeDefinition() == typeof(Func<,>));
 
         private sealed class Replacer : ChainVisitor
         {

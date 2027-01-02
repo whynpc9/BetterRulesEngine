@@ -66,7 +66,7 @@ namespace BetterRulesEngine
         }
 
         /// <summary>Evaluates a constant expression tree directly without compiling a DynamicMethod. Returns false if unsupported.</summary>
-        private static bool TryEvaluateConstant(Expression node, out object? value)
+        internal static bool TryEvaluateConstant(Expression node, out object? value)
         {
             switch (node)
             {
@@ -661,6 +661,16 @@ namespace BetterRulesEngine
                 return true;
             }
 
+            if (binary.Type == typeof(bool?) &&
+                (binary.NodeType == ExpressionType.And || binary.NodeType == ExpressionType.Or) &&
+                (left == null || left is bool) && (right == null || right is bool))
+            {
+                var lb = (bool?)left;
+                var rb = (bool?)right;
+                value = binary.NodeType == ExpressionType.And ? lb & rb : lb | rb;
+                return true;
+            }
+
             if (left == null || right == null)
             {
                 if (binary.IsLiftedToNull)
@@ -882,99 +892,211 @@ namespace BetterRulesEngine
         public static bool IsUnnamed(object? value) =>
             value is Enum && !Enum.IsDefined(value.GetType(), value) && !value.GetType().IsDefined(typeof(FlagsAttribute), false);
 
+        /// <summary>Whether <see cref="Around"/> supports values of <paramref name="type"/>.</summary>
+        public static bool IsSupported(Type type) =>
+            type == typeof(bool) || type == typeof(string) || type.IsEnum || GetRange(type) != null ||
+            type == typeof(decimal) || type == typeof(double) || type == typeof(float) ||
+            type == typeof(DateTime) || type == typeof(DateTimeOffset) || type == typeof(TimeSpan);
+
         /// <summary>
         /// The given values, one between each two neighbours, and one on either side, in order. A condition that compares a
         /// column with these values only has the same outcome for all others in between. Returns null for unknown types.
         /// </summary>
         public static List<object>? Around(Type type, IReadOnlyCollection<object> values)
         {
-            if (type == typeof(bool)) return new List<object> { true, false };
+            if (type == typeof(bool)) return new List<object>(2) { true, false };
             if (type == typeof(string)) return AroundText(values);
             if (type.IsEnum)
             {
-                return Around(Enum.GetUnderlyingType(type), values.Concat(Enum.GetValues(type).Cast<object>()).ToList())?
-                    .Select(v => Enum.ToObject(type, v)).ToList();
+                var enumValues = Enum.GetValues(type);
+                var combined = new List<object>(values.Count + enumValues.Length);
+                foreach (var v in values) combined.Add(v);
+                foreach (var v in enumValues) combined.Add(v!);
+                var underlying = Around(Enum.GetUnderlyingType(type), combined);
+                if (underlying == null) return null;
+                var enumResult = new List<object>(underlying.Count);
+                for (var i = 0; i < underlying.Count; i++) enumResult.Add(Enum.ToObject(type, underlying[i]));
+                return enumResult;
             }
 
             if (GetRange(type) is { } range)
             {
-                return AroundNumbers(values.SelectMany(ToWholeNumbers), range.Min, range.Max, true)
-                    .Select(v => Convert.ChangeType(v, type, null)).ToList();
+                var raw = new List<decimal>(values.Count);
+                foreach (var v in values) AddWholeNumbers(v, raw, range.Min, range.Max);
+                var nums = AroundSortedNumbers(raw, range.Min, range.Max, true);
+                var code = Type.GetTypeCode(type);
+                var result = new List<object>(nums.Count);
+                for (var i = 0; i < nums.Count; i++) result.Add(BoxWholeNumber(nums[i], code));
+                return result;
             }
 
-            if (type == typeof(decimal)) return AroundNumbers(values.Select(v => (decimal)v), decimal.MinValue, decimal.MaxValue, false).Cast<object>().ToList();
+            if (type == typeof(decimal))
+            {
+                var raw = new List<decimal>(values.Count);
+                foreach (var v in values) raw.Add((decimal)v);
+                var nums = AroundSortedNumbers(raw, decimal.MinValue, decimal.MaxValue, false);
+                var result = new List<object>(nums.Count);
+                for (var i = 0; i < nums.Count; i++) result.Add(nums[i]);
+                return result;
+            }
+
             if (type == typeof(double)) return AroundDoubles(values, v => v, double.MaxValue);
-            if (type == typeof(float)) return AroundDoubles(values, v => (float)v, float.MaxValue)?.Select(v => (object)(float)(double)v).ToList();
-            if (type == typeof(DateTime)) return AroundTicks(values.Select(v => ((DateTime)v).Ticks), t => new DateTime(t));
-            if (type == typeof(DateTimeOffset)) return AroundTicks(values.Select(v => ((DateTimeOffset)v).UtcTicks), t => new DateTimeOffset(t, TimeSpan.Zero));
-            if (type == typeof(TimeSpan)) return AroundNumbers(values.Select(v => (decimal)((TimeSpan)v).Ticks), long.MinValue, long.MaxValue, true).Select(v => (object)new TimeSpan((long)v)).ToList();
+            if (type == typeof(float))
+            {
+                var doubles = AroundDoubles(values, v => (float)v, float.MaxValue);
+                if (doubles == null) return null;
+                var result = new List<object>(doubles.Count);
+                for (var i = 0; i < doubles.Count; i++) result.Add((float)(double)doubles[i]);
+                return result;
+            }
+
+            if (type == typeof(DateTime))
+            {
+                var raw = new List<decimal>(values.Count);
+                foreach (var v in values) raw.Add(((DateTime)v).Ticks);
+                var nums = AroundSortedNumbers(raw, DateTime.MinValue.Ticks, DateTime.MaxValue.Ticks, true);
+                var result = new List<object>(nums.Count);
+                for (var i = 0; i < nums.Count; i++) result.Add(new DateTime((long)nums[i]));
+                return result;
+            }
+
+            if (type == typeof(DateTimeOffset))
+            {
+                var raw = new List<decimal>(values.Count);
+                foreach (var v in values) raw.Add(((DateTimeOffset)v).UtcTicks);
+                var nums = AroundSortedNumbers(raw, DateTime.MinValue.Ticks, DateTime.MaxValue.Ticks, true);
+                var result = new List<object>(nums.Count);
+                for (var i = 0; i < nums.Count; i++) result.Add(new DateTimeOffset((long)nums[i], TimeSpan.Zero));
+                return result;
+            }
+
+            if (type == typeof(TimeSpan))
+            {
+                var raw = new List<decimal>(values.Count);
+                foreach (var v in values) raw.Add(((TimeSpan)v).Ticks);
+                var nums = AroundSortedNumbers(raw, long.MinValue, long.MaxValue, true);
+                var result = new List<object>(nums.Count);
+                for (var i = 0; i < nums.Count; i++) result.Add(new TimeSpan((long)nums[i]));
+                return result;
+            }
+
             return null;
         }
 
-        /// <summary>1.5 becomes 1 and 2, as a comparison of whole numbers with it changes between those.</summary>
-        private static IEnumerable<decimal> ToWholeNumbers(object value)
+        private static object BoxWholeNumber(decimal value, TypeCode code)
         {
+            switch (code)
+            {
+                case TypeCode.SByte: return (sbyte)value;
+                case TypeCode.Byte: return (byte)value;
+                case TypeCode.Int16: return (short)value;
+                case TypeCode.UInt16: return (ushort)value;
+                case TypeCode.Int32: return (int)value;
+                case TypeCode.UInt32: return (uint)value;
+                case TypeCode.Int64: return (long)value;
+                case TypeCode.UInt64: return (ulong)value;
+                default: throw new InvalidCastException();
+            }
+        }
+
+        /// <summary>1.5 becomes 1 and 2, as a comparison of whole numbers with it changes between those.</summary>
+        private static void AddWholeNumbers(object value, List<decimal> target, decimal min, decimal max)
+        {
+            decimal floor;
+            decimal ceiling;
             if (value is double || value is float)
             {
                 var number = Convert.ToDouble(value, null);
                 // Beyond this, or if it is not a number, the outcome is the same for the whole numbers that it is compared with.
-                return Math.Abs(number) <= 1L << 53 ? new[] { (decimal)Math.Floor(number), (decimal)Math.Ceiling(number) } : Array.Empty<decimal>();
+                if (!(Math.Abs(number) <= 1L << 53)) return;
+                floor = (decimal)Math.Floor(number);
+                ceiling = (decimal)Math.Ceiling(number);
+            }
+            else
+            {
+                var exact = Convert.ToDecimal(value, null);
+                floor = Math.Floor(exact);
+                ceiling = Math.Ceiling(exact);
             }
 
-            var exact = Convert.ToDecimal(value, null);
-            return new[] { Math.Floor(exact), Math.Ceiling(exact) };
+            if (floor >= min && floor <= max) target.Add(floor);
+            if (ceiling != floor && ceiling >= min && ceiling <= max) target.Add(ceiling);
         }
 
-        private static List<decimal> AroundNumbers(IEnumerable<decimal> values, decimal min, decimal max, bool isWhole)
+        private static List<decimal> AroundSortedNumbers(List<decimal> raw, decimal min, decimal max, bool isWhole)
         {
-            var points = values.Where(v => v >= min && v <= max).Distinct().OrderBy(v => v).ToList();
-            var result = new List<decimal>();
-            if (points.Count == 0)
+            var pointsCount = 0;
+            for (var i = 0; i < raw.Count; i++)
             {
-                result.Add(Math.Max(min, Math.Min(0, max)));
-                return result;
+                var v = raw[i];
+                if (v >= min && v <= max) raw[pointsCount++] = v;
             }
 
-            if (points[0] > min) result.Add(points[0] >= min + 1 ? points[0] - 1 : min);
-            for (var i = 0; i < points.Count; i++)
+            if (pointsCount == 0)
+            {
+                return new List<decimal>(1) { Math.Max(min, Math.Min(0, max)) };
+            }
+
+            raw.Sort(0, pointsCount, Comparer<decimal>.Default);
+
+            // Deduplicate in-place.
+            var uniqueCount = 1;
+            for (var i = 1; i < pointsCount; i++)
+            {
+                if (raw[i] != raw[uniqueCount - 1]) raw[uniqueCount++] = raw[i];
+            }
+
+            var result = new List<decimal>(uniqueCount * 2 + 2);
+            if (raw[0] > min) result.Add(raw[0] >= min + 1 ? raw[0] - 1 : min);
+            for (var i = 0; i < uniqueCount; i++)
             {
                 if (i > 0)
                 {
-                    var middle = points[i - 1] / 2 + points[i] / 2;
+                    var middle = raw[i - 1] / 2 + raw[i] / 2;
                     if (isWhole) middle = Math.Floor(middle);
-                    if (middle > points[i - 1] && middle < points[i]) result.Add(middle);
+                    if (middle > raw[i - 1] && middle < raw[i]) result.Add(middle);
                 }
 
-                result.Add(points[i]);
+                result.Add(raw[i]);
             }
 
-            if (points[points.Count - 1] < max) result.Add(points[points.Count - 1] <= max - 1 ? points[points.Count - 1] + 1 : max);
+            if (raw[uniqueCount - 1] < max) result.Add(raw[uniqueCount - 1] <= max - 1 ? raw[uniqueCount - 1] + 1 : max);
             return result;
         }
 
-        private static List<object> AroundTicks(IEnumerable<long> ticks, Func<long, object> create) =>
-            AroundNumbers(ticks.Select(t => (decimal)t), DateTime.MinValue.Ticks, DateTime.MaxValue.Ticks, true).Select(v => create((long)v)).ToList();
-
         private static List<object>? AroundDoubles(IReadOnlyCollection<object> values, Func<double, double> convert, double max)
         {
-            var points = values.Select(v => Convert.ToDouble(v, null)).Distinct().OrderBy(v => v).ToList();
-            if (points.Any(p => double.IsNaN(p) || double.IsInfinity(p))) return null;
-            if (points.Count == 0) return new List<object> { 0d };
-            var result = new List<object>();
-            var below = Round(points[0] - Math.Max(1, Math.Abs(points[0])));
-            result.Add(below < points[0] ? below : double.NegativeInfinity);
-            for (var i = 0; i < points.Count; i++)
+            var raw = new List<double>(values.Count);
+            foreach (var v in values)
+            {
+                var d = Convert.ToDouble(v, null);
+                if (double.IsNaN(d) || double.IsInfinity(d)) return null;
+                raw.Add(d);
+            }
+
+            if (raw.Count == 0) return new List<object>(1) { 0d };
+            raw.Sort();
+            var uniqueCount = 1;
+            for (var i = 1; i < raw.Count; i++)
+            {
+                if (raw[i] != raw[uniqueCount - 1]) raw[uniqueCount++] = raw[i];
+            }
+
+            var result = new List<object>(uniqueCount * 2 + 2);
+            var below = Round(raw[0] - Math.Max(1, Math.Abs(raw[0])));
+            result.Add(below < raw[0] ? below : double.NegativeInfinity);
+            for (var i = 0; i < uniqueCount; i++)
             {
                 if (i > 0)
                 {
-                    var middle = Round(points[i - 1] / 2 + points[i] / 2);
-                    if (middle > points[i - 1] && middle < points[i]) result.Add(middle);
+                    var middle = Round(raw[i - 1] / 2 + raw[i] / 2);
+                    if (middle > raw[i - 1] && middle < raw[i]) result.Add(middle);
                 }
 
-                if (Round(points[i]) == points[i]) result.Add(points[i]);
+                if (Round(raw[i]) == raw[i]) result.Add(raw[i]);
             }
 
-            var last = points[points.Count - 1];
+            var last = raw[uniqueCount - 1];
             var above = Round(last + Math.Max(1, Math.Abs(last)));
             result.Add(above > last ? above : double.PositiveInfinity);
             return result;
@@ -985,9 +1107,15 @@ namespace BetterRulesEngine
 
         private static List<object> AroundText(IReadOnlyCollection<object> values)
         {
-            var result = values.Distinct().ToList();
+            var seen = new HashSet<object>();
+            var result = new List<object>(values.Count + 1);
+            foreach (var v in values)
+            {
+                if (seen.Add(v)) result.Add(v);
+            }
+
             var other = "other";
-            while (result.Contains(other)) other += "_";
+            while (seen.Contains(other)) other += "_";
             result.Add(other);
             return result;
         }
