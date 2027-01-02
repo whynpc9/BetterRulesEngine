@@ -504,4 +504,55 @@ public class P2ExpressionPerformanceTests
         Assert.True(engine.EvaluateExpression<bool>(chain2500.Replace("_", "x"), ("x", 2599)));
 #endif
     }
+
+    public sealed class ThrowingDynamicClassProbe : System.Linq.Dynamic.Core.DynamicClass
+    {
+        public int ValueCalls { get; private set; }
+
+        public int Value
+        {
+            get
+            {
+                ValueCalls++;
+                throw new InvalidOperationException("DynamicClass getter side effect");
+            }
+        }
+    }
+
+    [Fact]
+    public void ConditionCache_treats_user_DynamicClass_subclass_as_impure_so_ExplainTable_runs_getter_once()
+    {
+        var table = new DecisionTable
+        {
+            Inputs = ["probe"],
+            Rows = [new("R1", ["_.Value > 0"], []), new("R2", [""], [])],
+        };
+        var engine = new RuleEngine([new Workflow { WorkflowName = "T", DecisionTable = table }]);
+        var probe = new ThrowingDynamicClassProbe();
+
+        var explained = engine.ExplainTable("T", ("probe", probe));
+
+        Assert.Equal(1, probe.ValueCalls);
+        Assert.Equal([MatchStatus.Faulted, MatchStatus.NotEvaluated], explained.Select(r => r.Status));
+        Assert.IsType<InvalidOperationException>(explained[0].Cells[0].Error?.InnerException);
+        Assert.NotNull(explained[0].Cells[0].Error?.Failure);
+
+        // Generated ExpandoObject and RowSchema types still work and remain explained on pure faults.
+        dynamic expando = new ExpandoObject();
+        expando.Name = "ok";
+        var expTable = new DecisionTable
+        {
+            Inputs = ["row.Name"],
+            Rows = [new("R1", ["_.Length == 2"], [])],
+        };
+        var expEngine = new RuleEngine([new Workflow { WorkflowName = "E", DecisionTable = expTable }]);
+        var expExplained = expEngine.ExplainTable("E", ("row", (object)expando));
+        Assert.Equal(MatchStatus.Matched, expExplained[0].Status);
+
+        var schema = new RowSchema(("Name", typeof(string)));
+        var nullRow = schema.Input("row", new Dictionary<string, object> { ["Name"] = null });
+        var rowExplained = expEngine.ExplainTable("E", nullRow);
+        Assert.Equal(MatchStatus.Faulted, rowExplained[0].Status);
+        Assert.NotNull(rowExplained[0].Cells[0].Error?.Failure);
+    }
 }

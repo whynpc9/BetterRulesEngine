@@ -3,7 +3,6 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
-using System.Linq.Dynamic.Core;
 using System.Linq.Expressions;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -173,8 +172,7 @@ namespace BetterRulesEngine
                 }
             }
 
-            if (typeof(DynamicClass).IsAssignableFrom(declaring) ||
-                (declaring.IsSealed && declaring.Assembly.IsDynamic))
+            if (DynamicObjectBinder.IsGeneratedType(declaring))
             {
                 return true;
             }
