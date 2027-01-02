@@ -771,13 +771,23 @@ public class P1ExecutionPerformanceTests
 
         // Standard List<LineItem> vs CountingLineItemList on the SAME Basket.Items RuleSet:
         // subclass runs uncached across all 5 rules while standard List<LineItem> keeps full CSE rewriting.
+        // Uses Count(predicate) (which goes through FrameLinq exact-type dispatch on both net48 and .NET 8+/10+,
+        // unlike .NET Framework 4.8's Enumerable.Sum(selector) whose internal Select checks `source is List<T>`).
         var itemsSet = new RuleSet(
-            Enumerable.Range(1, 5).Select(i => new Rule("R" + i, $"b.Items.Sum(x => x.Price) >= {i * 10}m")).ToList());
-        var countingItems = new CountingLineItemList([new LineItem { Price = 30m }]);
+            Enumerable.Range(1, 5).Select(i => new Rule("R" + i, $"b.Items.Count(x => x.Price >= 10m) >= {i}")).ToList());
+        var countingItems = new CountingLineItemList(
+        [
+            new LineItem { Price = 10m },
+            new LineItem { Price = 20m },
+            new LineItem { Price = 30m },
+        ]);
         var subRes = itemsSet.Evaluate(("b", new Basket { Items = countingItems })).ThrowIfErrors();
         Assert.Equal(3, subRes.Passed.Count());
         Assert.Equal(5, countingItems.EnumerationCount);
         Assert.Equal(5, GetCseRewrittenCount(itemsSet));
+
+        var stdItemsRes = itemsSet.Evaluate(("b", new Basket { Items = new List<LineItem>(countingItems) })).ThrowIfErrors();
+        Assert.Equal(3, stdItemsRes.Passed.Count());
     }
 
     [Fact]
