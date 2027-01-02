@@ -243,7 +243,7 @@ namespace BetterRulesEngine
                 }
             }
 
-            return new TableMap(tableCount, table.CaseSensitive, allExactFound, ordinals, expectedColumns, expectedNames, allColumns, allColumnNames);
+            return new TableMap(tableCount, table.CaseSensitive, table.Locale, allExactFound, ordinals, expectedColumns, expectedNames, allColumns, allColumnNames);
         }
 
         private static object Convert(Column column, object value)
@@ -294,6 +294,7 @@ namespace BetterRulesEngine
         {
             public readonly int TableColumnCount;
             public readonly bool CaseSensitive;
+            public readonly CultureInfo Locale;
             public readonly bool AllExactFound;
             public readonly int[] Ordinals;
             public readonly DataColumn?[] ExpectedColumns;
@@ -301,11 +302,12 @@ namespace BetterRulesEngine
             public readonly DataColumn[]? AllColumns;
             public readonly string[]? AllColumnNames;
 
-            public TableMap(int tableColumnCount, bool caseSensitive, bool allExactFound, int[] ordinals,
+            public TableMap(int tableColumnCount, bool caseSensitive, CultureInfo locale, bool allExactFound, int[] ordinals,
                 DataColumn?[] expectedColumns, string?[] expectedNames, DataColumn[]? allColumns, string[]? allColumnNames)
             {
                 TableColumnCount = tableColumnCount;
                 CaseSensitive = caseSensitive;
+                Locale = locale;
                 AllExactFound = allExactFound;
                 Ordinals = ordinals;
                 ExpectedColumns = expectedColumns;
@@ -317,6 +319,8 @@ namespace BetterRulesEngine
             public bool IsValid(DataTable table, DataColumnCollection tableColumns)
             {
                 if (tableColumns.Count != TableColumnCount || table.CaseSensitive != CaseSensitive) return false;
+                var locale = table.Locale;
+                if (!ReferenceEquals(locale, Locale) && !Equals(locale, Locale)) return false;
                 if (AllExactFound)
                 {
                     var ordinals = Ordinals;

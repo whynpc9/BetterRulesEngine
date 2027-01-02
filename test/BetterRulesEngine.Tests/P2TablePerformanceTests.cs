@@ -1,5 +1,6 @@
 using System.Data;
 using System.Dynamic;
+using System.Globalization;
 
 namespace BetterRulesEngine.Tests;
 
@@ -98,6 +99,32 @@ public class P2TablePerformanceTests
         ciTable.Columns["other"].ColumnName = "Code";
         var checkNew = new RuleSet([new Rule("R", "r.Code == \"OK\" && r.Count == 7")]);
         Assert.True(checkNew.Evaluate(schema.Input("r", ciRow)).AllPassed);
+    }
+
+    [Fact]
+    public void RowSchema_DataRow_cache_invalidates_when_DataTable_Locale_changes()
+    {
+        var table = new DataTable { Locale = CultureInfo.GetCultureInfo("en-US") };
+        table.Columns.Add("i", typeof(int));
+        var row = table.Rows.Add(42);
+
+        // Optional column: resolves "i" under en-US, becomes missing (null) under tr-TR where "I" != "i".
+        var optionalSchema = new RowSchema(("I", typeof(int?)));
+        var checkPresent = new RuleSet([new Rule("R", "r.I == 42")]);
+        var checkMissing = new RuleSet([new Rule("R", "r.I == null")]);
+
+        Assert.True(checkPresent.Evaluate(optionalSchema.Input("r", row)).AllPassed);
+        table.Locale = CultureInfo.GetCultureInfo("tr-TR");
+        Assert.True(checkMissing.Evaluate(optionalSchema.Input("r", row)).AllPassed);
+        table.Locale = CultureInfo.GetCultureInfo("en-US");
+        Assert.True(checkPresent.Evaluate(optionalSchema.Input("r", row)).AllPassed);
+
+        // Required column: resolves under en-US, throws missing column under tr-TR.
+        var requiredSchema = new RowSchema(("I", typeof(int)));
+        Assert.True(checkPresent.Evaluate(requiredSchema.Input("r", row)).AllPassed);
+        table.Locale = CultureInfo.GetCultureInfo("tr-TR");
+        var err = Assert.Throws<ArgumentException>(() => requiredSchema.Input("r", row));
+        Assert.Contains("Column `I` has no value", err.Message);
     }
 
     [Fact]

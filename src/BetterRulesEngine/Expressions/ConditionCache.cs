@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Linq.Dynamic.Core;
 using System.Linq.Expressions;
@@ -60,11 +61,11 @@ namespace BetterRulesEngine
                     return true;
                 case UnaryExpression u:
                     if (u.NodeType == ExpressionType.Throw || FrameLambda.FreeVariables.IsAssignment(u.NodeType)) return false;
-                    if (u.Method != null && !IsPureOperatorType(u.Method.DeclaringType)) return false;
+                    if (u.Method != null && !IsPureOperatorMethod(u.Method)) return false;
                     return IsPureExpression(u.Operand);
                 case BinaryExpression b:
                     if (b.Conversion != null || FrameLambda.FreeVariables.IsAssignment(b.NodeType)) return false;
-                    if (b.Method != null && !IsPureOperatorType(b.Method.DeclaringType)) return false;
+                    if (b.Method != null && !IsPureOperatorMethod(b.Method)) return false;
                     return IsPureExpression(b.Left) && IsPureExpression(b.Right);
                 case ConditionalExpression c:
                     return IsPureExpression(c.Test) && IsPureExpression(c.IfTrue) && IsPureExpression(c.IfFalse);
@@ -180,8 +181,9 @@ namespace BetterRulesEngine
             var method = call.Method;
             var declaring = method.DeclaringType;
             if (declaring == null) return false;
-            if (declaring == typeof(string) || declaring == typeof(Math) || declaring == typeof(ExpressionUtils)) return true;
-            if (declaring == typeof(decimal)) return true;
+            if (declaring == typeof(string) || declaring == typeof(ExpressionUtils)) return IsPureStringMethod(method);
+            if (declaring == typeof(Math)) return IsPureMathMethod(method);
+            if (declaring == typeof(decimal)) return IsPureDecimalMethod(method);
             if (declaring == typeof(Enumerable) && method.Name == nameof(Enumerable.Contains) &&
                 method.IsGenericMethod &&
                 call.Arguments.Count == 2 && call.Arguments[0] is NewArrayExpression)
@@ -192,6 +194,79 @@ namespace BetterRulesEngine
             }
 
             return false;
+        }
+
+        private static bool IsPureOperatorMethod(MethodInfo method)
+        {
+            var declaring = method.DeclaringType;
+            if (!IsPureOperatorType(declaring)) return false;
+            if (declaring == typeof(string)) return IsPureStringMethod(method);
+            var parameters = method.GetParameters();
+            for (var i = 0; i < parameters.Length; i++)
+            {
+                var type = parameters[i].ParameterType;
+                if (type.IsByRef || !IsPureOperatorType(Nullable.GetUnderlyingType(type) ?? type))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool IsPureStringMethod(MethodInfo method)
+        {
+            if (method.ReturnType == typeof(void) || method.Name == nameof(string.Intern)) return false;
+            var parameters = method.GetParameters();
+            for (var i = 0; i < parameters.Length; i++)
+            {
+                var type = parameters[i].ParameterType;
+                if (type.IsByRef) return false;
+                if (type != typeof(string) && type != typeof(string[]) &&
+                    type != typeof(char) && type != typeof(char[]) &&
+                    type != typeof(int) && type != typeof(bool) &&
+                    type != typeof(StringComparison) && type != typeof(StringSplitOptions) &&
+                    type != typeof(CultureInfo))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool IsPureMathMethod(MethodInfo method)
+        {
+            if (method.ReturnType == typeof(void)) return false;
+            var parameters = method.GetParameters();
+            for (var i = 0; i < parameters.Length; i++)
+            {
+                var type = parameters[i].ParameterType;
+                if (type.IsByRef) return false;
+                if (!type.IsPrimitive && type != typeof(decimal) && type != typeof(MidpointRounding))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool IsPureDecimalMethod(MethodInfo method)
+        {
+            if (method.ReturnType == typeof(void)) return false;
+            var parameters = method.GetParameters();
+            for (var i = 0; i < parameters.Length; i++)
+            {
+                var type = parameters[i].ParameterType;
+                if (type.IsByRef) return false;
+                if (!type.IsPrimitive && type != typeof(decimal) && type != typeof(string) && type != typeof(MidpointRounding))
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         private sealed class Entry

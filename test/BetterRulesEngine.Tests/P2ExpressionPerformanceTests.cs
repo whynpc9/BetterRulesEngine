@@ -414,4 +414,36 @@ public class P2ExpressionPerformanceTests
         Assert.Contains("x", refs["R4"].Inputs);
         Assert.Contains("order", refs["R4"].Inputs);
     }
+
+    public sealed class ThrowingToStringProbe
+    {
+        public int ToStringCalls { get; private set; }
+
+        public override string ToString()
+        {
+            ToStringCalls++;
+            throw new InvalidOperationException("ToString side effect");
+        }
+    }
+
+    [Theory]
+    [InlineData("string.Concat(_) == \"x\"")]
+    [InlineData("\"prefix\" + _ == \"x\"")]
+    [InlineData("string.Format(\"{0}\", _) == \"x\"")]
+    public void ConditionCache_treats_string_object_overloads_as_impure_so_ExplainTable_runs_ToString_once(string cell)
+    {
+        var table = new DecisionTable
+        {
+            Inputs = ["probe"],
+            Rows = [new("R1", [cell], []), new("R2", [""], [])],
+        };
+        var engine = new RuleEngine([new Workflow { WorkflowName = "T", DecisionTable = table }]);
+        var probe = new ThrowingToStringProbe();
+
+        var explained = engine.ExplainTable("T", ("probe", probe));
+
+        Assert.Equal(1, probe.ToStringCalls);
+        Assert.Equal([MatchStatus.Faulted, MatchStatus.NotEvaluated], explained.Select(r => r.Status));
+        Assert.IsType<InvalidOperationException>(explained[0].Cells[0].Error?.InnerException);
+    }
 }
