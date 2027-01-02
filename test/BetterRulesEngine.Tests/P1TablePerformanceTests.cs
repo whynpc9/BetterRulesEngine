@@ -966,4 +966,104 @@ public class P1TablePerformanceTests
         var inner = Assert.IsAssignableFrom<RuleException>(Assert.Single(agg.InnerExceptions));
         Assert.IsType<InvalidOperationException>(inner.InnerException);
     }
+
+    public sealed class OneShotColumnProbe
+    {
+        public int FilterCalls;
+        public int ValueCalls;
+        public int ExtraCalls;
+        public int Complex { get; set; } = 7;
+
+        public int Filter => ++FilterCalls == 1 ? 5 : throw new InvalidOperationException("earlier column re-read");
+        public int Value => ++ValueCalls == 1 ? throw new InvalidOperationException("later column boom") : throw new InvalidOperationException("failed column re-read");
+        public int Extra => ++ExtraCalls == 1 ? 10 : throw new InvalidOperationException("trailing column re-read");
+    }
+
+    [Fact]
+    public void Column_fault_on_wildcard_row_does_not_reread_earlier_indexed_columns()
+    {
+        // 1. Two-column table (narrow <=64 and wide >64): col 0 succeeds once (throws if re-read),
+        //    col 1 throws -> Row 0 (wildcard on col 1) must hit without re-reading col 0!
+        foreach (var padRows in new[] { 0, 80 })
+        {
+            var rows = new List<DecisionRow>
+            {
+                new("Wild", ["5", ""], ["\"WildHit\""]),
+                new("Need", ["5", "5"], ["\"NeedHit\""]),
+            };
+            for (var i = 0; i < padRows; i++) rows.Add(new DecisionRow($"Pad{i}", [$"{i + 100}", "5"], [$"\"P{i}\""]));
+
+            var table = new DecisionTable
+            {
+                HitPolicy = HitPolicy.First,
+                Inputs = ["probe.Filter", "probe.Value"],
+                Outputs = ["Tag"],
+                Rows = rows,
+            };
+            var engine = new RuleEngine([new Workflow { WorkflowName = "W2", DecisionTable = table }]);
+            var probe = new OneShotColumnProbe();
+            var hit = Assert.Single(engine.EvaluateTable("W2", ("probe", probe)));
+            Assert.Equal("Wild", hit.Row);
+            Assert.Equal("WildHit", hit.Get<string>("Tag"));
+            Assert.Equal(1, probe.FilterCalls);
+            Assert.Equal(1, probe.ValueCalls);
+        }
+
+        // 2. Three-column table with trailing indexed column (narrow <=64 and wide >64):
+        //    Row 0 misses on col 2 (caching col 2), Row 1 hits on col 2 without re-reading col 0 or col 2!
+        foreach (var padRows in new[] { 0, 80 })
+        {
+            var rows = new List<DecisionRow>
+            {
+                new("WildMiss", ["5", "", "99"], ["\"Miss\""]),
+                new("WildHit", ["5", "", "10"], ["\"ExtraHit\""]),
+                new("Need", ["5", "5", "10"], ["\"NeedHit\""]),
+            };
+            for (var i = 0; i < padRows; i++) rows.Add(new DecisionRow($"Pad{i}", [$"{i + 100}", "5", "10"], [$"\"P{i}\""]));
+
+            var table = new DecisionTable
+            {
+                HitPolicy = HitPolicy.First,
+                Inputs = ["probe.Filter", "probe.Value", "probe.Extra"],
+                Outputs = ["Tag"],
+                Rows = rows,
+            };
+            var engine = new RuleEngine([new Workflow { WorkflowName = "W3", DecisionTable = table }]);
+            var probe = new OneShotColumnProbe();
+            var hit = Assert.Single(engine.EvaluateTable("W3", ("probe", probe)));
+            Assert.Equal("WildHit", hit.Row);
+            Assert.Equal("ExtraHit", hit.Get<string>("Tag"));
+            Assert.Equal(1, probe.FilterCalls);
+            Assert.Equal(1, probe.ValueCalls);
+            Assert.Equal(1, probe.ExtraCalls);
+        }
+
+        // 3. Complex verifier column before failed column + trailing column after failed column (narrow <=64 and wide >64):
+        //    Col 0 is indexed and must NOT be re-read; verifier evaluates col 1 (< failed) and col 3 (> failed) cleanly.
+        foreach (var padRows in new[] { 0, 80 })
+        {
+            var rows = new List<DecisionRow>
+            {
+                new("WildComplex", ["5", "_ > 0 && _ < 10", "", "10"], ["\"ComplexHit\""]),
+                new("Need", ["5", "", "5", "10"], ["\"NeedHit\""]),
+            };
+            for (var i = 0; i < padRows; i++) rows.Add(new DecisionRow($"Pad{i}", [$"{i + 100}", "", "5", "10"], [$"\"P{i}\""]));
+
+            var table = new DecisionTable
+            {
+                HitPolicy = HitPolicy.First,
+                Inputs = ["probe.Filter", "probe.Complex", "probe.Value", "probe.Extra"],
+                Outputs = ["Tag"],
+                Rows = rows,
+            };
+            var engine = new RuleEngine([new Workflow { WorkflowName = "W4", DecisionTable = table }]);
+            var probe = new OneShotColumnProbe();
+            var hit = Assert.Single(engine.EvaluateTable("W4", ("probe", probe)));
+            Assert.Equal("WildComplex", hit.Row);
+            Assert.Equal("ComplexHit", hit.Get<string>("Tag"));
+            Assert.Equal(1, probe.FilterCalls);
+            Assert.Equal(1, probe.ValueCalls);
+            Assert.Equal(1, probe.ExtraCalls);
+        }
+    }
 }

@@ -1186,7 +1186,7 @@ namespace BetterRulesEngine
                 if ((mask & ~cols[c].WildcardMask64) == 0) continue;
                 if (!cols[c].TryMatch64(frame, out var colMask, out var colErr))
                 {
-                    return HandleColumnFault64(frame, cols[c].TableColumnIndex, colErr!, mask, cancellationToken);
+                    return HandleColumnFault64(frame, c, colErr!, mask, cancellationToken);
                 }
 
                 mask &= colMask;
@@ -1289,7 +1289,7 @@ namespace BetterRulesEngine
             // Fast lookup on column 0: handles Empty and SingleRow buckets in O(1) without touching other words.
             if (!cols[0].TryLookupWide(frame, out var b0, out var b0Err))
             {
-                return HandleColumnFaultWide(frame, cols[0].TableColumnIndex, b0Err!, null, 0, -1, cancellationToken);
+                return HandleColumnFaultWide(frame, 0, b0Err!, null, 0, -1, cancellationToken);
             }
 
             if (b0.SingleRow == BucketRef.Empty)
@@ -1324,7 +1324,7 @@ namespace BetterRulesEngine
 
                 if (!cols[c].TryLookupWide(frame, out var bc, out var bcErr))
                 {
-                    return HandleColumnFaultWide(frame, cols[c].TableColumnIndex, bcErr!, buckets, bucketCount, -1, cancellationToken);
+                    return HandleColumnFaultWide(frame, c, bcErr!, buckets, bucketCount, -1, cancellationToken);
                 }
 
                 if (bc.SingleRow == BucketRef.Empty)
@@ -1450,15 +1450,23 @@ namespace BetterRulesEngine
 
         private DecisionResult EvaluateSingleCandidateRow(int r, int startCol, object?[] frame, CancellationToken cancellationToken)
         {
+            var verifier = _verifiers[r];
+            if (ReferenceEquals(verifier, RowVerifier.CompileFault))
+            {
+                return HandleFirstFault(r, frame, false, null, cancellationToken);
+            }
+
+            var verifierFirstCol = verifier?.FirstTableCol ?? int.MaxValue;
             var cols = _indexedColumns;
             var conditions = _rules[r].Node.Row!.Conditions;
             for (var c = startCol; c < cols.Length; c++)
             {
                 var tableCol = cols[c].TableColumnIndex;
+                if (tableCol >= verifierFirstCol) break;
                 if (conditions[tableCol] == null) continue;
                 if (!cols[c].TryTestRow(frame, r, out var matched, out var colErr))
                 {
-                    return HandleColumnFaultWide(frame, tableCol, colErr!, null, 0, r, cancellationToken);
+                    return HandleColumnFaultWide(frame, c, colErr!, null, 0, r, cancellationToken);
                 }
 
                 if (!matched)
@@ -1467,7 +1475,6 @@ namespace BetterRulesEngine
                 }
             }
 
-            var verifier = _verifiers[r];
             if (verifier != null)
             {
                 if (!verifier.TryEvaluate(frame, out var passed, out var condErr))
@@ -1569,13 +1576,23 @@ namespace BetterRulesEngine
             return new DecisionResult(_workflowPlan, frame, _rowCount, hits);
         }
 
-        private DecisionResult HandleColumnFault64(object?[] frame, int failedTableCol, Exception colEx, ulong candidateMask, CancellationToken cancellationToken)
+        private struct LaterColState
+        {
+            public bool Evaluated;
+            public ulong Mask64;
+            public BucketRef Bucket;
+            public Exception? Error;
+        }
+
+        private DecisionResult HandleColumnFault64(object?[] frame, int failedIndexedCol, Exception colEx, ulong candidateMask, CancellationToken cancellationToken)
         {
             if (colEx is OperationCanceledException && cancellationToken.IsCancellationRequested)
             {
                 ExceptionDispatchInfo.Capture(colEx).Throw();
             }
 
+            var failedTableCol = _indexedColumns[failedIndexedCol].TableColumnIndex;
+            LaterColState[]? laterCache = null;
             DecisionHit? firstHit = null;
             List<DecisionHit>? multiHits = null;
             List<RuleError>? errors = null;
@@ -1585,7 +1602,8 @@ namespace BetterRulesEngine
                 cancellationToken.ThrowIfCancellationRequested();
                 var r = BitOps.TrailingZeroCount(mask);
                 mask &= mask - 1;
-                if (ProcessRowOnColumnFault(r, frame, failedTableCol, colEx, cancellationToken, ref firstHit, ref multiHits, ref errors, out var earlyResult))
+                if (ProcessRowOnColumnFault(r, frame, failedIndexedCol, failedTableCol, colEx, cancellationToken, ref laterCache,
+                        ref firstHit, ref multiHits, ref errors, out var earlyResult))
                 {
                     return earlyResult!;
                 }
@@ -1594,7 +1612,7 @@ namespace BetterRulesEngine
             return FinishColumnFault(frame, firstHit, multiHits, errors);
         }
 
-        private DecisionResult HandleColumnFaultWide(object?[] frame, int failedTableCol, Exception colEx,
+        private DecisionResult HandleColumnFaultWide(object?[] frame, int failedIndexedCol, Exception colEx,
             BucketRef[]? prevBuckets, int prevBucketCount, int singleRow, CancellationToken cancellationToken)
         {
             if (colEx is OperationCanceledException && cancellationToken.IsCancellationRequested)
@@ -1602,6 +1620,8 @@ namespace BetterRulesEngine
                 ExceptionDispatchInfo.Capture(colEx).Throw();
             }
 
+            var failedTableCol = _indexedColumns[failedIndexedCol].TableColumnIndex;
+            LaterColState[]? laterCache = null;
             DecisionHit? firstHit = null;
             List<DecisionHit>? multiHits = null;
             List<RuleError>? errors = null;
@@ -1609,7 +1629,8 @@ namespace BetterRulesEngine
             if (singleRow >= 0)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (ProcessRowOnColumnFault(singleRow, frame, failedTableCol, colEx, cancellationToken, ref firstHit, ref multiHits, ref errors, out var earlyResult))
+                if (ProcessRowOnColumnFault(singleRow, frame, failedIndexedCol, failedTableCol, colEx, cancellationToken, ref laterCache,
+                        ref firstHit, ref multiHits, ref errors, out var earlyResult))
                 {
                     return earlyResult!;
                 }
@@ -1622,7 +1643,8 @@ namespace BetterRulesEngine
                 for (var r = 0; r < _rowCount; r++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (ProcessRowOnColumnFault(r, frame, failedTableCol, colEx, cancellationToken, ref firstHit, ref multiHits, ref errors, out var earlyResult))
+                    if (ProcessRowOnColumnFault(r, frame, failedIndexedCol, failedTableCol, colEx, cancellationToken, ref laterCache,
+                            ref firstHit, ref multiHits, ref errors, out var earlyResult))
                     {
                         return earlyResult!;
                     }
@@ -1643,7 +1665,8 @@ namespace BetterRulesEngine
                         cancellationToken.ThrowIfCancellationRequested();
                         var r = (w << 6) + BitOps.TrailingZeroCount(word);
                         word &= word - 1;
-                        if (ProcessRowOnColumnFault(r, frame, failedTableCol, colEx, cancellationToken, ref firstHit, ref multiHits, ref errors, out var earlyResult))
+                        if (ProcessRowOnColumnFault(r, frame, failedIndexedCol, failedTableCol, colEx, cancellationToken, ref laterCache,
+                                ref firstHit, ref multiHits, ref errors, out var earlyResult))
                         {
                             return earlyResult!;
                         }
@@ -1654,7 +1677,8 @@ namespace BetterRulesEngine
             return FinishColumnFault(frame, firstHit, multiHits, errors);
         }
 
-        private bool ProcessRowOnColumnFault(int r, object?[] frame, int failedTableCol, Exception colEx, CancellationToken cancellationToken,
+        private bool ProcessRowOnColumnFault(int r, object?[] frame, int failedIndexedCol, int failedTableCol, Exception colEx,
+            CancellationToken cancellationToken, ref LaterColState[]? laterCache,
             ref DecisionHit? firstHit, ref List<DecisionHit>? multiHits, ref List<RuleError>? errors, out DecisionResult? earlyResult)
         {
             earlyResult = null;
@@ -1665,77 +1689,179 @@ namespace BetterRulesEngine
             // Compile-faulted row faults regardless of column runtime exceptions.
             if (ReferenceEquals(verifier, RowVerifier.CompileFault))
             {
-                var err = CompileFallbackError(r, frame, false, cancellationToken);
-                if (_hitPolicy == HitPolicy.First)
-                {
-                    throw new AggregateException($"Workflow `{_workflowPlan.WorkflowName}`: {err}", new[] { err.Exception });
-                }
-
-                (errors ??= new List<RuleError>()).Add(err);
-                return false;
+                return RecordFaultError(CompileFallbackError(r, frame, false, cancellationToken), ref errors);
             }
 
-            // Wildcard on the failed column: evaluate row r normally without touching the failed column.
-            if (row.Conditions[failedTableCol] == null)
+            if (verifier != null && failedTableCol >= verifier.FirstTableCol)
             {
-                var res = program.Evaluate(frame, cancellationToken);
-                if (res.HasErrors)
-                {
-                    var ex = res.Exception ?? res.OutputException!;
-                    var err = new RuleError(res, ex, res.Exception == null && res.OutputException != null);
-                    if (_hitPolicy == HitPolicy.First)
-                    {
-                        throw new AggregateException($"Workflow `{_workflowPlan.WorkflowName}`: {err}", new[] { err.Exception });
-                    }
-
-                    (errors ??= new List<RuleError>()).Add(err);
-                    return false;
-                }
-
-                if (!res.IsSuccess) return false;
-                var hit = new DecisionHit(res, r + 1, _table);
-                if (_hitPolicy == HitPolicy.First)
-                {
-                    earlyResult = new DecisionResult(_workflowPlan, frame, r + 1, new[] { hit });
-                    return true;
-                }
-
-                if (firstHit == null) firstHit = hit;
-                else
-                {
-                    if (multiHits == null) multiHits = new List<DecisionHit>(4) { firstHit };
-                    multiHits.Add(hit);
-                }
-
-                return false;
-            }
-
-            // Non-wildcard on failedTableCol: first verify any non-indexed cells strictly before failedTableCol.
-            if (verifier != null)
-            {
+                // Indexed columns strictly before verifier.FirstTableCol already matched row r; never re-read them.
                 if (!verifier.TryEvaluateBefore(frame, failedTableCol, out var passedBefore, out var earlierErr))
                 {
-                    var err = BuildRowError(r, frame, false, earlierErr!);
-                    if (_hitPolicy == HitPolicy.First)
+                    if (earlierErr is OperationCanceledException && cancellationToken.IsCancellationRequested)
                     {
-                        throw new AggregateException($"Workflow `{_workflowPlan.WorkflowName}`: {err}", new[] { err.Exception });
+                        ExceptionDispatchInfo.Capture(earlierErr).Throw();
                     }
 
-                    (errors ??= new List<RuleError>()).Add(err);
-                    return false;
+                    return RecordFaultError(BuildRowError(r, frame, false, earlierErr!), ref errors);
                 }
 
                 if (!passedBefore) return false;
+
+                if (row.Conditions[failedTableCol] != null)
+                {
+                    return RecordFaultError(BuildColumnFaultError(r, failedTableCol, frame, colEx), ref errors);
+                }
+
+                // Wildcard on failedTableCol: evaluate only verifier cells strictly after failedTableCol
+                // (all non-empty cells >= verifier.FirstTableCol are in verifier in ascending TableCol order).
+                if (!verifier.TryEvaluateAfter(frame, failedTableCol, out var passedAfter, out var afterErr))
+                {
+                    if (afterErr is OperationCanceledException && cancellationToken.IsCancellationRequested)
+                    {
+                        ExceptionDispatchInfo.Capture(afterErr).Throw();
+                    }
+
+                    return RecordFaultError(BuildRowError(r, frame, false, afterErr!), ref errors);
+                }
+
+                if (!passedAfter) return false;
+            }
+            else
+            {
+                // All indexed columns strictly before failedIndexedCol already matched row r; never re-read them.
+                if (row.Conditions[failedTableCol] != null)
+                {
+                    return RecordFaultError(BuildColumnFaultError(r, failedTableCol, frame, colEx), ref errors);
+                }
+
+                // Wildcard on failedTableCol: check only later indexed columns (< verifierFirstCol) via cache,
+                // then verifier (if any), then outputs directly.
+                var verifierFirstCol = verifier?.FirstTableCol ?? int.MaxValue;
+                var cols = _indexedColumns;
+                for (var j = failedIndexedCol + 1; j < cols.Length; j++)
+                {
+                    var laterTableCol = cols[j].TableColumnIndex;
+                    if (laterTableCol >= verifierFirstCol) break;
+                    if (row.Conditions[laterTableCol] == null) continue;
+                    if (!TryTestLaterIndexedColumn(j, failedIndexedCol, r, frame, cancellationToken, ref laterCache, out var matched, out var laterErr))
+                    {
+                        return RecordFaultError(BuildColumnFaultError(r, laterTableCol, frame, laterErr!), ref errors);
+                    }
+
+                    if (!matched) return false;
+                }
+
+                if (verifier != null)
+                {
+                    if (!verifier.TryEvaluate(frame, out var passed, out var condErr))
+                    {
+                        if (condErr is OperationCanceledException && cancellationToken.IsCancellationRequested)
+                        {
+                            ExceptionDispatchInfo.Capture(condErr).Throw();
+                        }
+
+                        return RecordFaultError(BuildRowError(r, frame, false, condErr!), ref errors);
+                    }
+
+                    if (!passed) return false;
+                }
             }
 
-            // Row r reached failedTableCol: report captured colEx without re-invoking the column getter!
-            var colFault = BuildColumnFaultError(r, failedTableCol, frame, colEx);
+            if (!_outputs[r].TryEvaluate(frame, out var outValues, out var outErr))
+            {
+                if (outErr is OperationCanceledException && cancellationToken.IsCancellationRequested)
+                {
+                    ExceptionDispatchInfo.Capture(outErr).Throw();
+                }
+
+                var err = outErr == null
+                    ? CompileFallbackError(r, frame, true, cancellationToken)
+                    : BuildRowError(r, frame, true, outErr);
+                return RecordFaultError(err, ref errors);
+            }
+
+            var hit = new DecisionHit(program, frame, outValues, _outputs[r].Shape, r + 1, _table);
             if (_hitPolicy == HitPolicy.First)
             {
-                throw new AggregateException($"Workflow `{_workflowPlan.WorkflowName}`: {colFault}", new[] { colFault.Exception });
+                earlyResult = new DecisionResult(_workflowPlan, frame, r + 1, new[] { hit });
+                return true;
             }
 
-            (errors ??= new List<RuleError>()).Add(colFault);
+            if (firstHit == null) firstHit = hit;
+            else
+            {
+                if (multiHits == null) multiHits = new List<DecisionHit>(4) { firstHit };
+                multiHits.Add(hit);
+            }
+
+            return false;
+        }
+
+        private bool TryTestLaterIndexedColumn(
+            int indexedCol,
+            int failedIndexedCol,
+            int row,
+            object?[] frame,
+            CancellationToken cancellationToken,
+            ref LaterColState[]? laterCache,
+            out bool matched,
+            out Exception? error)
+        {
+            var offset = indexedCol - failedIndexedCol - 1;
+            if (laterCache == null)
+            {
+                laterCache = new LaterColState[_indexedColumns.Length - failedIndexedCol - 1];
+            }
+
+            ref var state = ref laterCache[offset];
+            if (!state.Evaluated)
+            {
+                state.Evaluated = true;
+                var col = _indexedColumns[indexedCol];
+                if (_use64)
+                {
+                    if (!col.TryMatch64(frame, out state.Mask64, out state.Error))
+                    {
+                        if (state.Error is OperationCanceledException && cancellationToken.IsCancellationRequested)
+                        {
+                            ExceptionDispatchInfo.Capture(state.Error).Throw();
+                        }
+                    }
+                }
+                else
+                {
+                    if (!col.TryLookupWide(frame, out state.Bucket, out state.Error))
+                    {
+                        if (state.Error is OperationCanceledException && cancellationToken.IsCancellationRequested)
+                        {
+                            ExceptionDispatchInfo.Capture(state.Error).Throw();
+                        }
+                    }
+                }
+            }
+
+            if (state.Error != null)
+            {
+                matched = false;
+                error = state.Error;
+                return false;
+            }
+
+            matched = _use64
+                ? ((state.Mask64 >> row) & 1UL) != 0
+                : state.Bucket.Contains(row);
+            error = null;
+            return true;
+        }
+
+        private bool RecordFaultError(RuleError err, ref List<RuleError>? errors)
+        {
+            if (_hitPolicy == HitPolicy.First)
+            {
+                throw new AggregateException($"Workflow `{_workflowPlan.WorkflowName}`: {err}", new[] { err.Exception });
+            }
+
+            (errors ??= new List<RuleError>()).Add(err);
             return false;
         }
 
@@ -2262,6 +2388,8 @@ namespace BetterRulesEngine
 
             public RowVerifier((int TableCol, Func<object?[], bool> Cell)[]? cells) => _cells = cells;
 
+            public int FirstTableCol => _cells != null && _cells.Length > 0 ? _cells[0].TableCol : int.MaxValue;
+
             public bool TryEvaluate(object?[] frame, out bool passed, out Exception? error)
             {
                 error = null;
@@ -2308,6 +2436,39 @@ namespace BetterRulesEngine
                     var cells = _cells;
                     for (var i = 0; i < cells.Length && cells[i].TableCol < stopBeforeTableCol; i++)
                     {
+                        if (!cells[i].Cell(frame))
+                        {
+                            passed = false;
+                            return true;
+                        }
+                    }
+
+                    passed = true;
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    passed = false;
+                    error = ex;
+                    return false;
+                }
+            }
+
+            public bool TryEvaluateAfter(object?[] frame, int afterTableCol, out bool passed, out Exception? error)
+            {
+                error = null;
+                if (_cells == null)
+                {
+                    passed = false;
+                    return false;
+                }
+
+                try
+                {
+                    var cells = _cells;
+                    for (var i = 0; i < cells.Length; i++)
+                    {
+                        if (cells[i].TableCol <= afterTableCol) continue;
                         if (!cells[i].Cell(frame))
                         {
                             passed = false;
