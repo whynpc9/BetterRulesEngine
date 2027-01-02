@@ -383,11 +383,12 @@ public class P0ExpressionPerformanceTests
 
             // Direct Format() throws raw FormatException for invalid format specifiers (both raw and composite),
             // while FormatException thrown by the expression itself still wraps in RuleException.
+            // Use a single unknown specifier ("Z"): on .NET Framework 4.8, precision > 99 (e.g. "Z999") falls back to a custom format string instead of throwing.
             var engine = new RuleEngine();
-            Assert.Throws<FormatException>(() => engine.Format("{x:Z999}", ("x", 42)));
-            Assert.Throws<FormatException>(() => engine.Format("{x:Z999}", RuleInput.Of<int?>("x", 42)));
-            Assert.Throws<FormatException>(() => engine.Format("{order.Untyped:Z999}", ("order", order)));
-            Assert.Throws<FormatException>(() => engine.Format("{x:Z999}", RuleInput.Of<object>("x", 42)));
+            Assert.Throws<FormatException>(() => engine.Format("{x:Z}", ("x", 42)));
+            Assert.Throws<FormatException>(() => engine.Format("{x:Z}", RuleInput.Of<int?>("x", 42)));
+            Assert.Throws<FormatException>(() => engine.Format("{order.Untyped:Z}", ("order", order)));
+            Assert.Throws<FormatException>(() => engine.Format("{x:Z}", RuleInput.Of<object>("x", 42)));
             Assert.Throws<FormatException>(() => engine.Format("{order.Total:{0}}", ("order", order)));
             var exprFmtErr = Assert.Throws<RuleException>(() => engine.Format("{Convert.ToInt32(\"bad\"):F2}", ("x", 1)));
             Assert.IsType<FormatException>(exprFmtErr.InnerException);
