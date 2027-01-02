@@ -1,6 +1,7 @@
 using System.Data;
 using System.Dynamic;
 using System.Globalization;
+using System.Linq.Expressions;
 
 namespace BetterRulesEngine.Tests;
 
@@ -321,5 +322,65 @@ public class P2TablePerformanceTests
         Assert.Equal(0, probe3.Calls);
         Assert.Equal([MatchStatus.NotEvaluated, MatchStatus.Faulted], badExplained[0].Cells.Select(c => c.Status));
         Assert.Equal(MatchStatus.NotEvaluated, badExplained[1].Status);
+    }
+
+    [Fact]
+    public void ExplainTable_custom_compiler_throwing_RuleExpressionException_returns_Faulted_cell()
+    {
+        foreach (var explain in new[] { true, false })
+        {
+            var thrown = 0;
+            var options = new RuleEngineOptions
+            {
+                ExplainErrors = explain,
+                ExpressionCompiler = lambda =>
+                {
+                    var body = lambda.Body;
+                    while (body is BlockExpression block) body = block.Result;
+                    if (body.ToString().Contains("Quantity"))
+                    {
+                        thrown++;
+                        throw new RuleExpressionException("custom", new InvalidOperationException("rejected by custom compiler"));
+                    }
+
+                    return lambda.Compile();
+                },
+            };
+
+            var order = new Order { Total = 1m, Quantity = 1 };
+
+            // 1. Failing cell is cell 0 (uses order.Quantity).
+            var tableCell0 = new DecisionTable
+            {
+                Inputs = ["order.Quantity", "order.Total"],
+                Rows = [new("R1", ["> 0", "> 0"], []), new("R2", ["", ""], [])],
+            };
+            var engine0 = new RuleEngine([new Workflow { WorkflowName = "C0", DecisionTable = tableCell0 }], options);
+            var explained0 = engine0.ExplainTable("C0", ("order", order));
+            Assert.True(thrown > 0);
+            Assert.Equal([MatchStatus.Faulted, MatchStatus.NotEvaluated], explained0.Select(r => r.Status));
+            Assert.Equal([MatchStatus.Faulted, MatchStatus.NotEvaluated], explained0[0].Cells.Select(c => c.Status));
+            var err0 = explained0[0].Cells[0].Error;
+            Assert.NotNull(err0);
+            Assert.IsType<RuleExpressionException>(err0.InnerException);
+            Assert.Contains("rejected by custom compiler", err0.Message);
+
+            // 2. Failing cell is cell 1 AFTER cell 0 evaluates false: must still fault cell 1 and mark cell 0 NotEvaluated!
+            var beforeSecond = thrown;
+            var tableCell1 = new DecisionTable
+            {
+                Inputs = ["order.Total", "order.Quantity"],
+                Rows = [new("R1", ["> 10", "> 0"], []), new("R2", ["", ""], [])],
+            };
+            var engine1 = new RuleEngine([new Workflow { WorkflowName = "C1", DecisionTable = tableCell1 }], options);
+            var explained1 = engine1.ExplainTable("C1", ("order", order));
+            Assert.True(thrown > beforeSecond);
+            Assert.Equal([MatchStatus.Faulted, MatchStatus.NotEvaluated], explained1.Select(r => r.Status));
+            Assert.Equal([MatchStatus.NotEvaluated, MatchStatus.Faulted], explained1[0].Cells.Select(c => c.Status));
+            var err1 = explained1[0].Cells[1].Error;
+            Assert.NotNull(err1);
+            Assert.IsType<RuleExpressionException>(err1.InnerException);
+            Assert.Contains("rejected by custom compiler", err1.Message);
+        }
     }
 }

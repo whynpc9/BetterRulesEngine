@@ -127,6 +127,7 @@ namespace BetterRulesEngine
             var conditions = row.Conditions;
             var status = MatchStatus.Matched;
             var explainErrors = scope.ExplainErrors;
+            var usesDefaultCompiler = scope.UsesDefaultCompiler;
             var pureMask = 0UL;
             bool[]? pureFlags = count > 64 ? new bool[count] : null;
 
@@ -135,7 +136,17 @@ namespace BetterRulesEngine
             {
                 var condition = conditions[i];
                 if (condition == null) continue;
-                var error = scope.CheckCondition(condition, out var isPure);
+                RuleExpressionException? error;
+                var isPure = false;
+                if (usesDefaultCompiler)
+                {
+                    error = scope.CheckCondition(condition, out isPure);
+                }
+                else
+                {
+                    error = scope.Check<bool>(condition);
+                }
+
                 if (error != null)
                 {
                     cells[i] = Cell(row, i, MatchStatus.Faulted, DecisionTableRules.CellError(row.Name, row.Number, row.Table.Inputs[i], false, row.When[i], error));
@@ -175,10 +186,15 @@ namespace BetterRulesEngine
             // single run so a failing cell still executes once and is explained.
             if (!explainErrors || isPure)
             {
-                var compiled = scope.Conditions.Get(scope, condition);
                 try
                 {
+                    var compiled = scope.Conditions.Get(scope, condition);
                     return Cell(row, index, compiled(frame) ? MatchStatus.Matched : MatchStatus.NotMatched);
+                }
+                catch (RuleExpressionException ex)
+                {
+                    return Cell(row, index, MatchStatus.Faulted,
+                        DecisionTableRules.CellError(row.Name, row.Number, row.Table.Inputs[index], false, row.When[index], ex));
                 }
                 catch (Exception ex)
                 {
@@ -193,15 +209,28 @@ namespace BetterRulesEngine
                 }
             }
 
-            var run = scope.Trace<bool>(condition, frame) ?? RunUntraced();
+            TraceRun run;
+            try
+            {
+                run = scope.Trace<bool>(condition, frame) ?? RunUntraced();
+            }
+            catch (RuleExpressionException ex)
+            {
+                return Cell(row, index, MatchStatus.Faulted,
+                    DecisionTableRules.CellError(row.Name, row.Number, row.Table.Inputs[index], false, row.When[index], ex));
+            }
+
             if (run.Error == null) return Cell(row, index, Equals(run.Value, true) ? MatchStatus.Matched : MatchStatus.NotMatched);
-            return Cell(row, index, MatchStatus.Faulted, DecisionTableRules.CellFailure(row, index, false, run.Error, run.Failure));
+            return run.Error is RuleExpressionException compileEx
+                ? Cell(row, index, MatchStatus.Faulted,
+                    DecisionTableRules.CellError(row.Name, row.Number, row.Table.Inputs[index], false, row.When[index], compileEx))
+                : Cell(row, index, MatchStatus.Faulted, DecisionTableRules.CellFailure(row, index, false, run.Error, run.Failure));
 
             TraceRun RunUntraced()
             {
-                var compiled = scope.Conditions.Get(scope, condition);
                 try
                 {
+                    var compiled = scope.Conditions.Get(scope, condition);
                     return new TraceRun(compiled(frame), null, null);
                 }
                 catch (Exception ex)
