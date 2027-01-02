@@ -64,6 +64,41 @@ namespace BetterRulesEngine
         public bool Test(T item) => _function(_frame, _outer, item);
     }
 
+    internal interface ISelector<T, TResult>
+    {
+        TResult Select(T item);
+    }
+
+    internal readonly struct FrameSelector<T, TResult> : ISelector<T, TResult>
+    {
+        private readonly Func<object?[], T, TResult> _function;
+        private readonly object?[] _frame;
+
+        public FrameSelector(Func<object?[], T, TResult> function, object?[] frame)
+        {
+            _function = function;
+            _frame = frame;
+        }
+
+        public TResult Select(T item) => _function(_frame, item);
+    }
+
+    internal readonly struct FrameAndOuterSelector<TOuter, T, TResult> : ISelector<T, TResult>
+    {
+        private readonly Func<object?[], TOuter, T, TResult> _function;
+        private readonly object?[] _frame;
+        private readonly TOuter _outer;
+
+        public FrameAndOuterSelector(Func<object?[], TOuter, T, TResult> function, object?[] frame, TOuter outer)
+        {
+            _function = function;
+            _frame = frame;
+            _outer = outer;
+        }
+
+        public TResult Select(T item) => _function(_frame, _outer, item);
+    }
+
     /// <summary>
     /// The LINQ methods conditions use most, with the same results and exceptions. Lists and arrays are read directly.
     /// Only an exact List, as a derived class may enumerate differently. Whether a list that is changed during the loop
@@ -103,7 +138,7 @@ namespace BetterRulesEngine
             private readonly LambdaExpression _predicate;
             private readonly IReadOnlyList<Slot> _slots;
             private readonly ParameterExpression? _outer;
-            private Delegate? _compiled;
+            private volatile Delegate? _compiled;
 
             public LazyFallback(LambdaExpression predicate, IReadOnlyList<Slot> slots, ParameterExpression? outer = null)
             {
@@ -140,36 +175,84 @@ namespace BetterRulesEngine
                 FrameLinq.Count(source, (Func<object?[], TOuter, T, bool>)GetCompiled(), frame, outer);
 
             [MethodImpl(MethodImplOptions.NoInlining)]
-            public TValue Sum<T, TValue>(IEnumerable<T> source, object?[] frame)
-            {
-                var function = (Func<object?[], T, TValue>)GetCompiled();
-                return Sum<T, TValue>(source, item => function(frame, item));
-            }
+            public int SumInt<T>(IEnumerable<T> source, object?[] frame) =>
+                RunSumInt(source, new FrameSelector<T, int>((Func<object?[], T, int>)GetCompiled(), frame));
 
             [MethodImpl(MethodImplOptions.NoInlining)]
-            public TValue SumOuter<TOuter, T, TValue>(IEnumerable<T> source, object?[] frame, TOuter outer)
-            {
-                var function = (Func<object?[], TOuter, T, TValue>)GetCompiled();
-                return Sum<T, TValue>(source, item => function(frame, outer, item));
-            }
+            public long SumLong<T>(IEnumerable<T> source, object?[] frame) =>
+                RunSumLong(source, new FrameSelector<T, long>((Func<object?[], T, long>)GetCompiled(), frame));
 
-            private static TValue Sum<T, TValue>(IEnumerable<T> source, Func<T, TValue> function)
-            {
-                switch ((object)function)
-                {
-                    case Func<T, int> f: return (TValue)(object)source.Sum(f);
-                    case Func<T, long> f: return (TValue)(object)source.Sum(f);
-                    case Func<T, float> f: return (TValue)(object)source.Sum(f);
-                    case Func<T, double> f: return (TValue)(object)source.Sum(f);
-                    case Func<T, decimal> f: return (TValue)(object)source.Sum(f);
-                    case Func<T, int?> f: return (TValue)(object)source.Sum(f)!;
-                    case Func<T, long?> f: return (TValue)(object)source.Sum(f)!;
-                    case Func<T, float?> f: return (TValue)(object)source.Sum(f)!;
-                    case Func<T, double?> f: return (TValue)(object)source.Sum(f)!;
-                    case Func<T, decimal?> f: return (TValue)(object)source.Sum(f)!;
-                    default: throw new NotSupportedException($"Cannot sum {typeof(TValue)}.");
-                }
-            }
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public float SumFloat<T>(IEnumerable<T> source, object?[] frame) =>
+                RunSumFloat(source, new FrameSelector<T, float>((Func<object?[], T, float>)GetCompiled(), frame));
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public double SumDouble<T>(IEnumerable<T> source, object?[] frame) =>
+                RunSumDouble(source, new FrameSelector<T, double>((Func<object?[], T, double>)GetCompiled(), frame));
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public decimal SumDecimal<T>(IEnumerable<T> source, object?[] frame) =>
+                RunSumDecimal(source, new FrameSelector<T, decimal>((Func<object?[], T, decimal>)GetCompiled(), frame));
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public int? SumNullableInt<T>(IEnumerable<T> source, object?[] frame) =>
+                RunSumNullableInt(source, new FrameSelector<T, int?>((Func<object?[], T, int?>)GetCompiled(), frame));
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public long? SumNullableLong<T>(IEnumerable<T> source, object?[] frame) =>
+                RunSumNullableLong(source, new FrameSelector<T, long?>((Func<object?[], T, long?>)GetCompiled(), frame));
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public float? SumNullableFloat<T>(IEnumerable<T> source, object?[] frame) =>
+                RunSumNullableFloat(source, new FrameSelector<T, float?>((Func<object?[], T, float?>)GetCompiled(), frame));
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public double? SumNullableDouble<T>(IEnumerable<T> source, object?[] frame) =>
+                RunSumNullableDouble(source, new FrameSelector<T, double?>((Func<object?[], T, double?>)GetCompiled(), frame));
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public decimal? SumNullableDecimal<T>(IEnumerable<T> source, object?[] frame) =>
+                RunSumNullableDecimal(source, new FrameSelector<T, decimal?>((Func<object?[], T, decimal?>)GetCompiled(), frame));
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public int SumIntOuter<TOuter, T>(IEnumerable<T> source, object?[] frame, TOuter outer) =>
+                RunSumInt(source, new FrameAndOuterSelector<TOuter, T, int>((Func<object?[], TOuter, T, int>)GetCompiled(), frame, outer));
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public long SumLongOuter<TOuter, T>(IEnumerable<T> source, object?[] frame, TOuter outer) =>
+                RunSumLong(source, new FrameAndOuterSelector<TOuter, T, long>((Func<object?[], TOuter, T, long>)GetCompiled(), frame, outer));
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public float SumFloatOuter<TOuter, T>(IEnumerable<T> source, object?[] frame, TOuter outer) =>
+                RunSumFloat(source, new FrameAndOuterSelector<TOuter, T, float>((Func<object?[], TOuter, T, float>)GetCompiled(), frame, outer));
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public double SumDoubleOuter<TOuter, T>(IEnumerable<T> source, object?[] frame, TOuter outer) =>
+                RunSumDouble(source, new FrameAndOuterSelector<TOuter, T, double>((Func<object?[], TOuter, T, double>)GetCompiled(), frame, outer));
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public decimal SumDecimalOuter<TOuter, T>(IEnumerable<T> source, object?[] frame, TOuter outer) =>
+                RunSumDecimal(source, new FrameAndOuterSelector<TOuter, T, decimal>((Func<object?[], TOuter, T, decimal>)GetCompiled(), frame, outer));
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public int? SumNullableIntOuter<TOuter, T>(IEnumerable<T> source, object?[] frame, TOuter outer) =>
+                RunSumNullableInt(source, new FrameAndOuterSelector<TOuter, T, int?>((Func<object?[], TOuter, T, int?>)GetCompiled(), frame, outer));
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public long? SumNullableLongOuter<TOuter, T>(IEnumerable<T> source, object?[] frame, TOuter outer) =>
+                RunSumNullableLong(source, new FrameAndOuterSelector<TOuter, T, long?>((Func<object?[], TOuter, T, long?>)GetCompiled(), frame, outer));
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public float? SumNullableFloatOuter<TOuter, T>(IEnumerable<T> source, object?[] frame, TOuter outer) =>
+                RunSumNullableFloat(source, new FrameAndOuterSelector<TOuter, T, float?>((Func<object?[], TOuter, T, float?>)GetCompiled(), frame, outer));
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public double? SumNullableDoubleOuter<TOuter, T>(IEnumerable<T> source, object?[] frame, TOuter outer) =>
+                RunSumNullableDouble(source, new FrameAndOuterSelector<TOuter, T, double?>((Func<object?[], TOuter, T, double?>)GetCompiled(), frame, outer));
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public decimal? SumNullableDecimalOuter<TOuter, T>(IEnumerable<T> source, object?[] frame, TOuter outer) =>
+                RunSumNullableDecimal(source, new FrameAndOuterSelector<TOuter, T, decimal?>((Func<object?[], TOuter, T, decimal?>)GetCompiled(), frame, outer));
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -278,6 +361,266 @@ namespace BetterRulesEngine
             }
 
             return count;
+        }
+
+        private static int RunSumInt<T, TSelector>(IEnumerable<T> source, TSelector selector) where TSelector : struct, ISelector<T, int>
+        {
+            if (source == null) throw new ArgumentNullException(nameof(source));
+            var sum = 0;
+            if (source.GetType() == typeof(List<T>))
+            {
+                foreach (var item in (List<T>)source) checked { sum += selector.Select(item); }
+            }
+            else if (source is T[] array)
+            {
+                foreach (var item in array) checked { sum += selector.Select(item); }
+            }
+            else
+            {
+                foreach (var item in source) checked { sum += selector.Select(item); }
+            }
+
+            return sum;
+        }
+
+        private static long RunSumLong<T, TSelector>(IEnumerable<T> source, TSelector selector) where TSelector : struct, ISelector<T, long>
+        {
+            if (source == null) throw new ArgumentNullException(nameof(source));
+            var sum = 0L;
+            if (source.GetType() == typeof(List<T>))
+            {
+                foreach (var item in (List<T>)source) checked { sum += selector.Select(item); }
+            }
+            else if (source is T[] array)
+            {
+                foreach (var item in array) checked { sum += selector.Select(item); }
+            }
+            else
+            {
+                foreach (var item in source) checked { sum += selector.Select(item); }
+            }
+
+            return sum;
+        }
+
+        private static float RunSumFloat<T, TSelector>(IEnumerable<T> source, TSelector selector) where TSelector : struct, ISelector<T, float>
+        {
+            if (source == null) throw new ArgumentNullException(nameof(source));
+            var sum = 0.0;
+            if (source.GetType() == typeof(List<T>))
+            {
+                foreach (var item in (List<T>)source) sum += selector.Select(item);
+            }
+            else if (source is T[] array)
+            {
+                foreach (var item in array) sum += selector.Select(item);
+            }
+            else
+            {
+                foreach (var item in source) sum += selector.Select(item);
+            }
+
+            return (float)sum;
+        }
+
+        private static double RunSumDouble<T, TSelector>(IEnumerable<T> source, TSelector selector) where TSelector : struct, ISelector<T, double>
+        {
+            if (source == null) throw new ArgumentNullException(nameof(source));
+            var sum = 0.0;
+            if (source.GetType() == typeof(List<T>))
+            {
+                foreach (var item in (List<T>)source) sum += selector.Select(item);
+            }
+            else if (source is T[] array)
+            {
+                foreach (var item in array) sum += selector.Select(item);
+            }
+            else
+            {
+                foreach (var item in source) sum += selector.Select(item);
+            }
+
+            return sum;
+        }
+
+        private static decimal RunSumDecimal<T, TSelector>(IEnumerable<T> source, TSelector selector) where TSelector : struct, ISelector<T, decimal>
+        {
+            if (source == null) throw new ArgumentNullException(nameof(source));
+            var sum = 0m;
+            if (source.GetType() == typeof(List<T>))
+            {
+                foreach (var item in (List<T>)source) sum += selector.Select(item);
+            }
+            else if (source is T[] array)
+            {
+                foreach (var item in array) sum += selector.Select(item);
+            }
+            else
+            {
+                foreach (var item in source) sum += selector.Select(item);
+            }
+
+            return sum;
+        }
+
+        private static int? RunSumNullableInt<T, TSelector>(IEnumerable<T> source, TSelector selector) where TSelector : struct, ISelector<T, int?>
+        {
+            if (source == null) throw new ArgumentNullException(nameof(source));
+            var sum = 0;
+            if (source.GetType() == typeof(List<T>))
+            {
+                foreach (var item in (List<T>)source)
+                {
+                    var v = selector.Select(item);
+                    if (v.HasValue) checked { sum += v.GetValueOrDefault(); }
+                }
+            }
+            else if (source is T[] array)
+            {
+                foreach (var item in array)
+                {
+                    var v = selector.Select(item);
+                    if (v.HasValue) checked { sum += v.GetValueOrDefault(); }
+                }
+            }
+            else
+            {
+                foreach (var item in source)
+                {
+                    var v = selector.Select(item);
+                    if (v.HasValue) checked { sum += v.GetValueOrDefault(); }
+                }
+            }
+
+            return sum;
+        }
+
+        private static long? RunSumNullableLong<T, TSelector>(IEnumerable<T> source, TSelector selector) where TSelector : struct, ISelector<T, long?>
+        {
+            if (source == null) throw new ArgumentNullException(nameof(source));
+            var sum = 0L;
+            if (source.GetType() == typeof(List<T>))
+            {
+                foreach (var item in (List<T>)source)
+                {
+                    var v = selector.Select(item);
+                    if (v.HasValue) checked { sum += v.GetValueOrDefault(); }
+                }
+            }
+            else if (source is T[] array)
+            {
+                foreach (var item in array)
+                {
+                    var v = selector.Select(item);
+                    if (v.HasValue) checked { sum += v.GetValueOrDefault(); }
+                }
+            }
+            else
+            {
+                foreach (var item in source)
+                {
+                    var v = selector.Select(item);
+                    if (v.HasValue) checked { sum += v.GetValueOrDefault(); }
+                }
+            }
+
+            return sum;
+        }
+
+        private static float? RunSumNullableFloat<T, TSelector>(IEnumerable<T> source, TSelector selector) where TSelector : struct, ISelector<T, float?>
+        {
+            if (source == null) throw new ArgumentNullException(nameof(source));
+            var sum = 0.0;
+            if (source.GetType() == typeof(List<T>))
+            {
+                foreach (var item in (List<T>)source)
+                {
+                    var v = selector.Select(item);
+                    if (v.HasValue) sum += v.GetValueOrDefault();
+                }
+            }
+            else if (source is T[] array)
+            {
+                foreach (var item in array)
+                {
+                    var v = selector.Select(item);
+                    if (v.HasValue) sum += v.GetValueOrDefault();
+                }
+            }
+            else
+            {
+                foreach (var item in source)
+                {
+                    var v = selector.Select(item);
+                    if (v.HasValue) sum += v.GetValueOrDefault();
+                }
+            }
+
+            return (float)sum;
+        }
+
+        private static double? RunSumNullableDouble<T, TSelector>(IEnumerable<T> source, TSelector selector) where TSelector : struct, ISelector<T, double?>
+        {
+            if (source == null) throw new ArgumentNullException(nameof(source));
+            var sum = 0.0;
+            if (source.GetType() == typeof(List<T>))
+            {
+                foreach (var item in (List<T>)source)
+                {
+                    var v = selector.Select(item);
+                    if (v.HasValue) sum += v.GetValueOrDefault();
+                }
+            }
+            else if (source is T[] array)
+            {
+                foreach (var item in array)
+                {
+                    var v = selector.Select(item);
+                    if (v.HasValue) sum += v.GetValueOrDefault();
+                }
+            }
+            else
+            {
+                foreach (var item in source)
+                {
+                    var v = selector.Select(item);
+                    if (v.HasValue) sum += v.GetValueOrDefault();
+                }
+            }
+
+            return sum;
+        }
+
+        private static decimal? RunSumNullableDecimal<T, TSelector>(IEnumerable<T> source, TSelector selector) where TSelector : struct, ISelector<T, decimal?>
+        {
+            if (source == null) throw new ArgumentNullException(nameof(source));
+            var sum = 0m;
+            if (source.GetType() == typeof(List<T>))
+            {
+                foreach (var item in (List<T>)source)
+                {
+                    var v = selector.Select(item);
+                    if (v.HasValue) sum += v.GetValueOrDefault();
+                }
+            }
+            else if (source is T[] array)
+            {
+                foreach (var item in array)
+                {
+                    var v = selector.Select(item);
+                    if (v.HasValue) sum += v.GetValueOrDefault();
+                }
+            }
+            else
+            {
+                foreach (var item in source)
+                {
+                    var v = selector.Select(item);
+                    if (v.HasValue) sum += v.GetValueOrDefault();
+                }
+            }
+
+            return sum;
         }
 
         private readonly struct Not<T, TPredicate> : IPredicate<T> where TPredicate : struct, IPredicate<T>

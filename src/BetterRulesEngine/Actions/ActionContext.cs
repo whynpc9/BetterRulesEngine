@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
@@ -11,18 +12,22 @@ namespace BetterRulesEngine
     {
         private static readonly JsonSerializerOptions JsonOptions = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
 
-        private readonly Dictionary<string, object?> _values = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, object?>? _values;
+        private ConcurrentDictionary<(string Name, Type Type), object?>? _convertedCache;
 
         internal ActionArguments(string actionName, Dictionary<string, object>? values)
         {
             ActionName = actionName;
-            if (values == null) return;
+            if (values == null || values.Count == 0) return;
+            var dict = new Dictionary<string, object?>(values.Count, StringComparer.OrdinalIgnoreCase);
             foreach (var pair in values)
             {
-                _values[pair.Key] = pair.Value is JsonElement json && json.ValueKind == JsonValueKind.String
+                dict[pair.Key] = pair.Value is JsonElement json && json.ValueKind == JsonValueKind.String
                     ? json.GetString()
                     : pair.Value;
             }
+
+            _values = dict;
         }
 
         public string ActionName { get; }
@@ -40,22 +45,77 @@ namespace BetterRulesEngine
         public bool TryGet<T>(string name, [MaybeNullWhen(false)] out T value)
         {
             value = default;
-            if (!_values.TryGetValue(name, out var raw) || raw == null) return false;
+            if (_values == null || !_values.TryGetValue(name, out var raw) || raw == null) return false;
             if (raw is T typed)
             {
                 value = typed;
                 return true;
             }
 
+            var targetType = typeof(T);
+            var cacheable = IsImmutableCacheable(targetType);
+            if (cacheable)
+            {
+                var cache = Volatile.Read(ref _convertedCache);
+                if (cache != null && cache.TryGetValue((name, targetType), out var cached))
+                {
+                    if (cached == null) return false;
+                    value = (T)cached;
+                    return true;
+                }
+            }
+
             try
             {
                 var json = raw is string text ? text : raw is JsonElement element ? element.GetRawText() : JsonSerializer.Serialize(raw);
-                value = typeof(T) == typeof(string) ? (T)(object)json : JsonSerializer.Deserialize<T>(json, JsonOptions)!;
+                value = targetType == typeof(string) ? (T)(object)json : JsonSerializer.Deserialize<T>(json, JsonOptions)!;
+                if (cacheable)
+                {
+                    GetConvertedCache().TryAdd((name, targetType), value);
+                }
+
                 return value != null;
             }
             catch (JsonException ex)
             {
-                throw new ArgumentException($"Argument `{name}` of action `{ActionName}` is not a valid {typeof(T).Name}.", ex);
+                throw new ArgumentException($"Argument `{name}` of action `{ActionName}` is not a valid {targetType.Name}.", ex);
+            }
+        }
+
+        private ConcurrentDictionary<(string Name, Type Type), object?> GetConvertedCache()
+        {
+            var cache = Volatile.Read(ref _convertedCache);
+            if (cache != null) return cache;
+            var created = new ConcurrentDictionary<(string Name, Type Type), object?>(CaseInsensitiveKeyComparer.Instance);
+            return Interlocked.CompareExchange(ref _convertedCache, created, null) ?? created;
+        }
+
+        private static bool IsImmutableCacheable(Type type)
+        {
+            var underlying = Nullable.GetUnderlyingType(type) ?? type;
+            return underlying.IsPrimitive
+                || underlying.IsEnum
+                || underlying == typeof(string)
+                || underlying == typeof(decimal)
+                || underlying == typeof(DateTime)
+                || underlying == typeof(DateTimeOffset)
+                || underlying == typeof(TimeSpan)
+                || underlying == typeof(Guid);
+        }
+
+        private sealed class CaseInsensitiveKeyComparer : IEqualityComparer<(string Name, Type Type)>
+        {
+            public static readonly CaseInsensitiveKeyComparer Instance = new CaseInsensitiveKeyComparer();
+
+            public bool Equals((string Name, Type Type) x, (string Name, Type Type) y) =>
+                x.Type == y.Type && StringComparer.OrdinalIgnoreCase.Equals(x.Name, y.Name);
+
+            public int GetHashCode((string Name, Type Type) obj)
+            {
+                unchecked
+                {
+                    return (StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Name) * 397) ^ obj.Type.GetHashCode();
+                }
             }
         }
     }

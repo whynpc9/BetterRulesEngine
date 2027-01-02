@@ -203,6 +203,10 @@ namespace BetterRulesEngine
                     // Reported when the action actually runs.
                 }
             }
+            else if (action is EvaluateRuleAction)
+            {
+                EvaluateRule = EvaluateRuleConfig.TryCreate(arguments);
+            }
         }
 
         public IRuleAction Action { get; }
@@ -210,5 +214,61 @@ namespace BetterRulesEngine
 
         /// <summary>Pre-extracted expression for the built-in <see cref="OutputExpressionAction"/>, or null.</summary>
         public string? OutputExpression { get; }
+
+        /// <summary>Pre-extracted configuration for the built-in <see cref="EvaluateRuleAction"/>, or null.</summary>
+        public EvaluateRuleConfig? EvaluateRule { get; }
+    }
+
+    internal sealed class EvaluateRuleConfig
+    {
+        private EvaluateRuleConfig(string workflowName, string ruleName, HashSet<string>? inputFilter, ScopedParam[]? additionalInputs)
+        {
+            WorkflowName = workflowName;
+            RuleName = ruleName;
+            InputFilter = inputFilter;
+            AdditionalInputs = additionalInputs;
+        }
+
+        public string WorkflowName { get; }
+        public string RuleName { get; }
+        public HashSet<string>? InputFilter { get; }
+        public ScopedParam[]? AdditionalInputs { get; }
+
+        public static EvaluateRuleConfig? TryCreate(ActionArguments arguments)
+        {
+            try
+            {
+                if (!arguments.TryGet<string>("workflowName", out var workflowName) ||
+                    !arguments.TryGet<string>("ruleName", out var ruleName))
+                {
+                    return null;
+                }
+
+                HashSet<string>? inputFilter = null;
+                if (arguments.TryGet<List<string>>("inputFilter", out var filter))
+                {
+                    inputFilter = new HashSet<string>(filter, StringComparer.Ordinal);
+                }
+
+                ScopedParam[]? additionalInputs = null;
+                if (arguments.TryGet<List<ScopedParam>>("additionalInputs", out var additional))
+                {
+                    additionalInputs = new ScopedParam[additional.Count];
+                    for (var i = 0; i < additional.Count; i++)
+                    {
+                        var p = additional[i];
+                        if (p == null) return null; // Reported when the action actually runs.
+                        additionalInputs[i] = new ScopedParam(p.Name, p.Expression);
+                    }
+                }
+
+                return new EvaluateRuleConfig(workflowName, ruleName, inputFilter, additionalInputs);
+            }
+            catch (ArgumentException)
+            {
+                // Reported when the action actually runs.
+                return null;
+            }
+        }
     }
 }

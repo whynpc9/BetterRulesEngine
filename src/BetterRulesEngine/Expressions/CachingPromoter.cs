@@ -13,7 +13,8 @@ namespace BetterRulesEngine
     /// </summary>
     internal sealed class CachingPromoter : ExpressionPromoter
     {
-        private readonly ConcurrentDictionary<(Type From, Type To), bool> _impossible = new ConcurrentDictionary<(Type, Type), bool>();
+        private readonly ConcurrentDictionary<(Type From, Type To, bool Exact), bool> _impossible =
+            new ConcurrentDictionary<(Type, Type, bool), bool>();
 
         public CachingPromoter(ParsingConfig config) : base(config) { }
 
@@ -25,7 +26,7 @@ namespace BetterRulesEngine
                 return base.Promote(sourceExpression, type, exact, convertExpression);
             }
 
-            var key = (sourceExpression.Type, type);
+            var key = (sourceExpression.Type, type, exact);
             if (_impossible.ContainsKey(key)) return null;
             var result = base.Promote(sourceExpression, type, exact, convertExpression);
             if (result == null) _impossible[key] = true;

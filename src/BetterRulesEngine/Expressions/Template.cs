@@ -1,7 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
-using System.Text;
+using System.Linq.Expressions;
+using System.Reflection;
+using System.Runtime.ExceptionServices;
 
 namespace BetterRulesEngine
 {
@@ -18,10 +21,17 @@ namespace BetterRulesEngine
             "DateTime", "DateTimeOffset", "DateOnly", "TimeOnly", "TimeSpan", "Guid",
         };
 
-        // Each part is either literal text or an expression.
-        private readonly (string? Literal, LateExpression? Expression, string? Format)[] _parts;
+        private static readonly MethodInfo FormatStructMethod = GetHelper(nameof(FormatStruct));
+        private static readonly MethodInfo FormatStructNoFormatMethod = GetHelper(nameof(FormatStructNoFormat));
+        private static readonly MethodInfo FormatNullableMethod = GetHelper(nameof(FormatNullable));
+        private static readonly MethodInfo FormatNullableNoFormatMethod = GetHelper(nameof(FormatNullableNoFormat));
+        private static readonly MethodInfo FormatObjectMethod = GetHelper(nameof(FormatObject));
+        private static readonly MethodInfo FormatObjectNoFormatMethod = GetHelper(nameof(FormatObjectNoFormat));
 
-        private Template(string text, (string?, LateExpression?, string?)[] parts)
+        // Each part is either literal text or an expression.
+        private readonly Part[] _parts;
+
+        private Template(string text, Part[] parts)
         {
             Text = text;
             _parts = parts;
@@ -36,25 +46,40 @@ namespace BetterRulesEngine
         public string Format(ExpressionScope scope, object?[] frame)
         {
             var parts = _parts;
-            if (parts.Length == 0) return "";
-            if (parts.Length == 1 && parts[0].Literal != null) return parts[0].Literal!;
-
-            var result = new StringBuilder(Text.Length + 16);
-            for (var i = 0; i < parts.Length; i++)
+            switch (parts.Length)
             {
-                var (literal, expression, format) = parts[i];
-                if (expression == null) result.Append(literal);
-                else if (format == null) result.Append(expression.Evaluate(scope, frame));
-                else result.AppendFormat(format, expression.Evaluate(scope, frame));
+                case 0:
+                    return "";
+                case 1:
+                    return parts[0].Expression == null
+                        ? parts[0].Literal!
+                        : parts[0].EvaluateString(scope, frame);
+                case 2:
+                    return string.Concat(
+                        parts[0].EvaluateString(scope, frame),
+                        parts[1].EvaluateString(scope, frame));
+                case 3:
+                    return string.Concat(
+                        parts[0].EvaluateString(scope, frame),
+                        parts[1].EvaluateString(scope, frame),
+                        parts[2].EvaluateString(scope, frame));
+                case 4:
+                    return string.Concat(
+                        parts[0].EvaluateString(scope, frame),
+                        parts[1].EvaluateString(scope, frame),
+                        parts[2].EvaluateString(scope, frame),
+                        parts[3].EvaluateString(scope, frame));
+                default:
+                    var values = new string[parts.Length];
+                    for (var i = 0; i < parts.Length; i++) values[i] = parts[i].EvaluateString(scope, frame);
+                    return string.Concat(values);
             }
-
-            return result.ToString();
         }
 
         public static Template Parse(string text)
         {
-            if (string.IsNullOrWhiteSpace(text)) return new Template(text, Array.Empty<(string?, LateExpression?, string?)>());
-            var parts = new List<(string?, LateExpression?, string?)>();
+            if (string.IsNullOrWhiteSpace(text)) return new Template(text, Array.Empty<Part>());
+            var parts = new List<Part>();
 
             var literalStart = 0;
             for (var i = 0; i < text.Length; i++)
@@ -63,16 +88,208 @@ namespace BetterRulesEngine
                 var end = FindEnd(text, i, out var colon);
                 if (end <= i + 1) continue; // unclosed or empty: plain text
 
-                if (i > literalStart) parts.Add((text.Substring(literalStart, i - literalStart), null, null));
+                if (i > literalStart) parts.Add(new Part(text.Substring(literalStart, i - literalStart), null, null, null));
                 var expression = text.Substring(i + 1, (colon < 0 ? end : colon) - i - 1);
                 var format = colon < 0 ? "" : text.Substring(colon + 1, end - colon - 1);
-                parts.Add((null, new LateExpression(expression), string.IsNullOrWhiteSpace(format) ? null : "{0:" + format + "}"));
+                var hasFormat = !string.IsNullOrWhiteSpace(format);
+                var isComposite = hasFormat && (format.IndexOf('{') >= 0 || format.IndexOf('}') >= 0);
+                parts.Add(new Part(
+                    null,
+                    new LateExpression(expression),
+                    hasFormat && !isComposite ? format : null,
+                    isComposite ? "{0:" + format + "}" : null));
                 literalStart = end + 1;
                 i = end;
             }
 
-            if (literalStart < text.Length) parts.Add((text.Substring(literalStart), null, null));
+            if (literalStart < text.Length) parts.Add(new Part(text.Substring(literalStart), null, null, null));
             return new Template(text, parts.ToArray());
+        }
+
+        private static MethodInfo GetHelper(string name) =>
+            typeof(Template).GetMethod(name, BindingFlags.NonPublic | BindingFlags.Static)!;
+
+        private static string FormatStruct<T>(T value, string format) where T : struct, IFormattable
+        {
+            try
+            {
+                return value.ToString(format, CultureInfo.CurrentCulture) ?? "";
+            }
+            catch (FormatException ex)
+            {
+                throw new TemplateFormatException(ex);
+            }
+        }
+
+        private static string FormatStructNoFormat<T>(T value) where T : struct =>
+            value.ToString() ?? "";
+
+        private static string FormatNullable<T>(T? value, string format) where T : struct, IFormattable
+        {
+            if (!value.HasValue) return "";
+            try
+            {
+                return value.GetValueOrDefault().ToString(format, CultureInfo.CurrentCulture) ?? "";
+            }
+            catch (FormatException ex)
+            {
+                throw new TemplateFormatException(ex);
+            }
+        }
+
+        private static string FormatNullableNoFormat<T>(T? value) where T : struct =>
+            value.HasValue ? value.GetValueOrDefault().ToString() ?? "" : "";
+
+        private static string FormatObject(object? value, string format)
+        {
+            if (value == null) return "";
+            if (!(value is IFormattable formattable)) return value.ToString() ?? "";
+            try
+            {
+                return formattable.ToString(format, CultureInfo.CurrentCulture) ?? "";
+            }
+            catch (FormatException ex)
+            {
+                throw new TemplateFormatException(ex);
+            }
+        }
+
+        private static string FormatObjectNoFormat(object? value) =>
+            value?.ToString() ?? "";
+
+        private sealed class TemplateFormatException : Exception
+        {
+            public TemplateFormatException(FormatException inner) : base(null, inner) { }
+        }
+
+        private static string FormatSingleValue(object? value, string? rawFormat, string? compositeFormat)
+        {
+            if (compositeFormat != null) return string.Format(CultureInfo.CurrentCulture, compositeFormat, value);
+            if (value == null) return "";
+            if (rawFormat != null && value is IFormattable formattable) return formattable.ToString(rawFormat, CultureInfo.CurrentCulture) ?? "";
+            return value.ToString() ?? "";
+        }
+
+        private static Expression BuildFormatExpression(Expression body, string? rawFormat)
+        {
+            var type = body.Type;
+            if (type == typeof(string)) return Expression.Coalesce(body, Expression.Constant(""));
+
+            if (rawFormat != null)
+            {
+                if (Nullable.GetUnderlyingType(type) is { } underlying)
+                {
+                    return typeof(IFormattable).IsAssignableFrom(underlying)
+                        ? Expression.Call(FormatNullableMethod.MakeGenericMethod(underlying), body, Expression.Constant(rawFormat))
+                        : Expression.Call(FormatNullableNoFormatMethod.MakeGenericMethod(underlying), body);
+                }
+
+                if (type.IsValueType)
+                {
+                    return typeof(IFormattable).IsAssignableFrom(type)
+                        ? Expression.Call(FormatStructMethod.MakeGenericMethod(type), body, Expression.Constant(rawFormat))
+                        : Expression.Call(FormatStructNoFormatMethod.MakeGenericMethod(type), body);
+                }
+
+                return Expression.Call(FormatObjectMethod, Expression.Convert(body, typeof(object)), Expression.Constant(rawFormat));
+            }
+
+            if (Nullable.GetUnderlyingType(type) is { } nullableUnderlying)
+            {
+                return Expression.Call(FormatNullableNoFormatMethod.MakeGenericMethod(nullableUnderlying), body);
+            }
+
+            if (type.IsValueType)
+            {
+                return Expression.Call(FormatStructNoFormatMethod.MakeGenericMethod(type), body);
+            }
+
+            return Expression.Call(FormatObjectNoFormatMethod, Expression.Convert(body, typeof(object)));
+        }
+
+        private sealed class CompiledPart
+        {
+            public CompiledPart(ExpressionScope scope, Func<object?[], string> formatter)
+            {
+                Scope = scope;
+                Formatter = formatter;
+            }
+
+            public ExpressionScope Scope { get; }
+            public Func<object?[], string> Formatter { get; }
+        }
+
+        private sealed class Part
+        {
+            private volatile CompiledPart? _compiled;
+            private volatile bool _compileFailed;
+
+            public Part(string? literal, LateExpression? expression, string? rawFormat, string? compositeFormat)
+            {
+                Literal = literal;
+                Expression = expression;
+                RawFormat = rawFormat;
+                CompositeFormat = compositeFormat;
+            }
+
+            public string? Literal { get; }
+            public LateExpression? Expression { get; }
+            public string? RawFormat { get; }
+            public string? CompositeFormat { get; }
+
+            public string EvaluateString(ExpressionScope scope, object?[] frame)
+            {
+                if (Expression == null) return Literal!;
+
+                if (CompositeFormat == null && !scope.HasUntypedSlots && scope.UsesDefaultCompiler && !_compileFailed)
+                {
+                    var cached = _compiled;
+                    var formatter = cached != null && ReferenceEquals(cached.Scope, scope)
+                        ? cached.Formatter
+                        : CompileForScope(scope);
+                    if (formatter != null)
+                    {
+                        try
+                        {
+                            return formatter(frame);
+                        }
+                        catch (TemplateFormatException ex)
+                        {
+                            ExceptionDispatchInfo.Capture(ex.InnerException!).Throw();
+                            throw;
+                        }
+                        catch (Exception ex) when (!(ex is OperationCanceledException))
+                        {
+                            throw RuleException.ForExpression(Expression.Text, ex, scope.ExplainLate<object?>(Expression.Text, frame, ex));
+                        }
+                    }
+                }
+
+                return FormatSingleValue(Expression.Evaluate(scope, frame), RawFormat, CompositeFormat);
+            }
+
+            private Func<object?[], string>? CompileForScope(ExpressionScope scope)
+            {
+                try
+                {
+                    var body = scope.Parse(Expression!.Text, null);
+                    if (body.Type == typeof(void))
+                    {
+                        _compileFailed = true;
+                        return null;
+                    }
+
+                    var formatted = BuildFormatExpression(body, RawFormat);
+                    var formatter = scope.CompileExpression<string>(formatted);
+                    _compiled = new CompiledPart(scope, formatter);
+                    return formatter;
+                }
+                catch (RuleExpressionException)
+                {
+                    _compileFailed = true;
+                    return null;
+                }
+            }
         }
 
         /// <summary>Finds the closing brace on the same line, and the colon that starts the format, if any.</summary>

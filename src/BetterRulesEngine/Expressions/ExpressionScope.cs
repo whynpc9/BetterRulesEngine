@@ -16,12 +16,14 @@ namespace BetterRulesEngine
         private readonly RuleEngineOptions _options;
         private readonly IExpressionLanguage _language;
         private readonly TypeSet _types;
+        private readonly Slot[] _slots;
         private readonly ParameterExpression[] _parameters;
         private readonly ConcurrentDictionary<(string Text, Type Result), Compiled> _compiled =
             new ConcurrentDictionary<(string, Type), Compiled>();
         private readonly ConcurrentDictionary<string, Template> _templates = new ConcurrentDictionary<string, Template>();
-        private readonly ConcurrentDictionary<InputShape, ExpressionScope> _runtimeScopes =
-            new ConcurrentDictionary<InputShape, ExpressionScope>();
+        private readonly ConcurrentDictionary<Type[], RuntimeScopeEntry> _runtimeScopes =
+            new ConcurrentDictionary<Type[], RuntimeScopeEntry>(TypeArrayComparer.Instance);
+        private volatile RuntimeScopeEntry? _lastRuntimeScope;
         private ConcurrentDictionary<(string Text, Type Result), TracedExpression?>? _traced; // created by the first failure
 
         public ExpressionScope(RuleEngineOptions options, IExpressionLanguage language, TypeSet types, IReadOnlyList<Slot> slots,
@@ -31,13 +33,22 @@ namespace BetterRulesEngine
             _options = options;
             _language = language;
             _types = types;
-            _parameters = slots.Select(s => s.Parameter).ToArray();
-            Slots = slots;
-            HasUntypedSlots = slots.Any(s => s.Type == typeof(object));
+            _slots = slots as Slot[] ?? slots.ToArray();
+            _parameters = new ParameterExpression[_slots.Length];
+            var hasUntyped = false;
+            for (var i = 0; i < _slots.Length; i++)
+            {
+                _parameters[i] = _slots[i].Parameter;
+                if (_slots[i].Type == typeof(object)) hasUntyped = true;
+            }
+
+            Slots = _slots;
+            HasUntypedSlots = hasUntyped;
         }
 
         public IReadOnlyList<Slot> Slots { get; }
         public bool AllowReflection => _options.AllowReflection;
+        public bool UsesDefaultCompiler => ReferenceEquals(_options.ExpressionCompiler, RuleEngineOptions.DefaultCompiler);
         public IExpressionLanguage Language => _language;
         public TypeSet Types => _types;
 
@@ -65,10 +76,16 @@ namespace BetterRulesEngine
         public Func<object?[], T> Compile<T>(string? text)
         {
             var body = Parse(text, typeof(T) == typeof(object) ? null : typeof(T));
+            return CompileExpression<T>(body);
+        }
+
+        /// <summary>Compiles an already-parsed expression tree against this scope's slots and shape cache.</summary>
+        internal Func<object?[], T> CompileExpression<T>(Expression body)
+        {
 #if !NETSTANDARD2_0
-            return FrameLambda.Compile<T>(body, Slots, _options.ExpressionCompiler, Conditions.Shapes);
+            return FrameLambda.Compile<T>(body, _slots, _options.ExpressionCompiler, Conditions.Shapes);
 #else
-            return FrameLambda.Compile<T>(body, Slots, _options.ExpressionCompiler);
+            return FrameLambda.Compile<T>(body, _slots, _options.ExpressionCompiler);
 #endif
         }
 
@@ -246,22 +263,87 @@ namespace BetterRulesEngine
         /// <summary>This scope with every slot retyped to its current value, or null if nothing would change.</summary>
         private ExpressionScope? GetRuntimeScope(object?[] frame)
         {
-            var types = new Type[Slots.Count];
+            var slots = _slots;
+            var count = slots.Length;
+            var last = _lastRuntimeScope;
             var changed = false;
-            for (var i = 0; i < types.Length; i++)
+            var matchesLast = last != null && last.Types.Length == count;
+            for (var i = 0; i < count; i++)
             {
-                types[i] = frame[Slots[i].Index]?.GetType() ?? Slots[i].Type;
-                changed |= types[i] != Slots[i].Type;
+                var slot = slots[i];
+                var actual = frame[slot.Index]?.GetType() ?? slot.Type;
+                if (actual != slot.Type) changed = true;
+                if (matchesLast && actual != last!.Types[i]) matchesLast = false;
             }
 
             if (!changed) return null;
-            var shape = new InputShape(Slots.Select(s => s.Name).ToArray(), types);
-            if (_runtimeScopes.TryGetValue(shape, out var scope)) return scope;
+            if (matchesLast) return last!.Scope;
 
-            var slots = Slots.Select((s, i) => new Slot(s.Name, types[i], s.Index)).ToArray();
-            scope = new ExpressionScope(_options, _language, TypeSet.Create(_options, types.Concat(_types.Types)), slots);
+            var types = new Type[count];
+            for (var i = 0; i < count; i++)
+            {
+                var slot = slots[i];
+                types[i] = frame[slot.Index]?.GetType() ?? slot.Type;
+            }
+
+            if (_runtimeScopes.TryGetValue(types, out var existing))
+            {
+                _lastRuntimeScope = existing;
+                return existing.Scope;
+            }
+
+            var runtimeSlots = new Slot[count];
+            for (var i = 0; i < count; i++)
+            {
+                var s = slots[i];
+                runtimeSlots[i] = new Slot(s.Name, types[i], s.Index);
+            }
+
+            var scope = new ExpressionScope(_options, _language, TypeSet.Create(_options, types.Concat(_types.Types)), runtimeSlots);
+            var entry = new RuntimeScopeEntry(types, scope);
             Trim(_runtimeScopes);
-            return _runtimeScopes[shape] = scope;
+            _runtimeScopes[types] = entry;
+            _lastRuntimeScope = entry;
+            return scope;
+        }
+
+        private sealed class RuntimeScopeEntry
+        {
+            public RuntimeScopeEntry(Type[] types, ExpressionScope scope)
+            {
+                Types = types;
+                Scope = scope;
+            }
+
+            public Type[] Types { get; }
+            public ExpressionScope Scope { get; }
+        }
+
+        private sealed class TypeArrayComparer : IEqualityComparer<Type[]>
+        {
+            public static readonly TypeArrayComparer Instance = new TypeArrayComparer();
+
+            public bool Equals(Type[]? x, Type[]? y)
+            {
+                if (ReferenceEquals(x, y)) return true;
+                if (x == null || y == null || x.Length != y.Length) return false;
+                for (var i = 0; i < x.Length; i++)
+                {
+                    if (x[i] != y[i]) return false;
+                }
+
+                return true;
+            }
+
+            public int GetHashCode(Type[] obj)
+            {
+                unchecked
+                {
+                    var hash = 17;
+                    for (var i = 0; i < obj.Length; i++) hash = hash * 31 + obj[i].GetHashCode();
+                    return hash;
+                }
+            }
         }
 
         private void Trim<TKey, TValue>(ConcurrentDictionary<TKey, TValue> cache) where TKey : notnull
@@ -355,8 +437,25 @@ namespace BetterRulesEngine
             return true;
         }
 
-        public bool Equals(InputShape? other) =>
-            other != null && _hashCode == other._hashCode && _names.SequenceEqual(other._names) && _types.SequenceEqual(other._types);
+        public bool Equals(InputShape? other)
+        {
+            if (ReferenceEquals(this, other)) return true;
+            if (other == null || _hashCode != other._hashCode || _names.Length != other._names.Length || _types.Length != other._types.Length)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < _names.Length; i++)
+            {
+                if (_types[i] != other._types[i] ||
+                    (!ReferenceEquals(_names[i], other._names[i]) && !string.Equals(_names[i], other._names[i], StringComparison.Ordinal)))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
 
         public override bool Equals(object? obj) => Equals(obj as InputShape);
         public override int GetHashCode() => _hashCode;

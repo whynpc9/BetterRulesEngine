@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Linq.Expressions;
 using System.Reflection;
+using System.Runtime.ExceptionServices;
 
 namespace BetterRulesEngine
 {
@@ -50,9 +51,10 @@ namespace BetterRulesEngine
             object? value;
             try
             {
-                value = node is ConstantExpression constant
-                    ? constant.Value
-                    : Expression.Lambda<Func<object?>>(Expression.Convert(node, typeof(object))).Compile()();
+                if (!TryEvaluateConstant(node, out value))
+                {
+                    value = Expression.Lambda<Func<object?>>(Expression.Convert(node, typeof(object))).Compile()();
+                }
             }
             catch (Exception)
             {
@@ -61,6 +63,733 @@ namespace BetterRulesEngine
 
             if (value != null) Values.Add(value);
             return true;
+        }
+
+        /// <summary>Evaluates a constant expression tree directly without compiling a DynamicMethod. Returns false if unsupported.</summary>
+        private static bool TryEvaluateConstant(Expression node, out object? value)
+        {
+            switch (node)
+            {
+                case ConstantExpression constant:
+                    value = constant.Value;
+                    return true;
+                case UnaryExpression unary:
+                    return TryEvaluateUnary(unary, out value);
+                case MemberExpression member:
+                    return TryEvaluateMember(member, out value);
+                case NewExpression creation:
+                    return TryEvaluateNew(creation, out value);
+                case MethodCallExpression call:
+                    return TryEvaluateCall(call, out value);
+                case BinaryExpression binary:
+                    return TryEvaluateBinary(binary, out value);
+                case ConditionalExpression conditional:
+                    return TryEvaluateConditional(conditional, out value);
+                default:
+                    value = null;
+                    return false;
+            }
+        }
+
+        private static bool TryEvaluateUnary(UnaryExpression unary, out object? value)
+        {
+            if (!TryEvaluateConstant(unary.Operand, out var operand))
+            {
+                value = null;
+                return false;
+            }
+
+            if (unary.Method != null)
+            {
+                return TryEvaluateUnaryMethod(unary, operand, out value);
+            }
+
+            switch (unary.NodeType)
+            {
+                case ExpressionType.Convert:
+                case ExpressionType.ConvertChecked:
+                    return TryEvaluateConvert(unary, operand, unary.NodeType == ExpressionType.ConvertChecked, out value);
+                case ExpressionType.Negate:
+                case ExpressionType.NegateChecked:
+                    return TryEvaluateNegate(unary, operand, unary.NodeType == ExpressionType.NegateChecked, out value);
+                case ExpressionType.UnaryPlus:
+                    return TryEvaluateUnaryPlus(unary, operand, out value);
+                case ExpressionType.Not:
+                case ExpressionType.OnesComplement:
+                    return TryEvaluateNot(unary, operand, out value);
+                default:
+                    value = null;
+                    return false;
+            }
+        }
+
+        private static bool TryEvaluateUnaryMethod(UnaryExpression unary, object? operand, out object? value)
+        {
+            var method = unary.Method!;
+            if (!method.IsStatic || method.GetParameters().Length != 1)
+            {
+                value = null;
+                return false;
+            }
+
+            if (operand == null)
+            {
+                if (unary.IsLifted)
+                {
+                    if (unary.IsLiftedToNull)
+                    {
+                        value = null;
+                        return true;
+                    }
+
+                    throw new InvalidOperationException("Nullable object must have a value.");
+                }
+
+                value = InvokeStatic(method, new object?[] { null });
+                return true;
+            }
+
+            if (method.DeclaringType == typeof(decimal))
+            {
+                if (unary.NodeType == ExpressionType.Convert || unary.NodeType == ExpressionType.ConvertChecked)
+                {
+                    if (Unwrap(unary.Type) == typeof(decimal) && TryConvertToDecimal(operand, out var dec))
+                    {
+                        value = dec;
+                        return true;
+                    }
+                }
+                else if ((unary.NodeType == ExpressionType.Negate || unary.NodeType == ExpressionType.NegateChecked) && operand is decimal d)
+                {
+                    value = -d;
+                    return true;
+                }
+                else if (unary.NodeType == ExpressionType.UnaryPlus && operand is decimal dp)
+                {
+                    value = +dp;
+                    return true;
+                }
+            }
+
+            value = InvokeStatic(method, new object?[] { operand });
+            return true;
+        }
+
+        private static bool TryConvertToDecimal(object operand, out decimal result)
+        {
+            switch (operand)
+            {
+                case int v: result = v; return true;
+                case long v: result = v; return true;
+                case short v: result = v; return true;
+                case sbyte v: result = v; return true;
+                case byte v: result = v; return true;
+                case ushort v: result = v; return true;
+                case uint v: result = v; return true;
+                case ulong v: result = v; return true;
+                case char v: result = v; return true;
+                case float v: result = (decimal)v; return true;
+                case double v: result = (decimal)v; return true;
+                case decimal v: result = v; return true;
+                default: result = 0m; return false;
+            }
+        }
+
+        private static bool TryEvaluateConvert(UnaryExpression unary, object? operand, bool isChecked, out object? value)
+        {
+            var targetType = unary.Type;
+            var targetUnderlying = Unwrap(targetType);
+            var targetIsNullable = targetUnderlying != targetType;
+
+            if (operand == null)
+            {
+                if (!targetType.IsValueType || targetIsNullable)
+                {
+                    value = null;
+                    return true;
+                }
+
+                if (Unwrap(unary.Operand.Type) != unary.Operand.Type)
+                {
+                    throw new InvalidOperationException("Nullable object must have a value.");
+                }
+
+                throw new NullReferenceException();
+            }
+
+            if (targetUnderlying.IsInstanceOfType(operand))
+            {
+                value = operand;
+                return true;
+            }
+
+            var sourceUnderlying = Unwrap(unary.Operand.Type);
+            if (!sourceUnderlying.IsValueType)
+            {
+                if (!targetUnderlying.IsValueType) throw new InvalidCastException();
+                value = null;
+                return false;
+            }
+
+            return TryConvertNumeric(operand, sourceUnderlying, targetUnderlying, isChecked, out value);
+        }
+
+        private static bool IsPrimitiveNumericOrEnum(Type type)
+        {
+            if (type.IsEnum) return true;
+            switch (Type.GetTypeCode(type))
+            {
+                case TypeCode.SByte:
+                case TypeCode.Byte:
+                case TypeCode.Int16:
+                case TypeCode.UInt16:
+                case TypeCode.Int32:
+                case TypeCode.UInt32:
+                case TypeCode.Int64:
+                case TypeCode.UInt64:
+                case TypeCode.Char:
+                case TypeCode.Single:
+                case TypeCode.Double:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private static bool TryConvertNumeric(object operand, Type sourceType, Type targetType, bool isChecked, out object? value)
+        {
+            if (!IsPrimitiveNumericOrEnum(sourceType) || !IsPrimitiveNumericOrEnum(targetType))
+            {
+                value = null;
+                return false;
+            }
+
+            var targetCode = Type.GetTypeCode(targetType);
+            object converted;
+            switch (Type.GetTypeCode(sourceType))
+            {
+                case TypeCode.SByte:
+                    converted = ConvertFromSigned(sourceType.IsEnum ? Convert.ToSByte(operand, null) : (sbyte)operand, targetCode, isChecked);
+                    break;
+                case TypeCode.Int16:
+                    converted = ConvertFromSigned(sourceType.IsEnum ? Convert.ToInt16(operand, null) : (short)operand, targetCode, isChecked);
+                    break;
+                case TypeCode.Int32:
+                    converted = ConvertFromSigned(sourceType.IsEnum ? Convert.ToInt32(operand, null) : (int)operand, targetCode, isChecked);
+                    break;
+                case TypeCode.Int64:
+                    converted = ConvertFromSigned(sourceType.IsEnum ? Convert.ToInt64(operand, null) : (long)operand, targetCode, isChecked);
+                    break;
+                case TypeCode.Byte:
+                    converted = ConvertFromUnsigned(sourceType.IsEnum ? Convert.ToByte(operand, null) : (byte)operand, targetCode, isChecked);
+                    break;
+                case TypeCode.UInt16:
+                    converted = ConvertFromUnsigned(sourceType.IsEnum ? Convert.ToUInt16(operand, null) : (ushort)operand, targetCode, isChecked);
+                    break;
+                case TypeCode.Char:
+                    converted = ConvertFromUnsigned((char)operand, targetCode, isChecked);
+                    break;
+                case TypeCode.UInt32:
+                    converted = ConvertFromUnsigned(sourceType.IsEnum ? Convert.ToUInt32(operand, null) : (uint)operand, targetCode, isChecked);
+                    break;
+                case TypeCode.UInt64:
+                    converted = ConvertFromUnsigned(sourceType.IsEnum ? Convert.ToUInt64(operand, null) : (ulong)operand, targetCode, isChecked);
+                    break;
+                case TypeCode.Single:
+                    converted = ConvertFromDouble((float)operand, targetCode, isChecked);
+                    break;
+                case TypeCode.Double:
+                    converted = ConvertFromDouble((double)operand, targetCode, isChecked);
+                    break;
+                default:
+                    value = null;
+                    return false;
+            }
+
+            value = targetType.IsEnum ? Enum.ToObject(targetType, converted) : converted;
+            return true;
+        }
+
+        private static object ConvertFromSigned(long v, TypeCode target, bool isChecked)
+        {
+            switch (target)
+            {
+                case TypeCode.SByte: return isChecked ? checked((sbyte)v) : unchecked((sbyte)v);
+                case TypeCode.Byte: return isChecked ? checked((byte)v) : unchecked((byte)v);
+                case TypeCode.Int16: return isChecked ? checked((short)v) : unchecked((short)v);
+                case TypeCode.UInt16: return isChecked ? checked((ushort)v) : unchecked((ushort)v);
+                case TypeCode.Char: return isChecked ? checked((char)v) : unchecked((char)v);
+                case TypeCode.Int32: return isChecked ? checked((int)v) : unchecked((int)v);
+                case TypeCode.UInt32: return isChecked ? checked((uint)v) : unchecked((uint)v);
+                case TypeCode.Int64: return v;
+                case TypeCode.UInt64: return isChecked ? checked((ulong)v) : unchecked((ulong)v);
+                case TypeCode.Single: return (float)v;
+                case TypeCode.Double: return (double)v;
+                default: throw new InvalidCastException();
+            }
+        }
+
+        private static object ConvertFromUnsigned(ulong v, TypeCode target, bool isChecked)
+        {
+            switch (target)
+            {
+                case TypeCode.SByte: return isChecked ? checked((sbyte)v) : unchecked((sbyte)v);
+                case TypeCode.Byte: return isChecked ? checked((byte)v) : unchecked((byte)v);
+                case TypeCode.Int16: return isChecked ? checked((short)v) : unchecked((short)v);
+                case TypeCode.UInt16: return isChecked ? checked((ushort)v) : unchecked((ushort)v);
+                case TypeCode.Char: return isChecked ? checked((char)v) : unchecked((char)v);
+                case TypeCode.Int32: return isChecked ? checked((int)v) : unchecked((int)v);
+                case TypeCode.UInt32: return isChecked ? checked((uint)v) : unchecked((uint)v);
+                case TypeCode.Int64: return isChecked ? checked((long)v) : unchecked((long)v);
+                case TypeCode.UInt64: return v;
+                case TypeCode.Single: return (float)v;
+                case TypeCode.Double: return (double)v;
+                default: throw new InvalidCastException();
+            }
+        }
+
+        private static object ConvertFromDouble(double v, TypeCode target, bool isChecked)
+        {
+            switch (target)
+            {
+                case TypeCode.SByte: return isChecked ? checked((sbyte)v) : unchecked((sbyte)v);
+                case TypeCode.Byte: return isChecked ? checked((byte)v) : unchecked((byte)v);
+                case TypeCode.Int16: return isChecked ? checked((short)v) : unchecked((short)v);
+                case TypeCode.UInt16: return isChecked ? checked((ushort)v) : unchecked((ushort)v);
+                case TypeCode.Char: return isChecked ? checked((char)v) : unchecked((char)v);
+                case TypeCode.Int32: return isChecked ? checked((int)v) : unchecked((int)v);
+                case TypeCode.UInt32: return isChecked ? checked((uint)v) : unchecked((uint)v);
+                case TypeCode.Int64: return isChecked ? checked((long)v) : unchecked((long)v);
+                case TypeCode.UInt64: return isChecked ? checked((ulong)v) : unchecked((ulong)v);
+                case TypeCode.Single: return (float)v;
+                case TypeCode.Double: return v;
+                default: throw new InvalidCastException();
+            }
+        }
+
+        private static bool TryEvaluateNegate(UnaryExpression unary, object? operand, bool isChecked, out object? value)
+        {
+            if (operand == null)
+            {
+                if (unary.IsLiftedToNull)
+                {
+                    value = null;
+                    return true;
+                }
+
+                if (unary.IsLifted) throw new InvalidOperationException("Nullable object must have a value.");
+                value = null;
+                return false;
+            }
+
+            switch (operand)
+            {
+                case int v: value = isChecked ? checked(-v) : unchecked(-v); return true;
+                case long v: value = isChecked ? checked(-v) : unchecked(-v); return true;
+                case short v: value = isChecked ? checked((short)-v) : unchecked((short)-v); return true;
+                case sbyte v: value = isChecked ? checked((sbyte)-v) : unchecked((sbyte)-v); return true;
+                case float v: value = -v; return true;
+                case double v: value = -v; return true;
+                case decimal v: value = -v; return true;
+                default: value = null; return false;
+            }
+        }
+
+        private static bool TryEvaluateUnaryPlus(UnaryExpression unary, object? operand, out object? value)
+        {
+            if (operand == null)
+            {
+                if (unary.IsLiftedToNull)
+                {
+                    value = null;
+                    return true;
+                }
+
+                if (unary.IsLifted) throw new InvalidOperationException("Nullable object must have a value.");
+                value = null;
+                return false;
+            }
+
+            if (Unwrap(unary.Type).IsInstanceOfType(operand))
+            {
+                value = operand;
+                return true;
+            }
+
+            value = null;
+            return false;
+        }
+
+        private static bool TryEvaluateNot(UnaryExpression unary, object? operand, out object? value)
+        {
+            if (operand == null)
+            {
+                if (unary.IsLiftedToNull)
+                {
+                    value = null;
+                    return true;
+                }
+
+                if (unary.IsLifted) throw new InvalidOperationException("Nullable object must have a value.");
+                value = null;
+                return false;
+            }
+
+            var target = Unwrap(unary.Type);
+            if (operand is bool b && target == typeof(bool))
+            {
+                value = !b;
+                return true;
+            }
+
+            if (target.IsEnum)
+            {
+                switch (Type.GetTypeCode(target))
+                {
+                    case TypeCode.SByte: value = Enum.ToObject(target, (sbyte)~Convert.ToSByte(operand, null)); return true;
+                    case TypeCode.Byte: value = Enum.ToObject(target, (byte)~Convert.ToByte(operand, null)); return true;
+                    case TypeCode.Int16: value = Enum.ToObject(target, (short)~Convert.ToInt16(operand, null)); return true;
+                    case TypeCode.UInt16: value = Enum.ToObject(target, (ushort)~Convert.ToUInt16(operand, null)); return true;
+                    case TypeCode.Int32: value = Enum.ToObject(target, ~Convert.ToInt32(operand, null)); return true;
+                    case TypeCode.UInt32: value = Enum.ToObject(target, ~Convert.ToUInt32(operand, null)); return true;
+                    case TypeCode.Int64: value = Enum.ToObject(target, ~Convert.ToInt64(operand, null)); return true;
+                    case TypeCode.UInt64: value = Enum.ToObject(target, ~Convert.ToUInt64(operand, null)); return true;
+                    default: value = null; return false;
+                }
+            }
+
+            switch (operand)
+            {
+                case int v: value = ~v; return true;
+                case uint v: value = ~v; return true;
+                case long v: value = ~v; return true;
+                case ulong v: value = ~v; return true;
+                case short v: value = (short)~v; return true;
+                case ushort v: value = (ushort)~v; return true;
+                case sbyte v: value = (sbyte)~v; return true;
+                case byte v: value = (byte)~v; return true;
+                default: value = null; return false;
+            }
+        }
+
+        private static bool TryEvaluateMember(MemberExpression member, out object? value)
+        {
+            object? instance = null;
+            if (member.Expression != null)
+            {
+                if (!TryEvaluateConstant(member.Expression, out instance))
+                {
+                    value = null;
+                    return false;
+                }
+
+                if (Unwrap(member.Expression.Type) != member.Expression.Type)
+                {
+                    if (member.Member is PropertyInfo nullableProperty)
+                    {
+                        if (nullableProperty.Name == nameof(Nullable<int>.HasValue))
+                        {
+                            value = instance != null;
+                            return true;
+                        }
+
+                        if (nullableProperty.Name == nameof(Nullable<int>.Value))
+                        {
+                            if (instance == null) throw new InvalidOperationException("Nullable object must have a value.");
+                            value = instance;
+                            return true;
+                        }
+                    }
+
+                    value = null;
+                    return false;
+                }
+
+                if (instance == null) throw new NullReferenceException();
+            }
+
+            switch (member.Member)
+            {
+                case FieldInfo field:
+                    value = field.GetValue(instance);
+                    return true;
+                case PropertyInfo property when property.GetIndexParameters().Length == 0:
+                    try
+                    {
+                        value = property.GetValue(instance);
+                        return true;
+                    }
+                    catch (TargetInvocationException ex) when (ex.InnerException != null)
+                    {
+                        ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+                        throw;
+                    }
+                default:
+                    value = null;
+                    return false;
+            }
+        }
+
+        private static bool TryEvaluateNew(NewExpression creation, out object? value)
+        {
+            if (creation.Constructor == null)
+            {
+                if (creation.Arguments.Count == 0)
+                {
+                    value = Activator.CreateInstance(creation.Type);
+                    return true;
+                }
+
+                value = null;
+                return false;
+            }
+
+            if (HasByRefParameters(creation.Constructor) || !TryEvaluateArguments(creation.Arguments, out var args))
+            {
+                value = null;
+                return false;
+            }
+
+            try
+            {
+                value = creation.Constructor.Invoke(args);
+                return true;
+            }
+            catch (TargetInvocationException ex) when (ex.InnerException != null)
+            {
+                ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+                throw;
+            }
+        }
+
+        private static bool TryEvaluateCall(MethodCallExpression call, out object? value)
+        {
+            if (HasByRefParameters(call.Method))
+            {
+                value = null;
+                return false;
+            }
+
+            object? instance = null;
+            if (call.Object != null)
+            {
+                if (Unwrap(call.Object.Type) != call.Object.Type || !TryEvaluateConstant(call.Object, out instance))
+                {
+                    value = null;
+                    return false;
+                }
+            }
+
+            if (!TryEvaluateArguments(call.Arguments, out var args))
+            {
+                value = null;
+                return false;
+            }
+
+            if (call.Object != null && instance == null) throw new NullReferenceException();
+
+            try
+            {
+                value = call.Method.Invoke(instance, args);
+                return true;
+            }
+            catch (TargetInvocationException ex) when (ex.InnerException != null)
+            {
+                ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+                throw;
+            }
+        }
+
+        private static bool TryEvaluateBinary(BinaryExpression binary, out object? value)
+        {
+            if (binary.Conversion != null ||
+                binary.NodeType == ExpressionType.AndAlso ||
+                binary.NodeType == ExpressionType.OrElse ||
+                binary.NodeType == ExpressionType.Coalesce)
+            {
+                value = null;
+                return false;
+            }
+
+            if (!TryEvaluateConstant(binary.Left, out var left) || !TryEvaluateConstant(binary.Right, out var right))
+            {
+                value = null;
+                return false;
+            }
+
+            if (binary.Method != null)
+            {
+                if (!binary.Method.IsStatic || binary.Method.GetParameters().Length != 2)
+                {
+                    value = null;
+                    return false;
+                }
+
+                if (left == null || right == null)
+                {
+                    if (binary.IsLiftedToNull)
+                    {
+                        value = null;
+                        return true;
+                    }
+
+                    if (binary.IsLifted)
+                    {
+                        if (binary.NodeType == ExpressionType.Equal)
+                        {
+                            value = left == null && right == null;
+                            return true;
+                        }
+
+                        if (binary.NodeType == ExpressionType.NotEqual)
+                        {
+                            value = (left == null) != (right == null);
+                            return true;
+                        }
+
+                        if (IsComparison(binary.NodeType))
+                        {
+                            value = false;
+                            return true;
+                        }
+
+                        throw new InvalidOperationException("Nullable object must have a value.");
+                    }
+                }
+
+                value = InvokeStatic(binary.Method, new object?[] { left, right });
+                return true;
+            }
+
+            if (left == null || right == null)
+            {
+                if (binary.IsLiftedToNull)
+                {
+                    value = null;
+                    return true;
+                }
+
+                if (binary.IsLifted)
+                {
+                    if (binary.NodeType == ExpressionType.Equal)
+                    {
+                        value = left == null && right == null;
+                        return true;
+                    }
+
+                    if (binary.NodeType == ExpressionType.NotEqual)
+                    {
+                        value = (left == null) != (right == null);
+                        return true;
+                    }
+
+                    if (IsComparison(binary.NodeType))
+                    {
+                        value = false;
+                        return true;
+                    }
+
+                    throw new InvalidOperationException("Nullable object must have a value.");
+                }
+
+                value = null;
+                return false;
+            }
+
+            var isChecked = binary.NodeType == ExpressionType.AddChecked ||
+                binary.NodeType == ExpressionType.SubtractChecked ||
+                binary.NodeType == ExpressionType.MultiplyChecked;
+            switch (binary.NodeType)
+            {
+                case ExpressionType.Add:
+                case ExpressionType.AddChecked:
+                    if (left is int a1 && right is int b1) { value = isChecked ? checked(a1 + b1) : unchecked(a1 + b1); return true; }
+                    if (left is long a2 && right is long b2) { value = isChecked ? checked(a2 + b2) : unchecked(a2 + b2); return true; }
+                    if (left is double a3 && right is double b3) { value = a3 + b3; return true; }
+                    if (left is float a4 && right is float b4) { value = a4 + b4; return true; }
+                    break;
+                case ExpressionType.Subtract:
+                case ExpressionType.SubtractChecked:
+                    if (left is int s1 && right is int s2) { value = isChecked ? checked(s1 - s2) : unchecked(s1 - s2); return true; }
+                    if (left is long s3 && right is long s4) { value = isChecked ? checked(s3 - s4) : unchecked(s3 - s4); return true; }
+                    if (left is double s5 && right is double s6) { value = s5 - s6; return true; }
+                    if (left is float s7 && right is float s8) { value = s7 - s8; return true; }
+                    break;
+                case ExpressionType.Multiply:
+                case ExpressionType.MultiplyChecked:
+                    if (left is int m1 && right is int m2) { value = isChecked ? checked(m1 * m2) : unchecked(m1 * m2); return true; }
+                    if (left is long m3 && right is long m4) { value = isChecked ? checked(m3 * m4) : unchecked(m3 * m4); return true; }
+                    if (left is double m5 && right is double m6) { value = m5 * m6; return true; }
+                    if (left is float m7 && right is float m8) { value = m7 * m8; return true; }
+                    break;
+                case ExpressionType.Divide:
+                    if (left is int d1 && right is int d2) { value = d1 / d2; return true; }
+                    if (left is long d3 && right is long d4) { value = d3 / d4; return true; }
+                    if (left is double d5 && right is double d6) { value = d5 / d6; return true; }
+                    if (left is float d7 && right is float d8) { value = d7 / d8; return true; }
+                    break;
+                case ExpressionType.Modulo:
+                    if (left is int r1 && right is int r2) { value = r1 % r2; return true; }
+                    if (left is long r3 && right is long r4) { value = r3 % r4; return true; }
+                    if (left is double r5 && right is double r6) { value = r5 % r6; return true; }
+                    if (left is float r7 && right is float r8) { value = r7 % r8; return true; }
+                    break;
+            }
+
+            value = null;
+            return false;
+        }
+
+        private static bool TryEvaluateConditional(ConditionalExpression conditional, out object? value)
+        {
+            if (!TryEvaluateConstant(conditional.Test, out var test) || !(test is bool condition))
+            {
+                value = null;
+                return false;
+            }
+
+            return TryEvaluateConstant(condition ? conditional.IfTrue : conditional.IfFalse, out value);
+        }
+
+        private static bool HasByRefParameters(MethodBase method)
+        {
+            var parameters = method.GetParameters();
+            for (var i = 0; i < parameters.Length; i++)
+            {
+                if (parameters[i].ParameterType.IsByRef) return true;
+            }
+
+            return false;
+        }
+
+        private static bool TryEvaluateArguments(IList<Expression> arguments, out object?[] values)
+        {
+            if (arguments.Count == 0)
+            {
+                values = Array.Empty<object?>();
+                return true;
+            }
+
+            values = new object?[arguments.Count];
+            for (var i = 0; i < arguments.Count; i++)
+            {
+                if (!TryEvaluateConstant(arguments[i], out values[i])) return false;
+            }
+
+            return true;
+        }
+
+        private static object? InvokeStatic(MethodInfo method, object?[] args)
+        {
+            try
+            {
+                return method.Invoke(null, args);
+            }
+            catch (TargetInvocationException ex) when (ex.InnerException != null)
+            {
+                ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+                throw;
+            }
         }
 
         private static bool IsComparison(ExpressionType type) => type == ExpressionType.Equal || type == ExpressionType.NotEqual ||

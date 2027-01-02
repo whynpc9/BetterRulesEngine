@@ -13,13 +13,16 @@ namespace BetterRulesEngine
     /// </summary>
     public sealed class RuleEngine
     {
+        private const int FastAdHocCacheLimit = 8;
+
         private readonly RuleEngineOptions _options;
         private readonly IInputAdapter[] _adapters;
         private readonly bool _hasCustomAdapters;
         private readonly object _writeLock = new object();
         private readonly ConcurrentDictionary<InputShape, ExpressionScope> _adHocScopes =
             new ConcurrentDictionary<InputShape, ExpressionScope>();
-        private Tuple<InputShape, ExpressionScope>? _lastAdHocScope;
+        private AdHocEntry[] _fastAdHocScopes = Array.Empty<AdHocEntry>();
+        private int _adHocScopeCount;
 
         // Replaced as a whole on every change, so executions always see a consistent set of workflows.
         private volatile Dictionary<string, WorkflowEntry> _workflows = new Dictionary<string, WorkflowEntry>();
@@ -117,14 +120,17 @@ namespace BetterRulesEngine
             var plan = GetPlanAndFrame(_workflows, workflowName, inputs, out var frame);
             var table = GetTable(plan, workflowName);
             var evaluated = plan.EvaluateFrame(frame, cancellationToken);
-            var results = new WorkflowResult(workflowName, evaluated).ThrowIfErrors();
+            var results = new WorkflowResult(workflowName, evaluated);
             DecisionHit[] hits;
             if (table.HitPolicy == HitPolicy.First)
             {
-                if (evaluated.Length > 0 && evaluated[evaluated.Length - 1].IsSuccess)
+                if (evaluated.Length > 0)
                 {
                     var last = evaluated[evaluated.Length - 1];
-                    hits = new[] { new DecisionHit(last, last.Node.Row!.Number, table) };
+                    if (last.HasErrors) results.ThrowIfErrors();
+                    hits = last.IsSuccess
+                        ? new[] { new DecisionHit(last, last.Node.Row!.Number, table) }
+                        : Array.Empty<DecisionHit>();
                 }
                 else
                 {
@@ -136,7 +142,9 @@ namespace BetterRulesEngine
                 var count = 0;
                 for (var i = 0; i < evaluated.Length; i++)
                 {
-                    if (evaluated[i].IsSuccess) count++;
+                    var r = evaluated[i];
+                    if (r.HasErrors) results.ThrowIfErrors();
+                    if (r.IsSuccess) count++;
                 }
 
                 if (count == 0)
@@ -467,6 +475,28 @@ namespace BetterRulesEngine
                         $"Error while executing action `{action.Arguments.ActionName}` of rule `{result.RuleName}`", result.RuleName);
                 }
             }
+            else if (action.EvaluateRule != null)
+            {
+                try
+                {
+                    var task = RunEvaluateRuleFast(workflows, result, isSuccess, action.EvaluateRule, depth, cancellationToken);
+                    if (!task.IsCompletedSuccessfully)
+                    {
+                        return CompleteActionAsync(task, workflowName, result, action, started, cancellationToken);
+                    }
+
+                    result.Output = task.Result;
+                }
+                catch (OperationCanceledException ex) when (cancellationToken.IsCancellationRequested)
+                {
+                    return FaultedAsync(ex);
+                }
+                catch (Exception ex)
+                {
+                    result.OutputException = error = ErrorCause.Of(ex).ToException(
+                        $"Error while executing action `{action.Arguments.ActionName}` of rule `{result.RuleName}`", result.RuleName);
+                }
+            }
             else
             {
                 try
@@ -504,6 +534,93 @@ namespace BetterRulesEngine
             }
 
             return default;
+        }
+
+        private ValueTask<object?> RunEvaluateRuleFast(Dictionary<string, WorkflowEntry> workflows, RuleResult result, bool isSuccess,
+            EvaluateRuleConfig config, int depth, CancellationToken cancellationToken)
+        {
+            if (depth >= EvaluateRuleAction.MaxDepth)
+            {
+                throw new InvalidOperationException($"EvaluateRule is nested more than {EvaluateRuleAction.MaxDepth} levels deep. Do these rules trigger each other?");
+            }
+
+            var slots = result.Scope.Slots;
+            var frame = result.Frame;
+            var filter = config.InputFilter;
+            var additional = config.AdditionalInputs;
+            var additionalCount = additional?.Length ?? 0;
+
+            RuleInput[] inputs;
+            if (filter == null)
+            {
+                var total = slots.Count + additionalCount;
+                inputs = total == 0 ? Array.Empty<RuleInput>() : new RuleInput[total];
+                for (var i = 0; i < slots.Count; i++)
+                {
+                    var s = slots[i];
+                    inputs[i] = new RuleInput(s.Name, frame[s.Index]);
+                }
+
+                if (additional != null)
+                {
+                    for (var i = 0; i < additional.Length; i++)
+                    {
+                        var p = additional[i];
+                        inputs[slots.Count + i] = new RuleInput(p.Name, result.EvaluateAdditionalInput(isSuccess, additional, i));
+                    }
+                }
+            }
+            else
+            {
+                var matched = 0;
+                if (filter.Count > 0)
+                {
+                    for (var i = 0; i < slots.Count; i++)
+                    {
+                        if (filter.Contains(slots[i].Name)) matched++;
+                    }
+                }
+
+                var total = matched + additionalCount;
+                inputs = total == 0 ? Array.Empty<RuleInput>() : new RuleInput[total];
+                var pos = 0;
+                if (matched > 0)
+                {
+                    for (var i = 0; i < slots.Count; i++)
+                    {
+                        var s = slots[i];
+                        if (filter.Contains(s.Name)) inputs[pos++] = new RuleInput(s.Name, frame[s.Index]);
+                    }
+                }
+
+                if (additional != null)
+                {
+                    for (var i = 0; i < additional.Length; i++)
+                    {
+                        var p = additional[i];
+                        inputs[pos++] = new RuleInput(p.Name, result.EvaluateAdditionalInput(isSuccess, additional, i));
+                    }
+                }
+            }
+
+            var chainedTask = ExecuteRuleAsync(workflows, config.WorkflowName, config.RuleName, inputs, depth + 1, cancellationToken);
+            if (!chainedTask.IsCompletedSuccessfully)
+            {
+                return CompleteEvaluateRuleAsync(chainedTask);
+            }
+
+            var chained = chainedTask.Result;
+            var chainedError = chained.Exception ?? chained.OutputException;
+            if (chainedError != null) throw new InvalidOperationException($"Chained rule `{chained.RuleName}` failed: {chainedError.Message}", chainedError);
+            return new ValueTask<object?>(chained.Output);
+        }
+
+        private static async ValueTask<object?> CompleteEvaluateRuleAsync(ValueTask<RuleResult> chainedTask)
+        {
+            var chained = await chainedTask.ConfigureAwait(false);
+            var error = chained.Exception ?? chained.OutputException;
+            if (error != null) throw new InvalidOperationException($"Chained rule `{chained.RuleName}` failed: {error.Message}", error);
+            return chained.Output;
         }
 
         private static ValueTask ThrowCanceled(CancellationToken cancellationToken)
@@ -581,46 +698,101 @@ namespace BetterRulesEngine
             out object?[] frame)
         {
             var entry = GetEntry(workflows, workflowName);
-            var last = entry.LastPlan;
-            if (last != null && last.InputCount == inputs.Length)
+            var fast = entry.FastPlans;
+            if (fast.Length == 1)
             {
-                var candidate = last.FrameSize == 0 ? Array.Empty<object?>() : new object?[last.FrameSize];
-                var expectedNames = last.InputNames;
-                var expectedTypes = last.InputTypes;
-                var matched = true;
-                var mismatchIndex = 0;
-                Type? mismatchType = null;
-                for (var i = 0; i < inputs.Length; i++)
+                var single = fast[0];
+                if (single.InputCount == inputs.Length)
                 {
-                    var input = inputs[i];
-                    var value = input.Value;
-                    var declaredType = input.DeclaredType;
-                    if (value != null) Adapt(ref value, ref declaredType);
-                    candidate[i] = value;
-                    var type = declaredType ?? (value != null ? value.GetType() : typeof(object));
-                    if (type != expectedTypes[i] ||
-                        (!ReferenceEquals(input.Name, expectedNames[i]) && !string.Equals(input.Name, expectedNames[i], StringComparison.Ordinal)))
+                    var candidate = single.FrameSize == 0 ? Array.Empty<object?>() : new object?[single.FrameSize];
+                    var expectedNames = single.InputNames;
+                    var expectedTypes = single.InputTypes;
+                    for (var i = 0; i < inputs.Length; i++)
                     {
-                        matched = false;
-                        mismatchIndex = i;
-                        mismatchType = type;
-                        break;
+                        ref readonly var input = ref inputs[i];
+                        var type = AdaptAndGetType(in input, out var value);
+                        candidate[i] = value;
+                        if (type != expectedTypes[i] || !NameEquals(input.Name, expectedNames[i]))
+                        {
+                            return GetPlanSlow(workflows, entry, inputs, single, candidate, i, type, out frame);
+                        }
                     }
-                }
 
-                if (matched)
-                {
                     frame = candidate;
-                    return last;
+                    return single;
                 }
-
-                return GetPlanSlow(workflows, entry, inputs, last, candidate, mismatchIndex, mismatchType!, out frame);
+            }
+            else if (fast.Length > 1)
+            {
+                return GetPlanMulti(workflows, entry, fast, inputs, out frame);
             }
 
             Bind(inputs, out var values, out var types);
-            var plan = entry.GetPlan(workflows, _options, inputs, types);
+            var plan = entry.GetPlan(workflows, _options, inputs, types, skipFastCheck: true);
             frame = plan.FrameSize == values.Length ? values : plan.CreateFrame(values);
             return plan;
+        }
+
+        private WorkflowPlan GetPlanMulti(Dictionary<string, WorkflowEntry> workflows, WorkflowEntry entry, WorkflowPlan[] fast,
+            RuleInput[] inputs, out object?[] frame)
+        {
+            var len = inputs.Length;
+            if (len <= 4)
+            {
+                object? v0 = null, v1 = null, v2 = null, v3 = null;
+                Type? t0 = null, t1 = null, t2 = null, t3 = null;
+                if (len > 0) t0 = AdaptAndGetType(in inputs[0], out v0);
+                if (len > 1) t1 = AdaptAndGetType(in inputs[1], out v1);
+                if (len > 2) t2 = AdaptAndGetType(in inputs[2], out v2);
+                if (len > 3) t3 = AdaptAndGetType(in inputs[3], out v3);
+
+                for (var p = 0; p < fast.Length; p++)
+                {
+                    var plan = fast[p];
+                    if (plan.InputCount != len) continue;
+                    var names = plan.InputNames;
+                    var types = plan.InputTypes;
+                    if (len > 0 && (t0 != types[0] || !NameEquals(inputs[0].Name, names[0]))) continue;
+                    if (len > 1 && (t1 != types[1] || !NameEquals(inputs[1].Name, names[1]))) continue;
+                    if (len > 2 && (t2 != types[2] || !NameEquals(inputs[2].Name, names[2]))) continue;
+                    if (len > 3 && (t3 != types[3] || !NameEquals(inputs[3].Name, names[3]))) continue;
+
+                    frame = plan.FrameSize == 0 ? Array.Empty<object?>() : new object?[plan.FrameSize];
+                    if (len > 0) frame[0] = v0;
+                    if (len > 1) frame[1] = v1;
+                    if (len > 2) frame[2] = v2;
+                    if (len > 3) frame[3] = v3;
+                    return plan;
+                }
+
+                var slowTypes = len == 0 ? Array.Empty<Type>() : new Type[len];
+                if (len > 0) slowTypes[0] = t0!;
+                if (len > 1) slowTypes[1] = t1!;
+                if (len > 2) slowTypes[2] = t2!;
+                if (len > 3) slowTypes[3] = t3!;
+                var resolved = entry.GetPlan(workflows, _options, inputs, slowTypes, skipFastCheck: true);
+                frame = resolved.FrameSize == 0 ? Array.Empty<object?>() : new object?[resolved.FrameSize];
+                if (len > 0) frame[0] = v0;
+                if (len > 1) frame[1] = v1;
+                if (len > 2) frame[2] = v2;
+                if (len > 3) frame[3] = v3;
+                return resolved;
+            }
+
+            Bind(inputs, out var values, out var boundTypes);
+            for (var p = 0; p < fast.Length; p++)
+            {
+                if (fast[p].Matches(inputs, boundTypes))
+                {
+                    var matched = fast[p];
+                    frame = matched.FrameSize == values.Length ? values : matched.CreateFrame(values);
+                    return matched;
+                }
+            }
+
+            var fallback = entry.GetPlan(workflows, _options, inputs, boundTypes, skipFastCheck: true);
+            frame = fallback.FrameSize == values.Length ? values : fallback.CreateFrame(values);
+            return fallback;
         }
 
         private WorkflowPlan GetPlanSlow(Dictionary<string, WorkflowEntry> workflows, WorkflowEntry entry, RuleInput[] inputs,
@@ -632,14 +804,12 @@ namespace BetterRulesEngine
             types[mismatchIndex] = mismatchType;
             for (var i = mismatchIndex + 1; i < inputs.Length; i++)
             {
-                var value = inputs[i].Value;
-                var declaredType = inputs[i].DeclaredType;
-                if (value != null) Adapt(ref value, ref declaredType);
+                ref readonly var input = ref inputs[i];
+                types[i] = AdaptAndGetType(in input, out var value);
                 partialValues[i] = value;
-                types[i] = declaredType ?? (value != null ? value.GetType() : typeof(object));
             }
 
-            var plan = entry.GetPlan(workflows, _options, inputs, types);
+            var plan = entry.GetPlan(workflows, _options, inputs, types, skipFastCheck: true);
             if (partialValues.Length == plan.FrameSize)
             {
                 frame = partialValues;
@@ -666,44 +836,91 @@ namespace BetterRulesEngine
 
         private ExpressionScope GetAdHocScope(RuleInput[] inputs, out object?[] values)
         {
-            var last = _lastAdHocScope;
-            if (last != null && last.Item1.Length == inputs.Length)
+            var fast = Volatile.Read(ref _fastAdHocScopes);
+            if (fast.Length == 1)
             {
-                var candidate = inputs.Length == 0 ? Array.Empty<object?>() : new object?[inputs.Length];
-                var expectedNames = last.Item1.Names;
-                var expectedTypes = last.Item1.Types;
-                var matched = true;
-                var mismatchIndex = 0;
-                Type? mismatchType = null;
-                for (var i = 0; i < inputs.Length; i++)
+                var single = fast[0];
+                var shape = single.Shape;
+                if (shape.Length == inputs.Length)
                 {
-                    var input = inputs[i];
-                    var value = input.Value;
-                    var declaredType = input.DeclaredType;
-                    if (value != null) Adapt(ref value, ref declaredType);
-                    candidate[i] = value;
-                    var type = declaredType ?? (value != null ? value.GetType() : typeof(object));
-                    if (type != expectedTypes[i] ||
-                        (!ReferenceEquals(input.Name, expectedNames[i]) && !string.Equals(input.Name, expectedNames[i], StringComparison.Ordinal)))
+                    var candidate = inputs.Length == 0 ? Array.Empty<object?>() : new object?[inputs.Length];
+                    var expectedNames = shape.Names;
+                    var expectedTypes = shape.Types;
+                    for (var i = 0; i < inputs.Length; i++)
                     {
-                        matched = false;
-                        mismatchIndex = i;
-                        mismatchType = type;
-                        break;
+                        ref readonly var input = ref inputs[i];
+                        var type = AdaptAndGetType(in input, out var value);
+                        candidate[i] = value;
+                        if (type != expectedTypes[i] || !NameEquals(input.Name, expectedNames[i]))
+                        {
+                            return GetAdHocScopeSlow(inputs, shape, candidate, i, type, out values);
+                        }
                     }
-                }
 
-                if (matched)
-                {
                     values = candidate;
-                    return last.Item2;
+                    return single.Scope;
                 }
-
-                return GetAdHocScopeSlow(inputs, last.Item1, candidate, mismatchIndex, mismatchType!, out values);
+            }
+            else if (fast.Length > 1)
+            {
+                return GetAdHocScopeMulti(fast, inputs, out values);
             }
 
             Bind(inputs, out values, out var types);
             return ResolveAdHocScope(inputs, types);
+        }
+
+        private ExpressionScope GetAdHocScopeMulti(AdHocEntry[] fast, RuleInput[] inputs, out object?[] values)
+        {
+            var len = inputs.Length;
+            if (len <= 4)
+            {
+                object? v0 = null, v1 = null, v2 = null, v3 = null;
+                Type? t0 = null, t1 = null, t2 = null, t3 = null;
+                if (len > 0) t0 = AdaptAndGetType(in inputs[0], out v0);
+                if (len > 1) t1 = AdaptAndGetType(in inputs[1], out v1);
+                if (len > 2) t2 = AdaptAndGetType(in inputs[2], out v2);
+                if (len > 3) t3 = AdaptAndGetType(in inputs[3], out v3);
+
+                for (var p = 0; p < fast.Length; p++)
+                {
+                    var shape = fast[p].Shape;
+                    if (shape.Length != len) continue;
+                    var names = shape.Names;
+                    var types = shape.Types;
+                    if (len > 0 && (t0 != types[0] || !NameEquals(inputs[0].Name, names[0]))) continue;
+                    if (len > 1 && (t1 != types[1] || !NameEquals(inputs[1].Name, names[1]))) continue;
+                    if (len > 2 && (t2 != types[2] || !NameEquals(inputs[2].Name, names[2]))) continue;
+                    if (len > 3 && (t3 != types[3] || !NameEquals(inputs[3].Name, names[3]))) continue;
+
+                    values = len == 0 ? Array.Empty<object?>() : new object?[len];
+                    if (len > 0) values[0] = v0;
+                    if (len > 1) values[1] = v1;
+                    if (len > 2) values[2] = v2;
+                    if (len > 3) values[3] = v3;
+                    return fast[p].Scope;
+                }
+
+                var slowTypes = len == 0 ? Array.Empty<Type>() : new Type[len];
+                if (len > 0) slowTypes[0] = t0!;
+                if (len > 1) slowTypes[1] = t1!;
+                if (len > 2) slowTypes[2] = t2!;
+                if (len > 3) slowTypes[3] = t3!;
+                values = len == 0 ? Array.Empty<object?>() : new object?[len];
+                if (len > 0) values[0] = v0;
+                if (len > 1) values[1] = v1;
+                if (len > 2) values[2] = v2;
+                if (len > 3) values[3] = v3;
+                return ResolveAdHocScope(inputs, slowTypes);
+            }
+
+            Bind(inputs, out values, out var boundTypes);
+            for (var p = 0; p < fast.Length; p++)
+            {
+                if (fast[p].Shape.Matches(inputs, boundTypes)) return fast[p].Scope;
+            }
+
+            return ResolveAdHocScope(inputs, boundTypes);
         }
 
         private ExpressionScope GetAdHocScopeSlow(RuleInput[] inputs, InputShape previous, object?[] partialValues,
@@ -715,11 +932,9 @@ namespace BetterRulesEngine
             types[mismatchIndex] = mismatchType;
             for (var i = mismatchIndex + 1; i < inputs.Length; i++)
             {
-                var value = inputs[i].Value;
-                var declaredType = inputs[i].DeclaredType;
-                if (value != null) Adapt(ref value, ref declaredType);
+                ref readonly var input = ref inputs[i];
+                types[i] = AdaptAndGetType(in input, out var value);
                 partialValues[i] = value;
-                types[i] = declaredType ?? (value != null ? value.GetType() : typeof(object));
             }
 
             values = partialValues;
@@ -728,23 +943,67 @@ namespace BetterRulesEngine
 
         private ExpressionScope ResolveAdHocScope(RuleInput[] inputs, Type[] types)
         {
-            var names = new string[inputs.Length];
-            for (var i = 0; i < inputs.Length; i++) names[i] = inputs[i].Name;
-            var shape = new InputShape(names, types);
-            if (_adHocScopes.TryGetValue(shape, out var scope))
+            var names = inputs.Length == 0 ? Array.Empty<string>() : new string[inputs.Length];
+            for (var i = 0; i < inputs.Length; i++)
             {
-                _lastAdHocScope = Tuple.Create(shape, scope);
-                return scope;
+                names[i] = inputs[i].Name ?? throw new ArgumentException("An input needs a name.");
             }
 
-            CheckNames(inputs);
-            var slots = new Slot[inputs.Length];
-            for (var i = 0; i < inputs.Length; i++) slots[i] = new Slot(inputs[i].Name, types[i], i);
-            scope = new ExpressionScope(_options, _options.Languages[RuleExpressionType.LambdaExpression], TypeSet.Create(_options, types), slots);
-            if (_adHocScopes.Count >= _options.MaxCachedExpressions) _adHocScopes.Clear();
-            _adHocScopes[shape] = scope;
-            _lastAdHocScope = Tuple.Create(shape, scope);
+            var shape = new InputShape(names, types);
+            if (!_adHocScopes.TryGetValue(shape, out var scope))
+            {
+                CheckNames(inputs);
+                var slots = inputs.Length == 0 ? Array.Empty<Slot>() : new Slot[inputs.Length];
+                for (var i = 0; i < inputs.Length; i++) slots[i] = new Slot(names[i], types[i], i);
+                var created = new ExpressionScope(_options, _options.Languages[RuleExpressionType.LambdaExpression], TypeSet.Create(_options, types), slots);
+                if (Volatile.Read(ref _adHocScopeCount) >= _options.MaxCachedExpressions)
+                {
+                    _adHocScopes.Clear();
+                    Volatile.Write(ref _adHocScopeCount, 0);
+                    Volatile.Write(ref _fastAdHocScopes, Array.Empty<AdHocEntry>());
+                }
+
+                scope = _adHocScopes.GetOrAdd(shape, created);
+                if (ReferenceEquals(scope, created)) Interlocked.Increment(ref _adHocScopeCount);
+            }
+
+            TryCacheFastAdHoc(shape, scope);
             return scope;
+        }
+
+        private void TryCacheFastAdHoc(InputShape shape, ExpressionScope scope)
+        {
+            AdHocEntry? entry = null;
+            while (true)
+            {
+                var current = Volatile.Read(ref _fastAdHocScopes);
+                if (current.Length >= FastAdHocCacheLimit) return;
+                for (var i = 0; i < current.Length; i++)
+                {
+                    if (ReferenceEquals(current[i].Scope, scope)) return;
+                }
+
+                entry ??= new AdHocEntry(shape, scope);
+                var next = new AdHocEntry[current.Length + 1];
+                Array.Copy(current, next, current.Length);
+                next[current.Length] = entry;
+                if (ReferenceEquals(Interlocked.CompareExchange(ref _fastAdHocScopes, next, current), current)) return;
+            }
+        }
+
+        private static bool NameEquals(string? a, string b) =>
+            ReferenceEquals(a, b) || string.Equals(a, b, StringComparison.Ordinal);
+
+        private Type AdaptAndGetType(in RuleInput input, out object? value)
+        {
+            value = input.Value;
+            var declaredType = input.DeclaredType;
+            if (value != null && (_hasCustomAdapters || value is System.Dynamic.ExpandoObject))
+            {
+                Adapt(ref value, ref declaredType);
+            }
+
+            return declaredType ?? (value != null ? value.GetType() : typeof(object));
         }
 
         private void Adapt(ref object? value, ref Type? declaredType)
@@ -776,19 +1035,55 @@ namespace BetterRulesEngine
             types = inputs.Length == 0 ? Array.Empty<Type>() : new Type[inputs.Length];
             for (var i = 0; i < inputs.Length; i++)
             {
-                var value = inputs[i].Value;
-                var declaredType = inputs[i].DeclaredType;
-                if (value != null) Adapt(ref value, ref declaredType);
+                ref readonly var input = ref inputs[i];
+                types[i] = AdaptAndGetType(in input, out var value);
                 values[i] = value;
-                types[i] = declaredType ?? value?.GetType() ?? typeof(object);
             }
         }
 
         internal static void CheckNames(RuleInput[] inputs)
         {
-            if (inputs.Any(i => i.Name == null)) throw new ArgumentException("An input needs a name.");
-            var repeated = inputs.GroupBy(i => i.Name).FirstOrDefault(g => g.Count() > 1);
-            if (repeated != null) throw new ArgumentException($"Input `{repeated.Key}` is given more than once.");
+            for (var i = 0; i < inputs.Length; i++)
+            {
+                if (inputs[i].Name == null) throw new ArgumentException("An input needs a name.");
+            }
+
+            if (inputs.Length <= 1) return;
+            if (inputs.Length <= 8)
+            {
+                for (var i = 1; i < inputs.Length; i++)
+                {
+                    var name = inputs[i].Name;
+                    for (var j = 0; j < i; j++)
+                    {
+                        if (string.Equals(inputs[j].Name, name, StringComparison.Ordinal))
+                        {
+                            throw new ArgumentException($"Input `{name}` is given more than once.");
+                        }
+                    }
+                }
+
+                return;
+            }
+
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            for (var i = 0; i < inputs.Length; i++)
+            {
+                var name = inputs[i].Name;
+                if (!seen.Add(name)) throw new ArgumentException($"Input `{name}` is given more than once.");
+            }
+        }
+
+        private sealed class AdHocEntry
+        {
+            public AdHocEntry(InputShape shape, ExpressionScope scope)
+            {
+                Shape = shape;
+                Scope = scope;
+            }
+
+            public InputShape Shape { get; }
+            public ExpressionScope Scope { get; }
         }
     }
 }
