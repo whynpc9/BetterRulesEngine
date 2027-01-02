@@ -775,8 +775,12 @@ namespace BetterRulesEngine
         {
             while (node is UnaryExpression { NodeType: ExpressionType.Convert } convert)
             {
-                var from = Nullable.GetUnderlyingType(convert.Operand.Type) ?? convert.Operand.Type;
-                var to = Nullable.GetUnderlyingType(convert.Type) ?? convert.Type;
+                var fromNullable = Nullable.GetUnderlyingType(convert.Operand.Type);
+                var toNullable = Nullable.GetUnderlyingType(convert.Type);
+                // Reject nullable-to-non-nullable unwraps (e.g. int? -> int / int? -> decimal), which throw on null.
+                if (fromNullable != null && toNullable == null) return false;
+                var from = fromNullable ?? convert.Operand.Type;
+                var to = toNullable ?? convert.Type;
                 if (from == to)
                 {
                     node = convert.Operand;

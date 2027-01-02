@@ -932,4 +932,38 @@ public class P1TablePerformanceTests
             Assert.Equal(0, probe.Calls);
         }
     }
+
+    [Fact]
+    public void Nullable_to_non_nullable_cast_on_column_is_not_stripped_during_analysis_or_evaluation()
+    {
+        var table = new DecisionTable
+        {
+            HitPolicy = HitPolicy.First,
+            Inputs = ["x"],
+            Outputs = ["Tag"],
+            Rows =
+            [
+                new("Eq", ["int(_) == 1"], ["\"One\""]),
+                new("Ne", ["int(_) != 1"], ["\"Other\""]),
+            ],
+        };
+        var engine = new RuleEngine([new Workflow { WorkflowName = "NCast", DecisionTable = table }]);
+
+        // int(_) throws InvalidOperationException on null -> AnalyzeTable must be inconclusive (not silently cover null).
+        var analysis = engine.AnalyzeTable("NCast", RuleInput.OfType("x", typeof(int?)));
+        Assert.False(analysis.IsConclusive);
+        Assert.Contains(analysis.Findings, f => f.Kind == TableFindingKind.Inconclusive);
+
+        // Non-null values still match normally.
+        Assert.Equal("One", engine.EvaluateTable("NCast", RuleInput.Of<int?>("x", 1)).FirstHit!.Get<string>("Tag"));
+        Assert.Equal("Other", engine.EvaluateTable("NCast", RuleInput.Of<int?>("x", 2)).FirstHit!.Get<string>("Tag"));
+
+        // Null input must fault with InvalidOperationException (matching Evaluate), not match Ne!
+        var evalResult = engine.Evaluate("NCast", RuleInput.Of<int?>("x", null));
+        Assert.Equal(RuleStatus.Faulted, Assert.Single(evalResult).Status);
+
+        var agg = Assert.Throws<AggregateException>(() => engine.EvaluateTable("NCast", RuleInput.Of<int?>("x", null)));
+        var inner = Assert.IsAssignableFrom<RuleException>(Assert.Single(agg.InnerExceptions));
+        Assert.IsType<InvalidOperationException>(inner.InnerException);
+    }
 }
