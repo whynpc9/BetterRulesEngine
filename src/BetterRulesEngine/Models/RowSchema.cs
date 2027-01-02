@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Data;
@@ -6,6 +7,7 @@ using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
 
 namespace BetterRulesEngine
 {
@@ -19,10 +21,14 @@ namespace BetterRulesEngine
     /// </summary>
     public sealed class RowSchema
     {
+        private static readonly ConditionalWeakTable<DataTable, TableMapCell>.CreateValueCallback CreateTableMapCell =
+            _ => new TableMapCell();
+
         private readonly Column[] _columns;
-        private readonly HashSet<string> _names;
+        private readonly Dictionary<string, int> _nameToIndex;
         private readonly DynamicObjectBinder _binder;
         private readonly Action<object, object>[] _setters; // by column
+        private readonly ConditionalWeakTable<DataTable, TableMapCell> _tableMaps = new ConditionalWeakTable<DataTable, TableMapCell>();
 
         /// <param name="columns">Use a nullable type, such as decimal?, for a column that can be null.</param>
         public RowSchema(params (string Name, Type Type)[] columns)
@@ -31,10 +37,12 @@ namespace BetterRulesEngine
         private RowSchema(Column[] columns)
         {
             if (columns.Length == 0) throw new ArgumentException("A schema needs columns.", nameof(columns));
-            _names = new HashSet<string>();
-            foreach (var column in columns)
+            _nameToIndex = new Dictionary<string, int>(columns.Length, StringComparer.Ordinal);
+            for (var i = 0; i < columns.Length; i++)
             {
-                if (!_names.Add(column.Name)) throw new ArgumentException($"Column `{column.Name}` is given more than once.", nameof(columns));
+                var column = columns[i];
+                if (_nameToIndex.ContainsKey(column.Name)) throw new ArgumentException($"Column `{column.Name}` is given more than once.", nameof(columns));
+                _nameToIndex.Add(column.Name, i);
             }
 
             _columns = columns;
@@ -60,15 +68,18 @@ namespace BetterRulesEngine
         /// <exception cref="ArgumentException">A required value is missing or null, or a value cannot be converted.</exception>
         public RuleInput Input(string name, DataRow row)
         {
+            if (row == null) throw new ArgumentNullException(nameof(row));
+            var table = row.Table;
+            var map = GetTableMap(table, table.Columns);
+            var expected = map.ExpectedColumns;
             var result = _binder.Create();
-            var tableColumns = row.Table.Columns;
             var columns = _columns;
             var setters = _setters;
             for (var i = 0; i < columns.Length; i++)
             {
                 var column = columns[i];
-                var idx = tableColumns.IndexOf(column.Name);
-                var value = idx >= 0 ? row[idx] : null;
+                var dataCol = expected[i];
+                var value = dataCol != null ? row[dataCol] : null;
                 if (value != null && !(value is DBNull)) setters[i](result, Convert(column, value));
                 else if (column.Required) throw new ArgumentException($"Column `{column.Name}` has no value. Use a nullable type if it is optional.");
             }
@@ -80,39 +91,165 @@ namespace BetterRulesEngine
         public RuleInput Input(string name, IEnumerable<KeyValuePair<string, object?>> row)
         {
             if (row == null) throw new ArgumentNullException(nameof(row));
-            var values = row as IReadOnlyDictionary<string, object?>;
-            if (values == null)
-            {
-                var known = new Dictionary<string, object?>(_columns.Length);
-                foreach (var pair in row)
-                {
-                    if (_names.Contains(pair.Key)) known[pair.Key] = pair.Value;
-                }
-
-                values = known;
-            }
-
-            var result = _binder.Create();
             var columns = _columns;
             var setters = _setters;
-            for (var i = 0; i < columns.Length; i++)
+
+            if (row is Dictionary<string, object?> concreteDict)
             {
-                var column = columns[i];
-                var value = values.TryGetValue(column.Name, out var found) ? found : null;
-                if (value != null && !(value is DBNull)) setters[i](result, Convert(column, value));
-                else if (column.Required) throw new ArgumentException($"Column `{column.Name}` has no value. Use a nullable type if it is optional.");
+                var result = _binder.Create();
+                for (var i = 0; i < columns.Length; i++)
+                {
+                    var column = columns[i];
+                    var value = concreteDict.TryGetValue(column.Name, out var found) ? found : null;
+                    if (value != null && !(value is DBNull)) setters[i](result, Convert(column, value));
+                    else if (column.Required) throw new ArgumentException($"Column `{column.Name}` has no value. Use a nullable type if it is optional.");
+                }
+
+                return new RuleInput(name, result);
             }
 
-            return new RuleInput(name, result);
+            if (row is IReadOnlyDictionary<string, object?> readOnlyDict)
+            {
+                var result = _binder.Create();
+                for (var i = 0; i < columns.Length; i++)
+                {
+                    var column = columns[i];
+                    var value = readOnlyDict.TryGetValue(column.Name, out var found) ? found : null;
+                    if (value != null && !(value is DBNull)) setters[i](result, Convert(column, value));
+                    else if (column.Required) throw new ArgumentException($"Column `{column.Name}` has no value. Use a nullable type if it is optional.");
+                }
+
+                return new RuleInput(name, result);
+            }
+
+            if (row is IDictionary<string, object?> dict)
+            {
+                var result = _binder.Create();
+                for (var i = 0; i < columns.Length; i++)
+                {
+                    var column = columns[i];
+                    var value = dict.TryGetValue(column.Name, out var found) ? found : null;
+                    if (value != null && !(value is DBNull)) setters[i](result, Convert(column, value));
+                    else if (column.Required) throw new ArgumentException($"Column `{column.Name}` has no value. Use a nullable type if it is optional.");
+                }
+
+                return new RuleInput(name, result);
+            }
+
+            var count = columns.Length;
+            var rented = ArrayPool<object?>.Shared.Rent(count);
+            Array.Clear(rented, 0, count);
+            try
+            {
+                var map = _nameToIndex;
+                if (row is KeyValuePair<string, object?>[] array)
+                {
+                    for (var i = 0; i < array.Length; i++)
+                    {
+                        var key = array[i].Key;
+                        if (key != null && map.TryGetValue(key, out var idx)) rented[idx] = array[i].Value;
+                    }
+                }
+                else if (row is List<KeyValuePair<string, object?>> list)
+                {
+                    for (var i = 0; i < list.Count; i++)
+                    {
+                        var key = list[i].Key;
+                        if (key != null && map.TryGetValue(key, out var idx)) rented[idx] = list[i].Value;
+                    }
+                }
+                else
+                {
+                    foreach (var pair in row)
+                    {
+                        if (pair.Key != null && map.TryGetValue(pair.Key, out var idx)) rented[idx] = pair.Value;
+                    }
+                }
+
+                var result = _binder.Create();
+                for (var i = 0; i < count; i++)
+                {
+                    var column = columns[i];
+                    var value = rented[i];
+                    if (value != null && !(value is DBNull)) setters[i](result, Convert(column, value));
+                    else if (column.Required) throw new ArgumentException($"Column `{column.Name}` has no value. Use a nullable type if it is optional.");
+                }
+
+                return new RuleInput(name, result);
+            }
+            finally
+            {
+                Array.Clear(rented, 0, count);
+                ArrayPool<object?>.Shared.Return(rented);
+            }
         }
 
         /// <summary>The input without values, for <see cref="RuleEngine.Validate"/>.</summary>
         public RuleInput InputType(string name) => RuleInput.OfType(name, _binder.Type);
 
+        private TableMap GetTableMap(DataTable table, DataColumnCollection tableColumns)
+        {
+            if (!_tableMaps.TryGetValue(table, out var cell))
+            {
+                cell = _tableMaps.GetValue(table, CreateTableMapCell);
+            }
+
+            var map = cell.Map;
+            if (map != null && map.IsValid(table, tableColumns)) return map;
+            var rebuilt = BuildTableMap(table, tableColumns);
+            cell.Map = rebuilt;
+            return rebuilt;
+        }
+
+        private TableMap BuildTableMap(DataTable table, DataColumnCollection tableColumns)
+        {
+            var columns = _columns;
+            var colCount = columns.Length;
+            var tableCount = tableColumns.Count;
+            var ordinals = new int[colCount];
+            var expectedColumns = new DataColumn?[colCount];
+            var expectedNames = new string?[colCount];
+            var allExactFound = true;
+
+            for (var i = 0; i < colCount; i++)
+            {
+                var name = columns[i].Name;
+                var idx = tableColumns.IndexOf(name);
+                ordinals[i] = idx;
+                if (idx >= 0)
+                {
+                    var dc = tableColumns[idx];
+                    expectedColumns[i] = dc;
+                    expectedNames[i] = dc.ColumnName;
+                    if (!string.Equals(dc.ColumnName, name, StringComparison.Ordinal)) allExactFound = false;
+                }
+                else
+                {
+                    allExactFound = false;
+                }
+            }
+
+            DataColumn[]? allColumns = null;
+            string[]? allColumnNames = null;
+            if (!allExactFound)
+            {
+                allColumns = new DataColumn[tableCount];
+                allColumnNames = new string[tableCount];
+                for (var i = 0; i < tableCount; i++)
+                {
+                    var dc = tableColumns[i];
+                    allColumns[i] = dc;
+                    allColumnNames[i] = dc.ColumnName;
+                }
+            }
+
+            return new TableMap(tableCount, table.CaseSensitive, table.Locale, allExactFound, ordinals, expectedColumns, expectedNames, allColumns, allColumnNames);
+        }
+
         private static object Convert(Column column, object value)
         {
             var target = column.UnderlyingType;
-            if (target.IsInstanceOfType(value)) return value;
+            if (value.GetType() == target || target.IsInstanceOfType(value)) return value;
             try
             {
                 if (!column.IsEnum) return System.Convert.ChangeType(value, target, CultureInfo.InvariantCulture);
@@ -148,6 +285,68 @@ namespace BetterRulesEngine
             public Type? EnumUnderlyingType { get; }
         }
 
+        private sealed class TableMapCell
+        {
+            public volatile TableMap? Map;
+        }
+
+        private sealed class TableMap
+        {
+            public readonly int TableColumnCount;
+            public readonly bool CaseSensitive;
+            public readonly CultureInfo Locale;
+            public readonly bool AllExactFound;
+            public readonly int[] Ordinals;
+            public readonly DataColumn?[] ExpectedColumns;
+            public readonly string?[] ExpectedNames;
+            public readonly DataColumn[]? AllColumns;
+            public readonly string[]? AllColumnNames;
+
+            public TableMap(int tableColumnCount, bool caseSensitive, CultureInfo locale, bool allExactFound, int[] ordinals,
+                DataColumn?[] expectedColumns, string?[] expectedNames, DataColumn[]? allColumns, string[]? allColumnNames)
+            {
+                TableColumnCount = tableColumnCount;
+                CaseSensitive = caseSensitive;
+                Locale = locale;
+                AllExactFound = allExactFound;
+                Ordinals = ordinals;
+                ExpectedColumns = expectedColumns;
+                ExpectedNames = expectedNames;
+                AllColumns = allColumns;
+                AllColumnNames = allColumnNames;
+            }
+
+            public bool IsValid(DataTable table, DataColumnCollection tableColumns)
+            {
+                if (tableColumns.Count != TableColumnCount || table.CaseSensitive != CaseSensitive) return false;
+                var locale = table.Locale;
+                if (!ReferenceEquals(locale, Locale) && !Equals(locale, Locale)) return false;
+                if (AllExactFound)
+                {
+                    var ordinals = Ordinals;
+                    var cols = ExpectedColumns;
+                    var names = ExpectedNames;
+                    for (var i = 0; i < ordinals.Length; i++)
+                    {
+                        var col = tableColumns[ordinals[i]];
+                        if (!ReferenceEquals(col, cols[i]) || !ReferenceEquals(col.ColumnName, names[i])) return false;
+                    }
+
+                    return true;
+                }
+
+                var allCols = AllColumns!;
+                var allNames = AllColumnNames!;
+                for (var i = 0; i < allCols.Length; i++)
+                {
+                    var col = tableColumns[i];
+                    if (!ReferenceEquals(col, allCols[i]) || !ReferenceEquals(col.ColumnName, allNames[i])) return false;
+                }
+
+                return true;
+            }
+        }
+
         /// <summary>
         /// Generates a plain class per set of columns. Dynamic LINQ's own classes would not do: they have an indexer to
         /// which the parser falls back, so that a misspelled column is not an error but null.
@@ -172,7 +371,9 @@ namespace BetterRulesEngine
                 {
                     var type = Module.DefineType("Row" + ++_count, TypeAttributes.Public | TypeAttributes.Class | TypeAttributes.Sealed);
                     for (var i = 0; i < names.Length; i++) AddProperty(type, names[i], types[i]);
-                    return type.CreateTypeInfo()!.AsType();
+                    var created = type.CreateTypeInfo()!.AsType();
+                    DynamicObjectBinder.MarkGeneratedType(created);
+                    return created;
                 }
             }
 

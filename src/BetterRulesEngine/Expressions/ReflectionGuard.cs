@@ -2,6 +2,7 @@ using System;
 using System.Dynamic;
 using System.Linq.Expressions;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 
 namespace BetterRulesEngine
@@ -14,6 +15,9 @@ namespace BetterRulesEngine
     internal sealed class ReflectionGuard : ChainVisitor
     {
         private static readonly MethodInfo CheckMethod = typeof(ReflectionGuard).GetMethod(nameof(Check), BindingFlags.NonPublic | BindingFlags.Static)!;
+        private static readonly ConditionalWeakTable<Type, BoxedBool> ReflectionCache = new ConditionalWeakTable<Type, BoxedBool>();
+        private static readonly BoxedBool BoxTrue = new BoxedBool(true);
+        private static readonly BoxedBool BoxFalse = new BoxedBool(false);
 
         private readonly string _text;
 
@@ -61,10 +65,22 @@ namespace BetterRulesEngine
             string.Equals(member, nameof(Type.Namespace), StringComparison.OrdinalIgnoreCase);
 
         // Type is a MemberInfo.
-        private static bool IsReflection(Type? type) => type != null &&
-            (typeof(ICustomAttributeProvider).IsAssignableFrom(type) || typeof(IReflect).IsAssignableFrom(type) ||
-             typeof(CustomAttributeData).IsAssignableFrom(type) || typeof(MethodBody).IsAssignableFrom(type) || type == typeof(AssemblyName) ||
-             type == typeof(RuntimeTypeHandle) || type == typeof(RuntimeMethodHandle) || type == typeof(RuntimeFieldHandle));
+        private static bool IsReflection(Type? type)
+        {
+            if (type == null || type.IsPrimitive || type.IsEnum || type.IsArray ||
+                type == typeof(string) || type == typeof(decimal) || type == typeof(object) ||
+                type == typeof(DateTime) || type == typeof(DateTimeOffset) || type == typeof(TimeSpan) || type == typeof(Guid))
+            {
+                return false;
+            }
+
+            if (ReflectionCache.TryGetValue(type, out var cached)) return cached.Value;
+            return ReflectionCache.GetValue(type, static t =>
+                (typeof(ICustomAttributeProvider).IsAssignableFrom(t) || typeof(IReflect).IsAssignableFrom(t) ||
+                 typeof(CustomAttributeData).IsAssignableFrom(t) || typeof(MethodBody).IsAssignableFrom(t) || t == typeof(AssemblyName) ||
+                 t == typeof(RuntimeTypeHandle) || t == typeof(RuntimeMethodHandle) || t == typeof(RuntimeFieldHandle))
+                    ? BoxTrue : BoxFalse).Value;
+        }
 
         private static string GetMessage(string member) =>
             $"'{member}' cannot be used, as expressions have no access to reflection unless {nameof(RuleEngineOptions)}.{nameof(RuleEngineOptions.AllowReflection)} is set.";
@@ -81,6 +97,12 @@ namespace BetterRulesEngine
         private static void Check(object? value, string member)
         {
             if (Rejects(value, member)) throw new InvalidOperationException(GetMessage(member));
+        }
+
+        private sealed class BoxedBool
+        {
+            public readonly bool Value;
+            public BoxedBool(bool value) => Value = value;
         }
 
         /// <summary>Looks at the value before the actual binder reads its member. Dictionaries with that key do not get here.</summary>

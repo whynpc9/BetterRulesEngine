@@ -23,6 +23,22 @@ namespace BetterRulesEngine
     {
         private static readonly Type[] ClosureAndFrameParams = { typeof(object?[]), typeof(object?[]) };
         private static readonly object?[] DummyClosure = Array.Empty<object?>();
+        private static readonly FieldInfo DummyClosureField = typeof(FastCompiler).GetField(nameof(DummyClosure), BindingFlags.NonPublic | BindingFlags.Static)!;
+        private static readonly object BoxedTrue = true;
+        private static readonly object BoxedFalse = false;
+        private static readonly MethodInfo BoxBoolMethod = typeof(FastCompiler).GetMethod(nameof(BoxBool), BindingFlags.NonPublic | BindingFlags.Static)!;
+        private static readonly MethodInfo StringEquality = typeof(string).GetMethod("op_Equality", new[] { typeof(string), typeof(string) })!;
+        private static readonly MethodInfo StringInequality = typeof(string).GetMethod("op_Inequality", new[] { typeof(string), typeof(string) })!;
+        private static readonly MethodInfo TypedFallbackAny0 = typeof(TypedLazyFallback).GetMethod(nameof(TypedLazyFallback.Any0))!;
+        private static readonly MethodInfo TypedFallbackAll0 = typeof(TypedLazyFallback).GetMethod(nameof(TypedLazyFallback.All0))!;
+        private static readonly MethodInfo TypedFallbackCount0 = typeof(TypedLazyFallback).GetMethod(nameof(TypedLazyFallback.Count0))!;
+        private static readonly MethodInfo TypedFallbackFirst0 = typeof(TypedLazyFallback).GetMethod(nameof(TypedLazyFallback.First0))!;
+        private static readonly MethodInfo TypedFallbackFirstOrDefault0 = typeof(TypedLazyFallback).GetMethod(nameof(TypedLazyFallback.FirstOrDefault0))!;
+        private static readonly MethodInfo TypedFallbackAny1 = typeof(TypedLazyFallback).GetMethod(nameof(TypedLazyFallback.Any1))!;
+        private static readonly MethodInfo TypedFallbackAll1 = typeof(TypedLazyFallback).GetMethod(nameof(TypedLazyFallback.All1))!;
+        private static readonly MethodInfo TypedFallbackCount1 = typeof(TypedLazyFallback).GetMethod(nameof(TypedLazyFallback.Count1))!;
+        private static readonly MethodInfo TypedFallbackFirst1 = typeof(TypedLazyFallback).GetMethod(nameof(TypedLazyFallback.First1))!;
+        private static readonly MethodInfo TypedFallbackFirstOrDefault1 = typeof(TypedLazyFallback).GetMethod(nameof(TypedLazyFallback.FirstOrDefault1))!;
         private static readonly MethodInfo TypeFromHandle = typeof(Type).GetMethod(nameof(Type.GetTypeFromHandle))!;
         private static readonly MethodInfo ObjectGetType = typeof(object).GetMethod(nameof(object.GetType))!;
         private static readonly MethodInfo ThrowSourceNull = typeof(FrameLinq).GetMethod(nameof(FrameLinq.ThrowSourceNull))!;
@@ -183,7 +199,7 @@ namespace BetterRulesEngine
                 // hoisted into typed locals once at entry; non-loop constants load lazily at their point of use so
                 // short-circuited branches pay nothing for constants they never reach.
                 var parameterize = shapes != null;
-                var scan = new PreScan(slots, parameterize);
+                var scan = new PreScan(slots, parameterize, typedInputs);
                 if (!scan.Scan(body, typeof(T))) return null;
 
                 var hasClosure = scan.Constants.Count > 0;
@@ -324,7 +340,8 @@ namespace BetterRulesEngine
                         compiler._il.Emit(OpCodes.Stloc, local);
                     }
 
-                    if (slot.Type.IsValueType) compiler._il.Emit(OpCodes.Box, slot.Type);
+                    if (slot.Type == typeof(bool)) compiler._il.Emit(OpCodes.Call, BoxBoolMethod);
+                    else if (slot.Type.IsValueType) compiler._il.Emit(OpCodes.Box, slot.Type);
                     compiler._il.Emit(OpCodes.Stelem_Ref);
 
                     if (ephemeralLocals != null)
@@ -356,6 +373,8 @@ namespace BetterRulesEngine
             }
         }
 
+        private static object BoxBool(bool value) => value ? BoxedTrue : BoxedFalse;
+
         private void EmitLoadFrame() => _il.Emit(OpCodes.Ldarg_1);
 
         // Only the lazy fallback for a non-List enumerable needs the original inputs as a frame.
@@ -379,7 +398,8 @@ namespace BetterRulesEngine
                 _il.Emit(OpCodes.Dup);
                 EmitInt(slot.Index);
                 _il.Emit(OpCodes.Ldarg, (short)(slot.Index + 1));
-                if (slot.Type.IsValueType) _il.Emit(OpCodes.Box, slot.Type);
+                if (slot.Type == typeof(bool)) _il.Emit(OpCodes.Call, BoxBoolMethod);
+                else if (slot.Type.IsValueType) _il.Emit(OpCodes.Box, slot.Type);
                 _il.Emit(OpCodes.Stelem_Ref);
             }
             _il.Emit(OpCodes.Stloc, _fallbackFrame);
@@ -947,8 +967,10 @@ namespace BetterRulesEngine
 
         private bool TryEmitFirstNoPredicate(MethodCallExpression node, bool throwIfEmpty)
         {
-            var sourceExpr = node.Arguments[0];
+            var rawSource = node.Arguments[0];
             var itemType = GetLinqItemType(node);
+            var isReadAsWhere = WhereMerger.IsReadAsWhereCall(rawSource, itemType, out var unwrappedSource);
+            var sourceExpr = isReadAsWhere ? unwrappedSource : rawSource;
             var sourceType = sourceExpr.Type;
             if (sourceType.IsValueType) return false;
 
@@ -1067,6 +1089,7 @@ namespace BetterRulesEngine
 
             _il.MarkLabel(slowPath);
             _il.Emit(OpCodes.Ldloc, srcLocal);
+            if (isReadAsWhere) _il.Emit(OpCodes.Call, WhereMerger.GetReadAsWhereMethod(itemType));
             _il.Emit(OpCodes.Call, (throwIfEmpty ? NoPredFirst : NoPredFirstOrDefault).MakeGenericMethod(itemType));
             _il.Emit(OpCodes.Stloc, resLocal);
 
@@ -1285,6 +1308,10 @@ namespace BetterRulesEngine
             _il.Emit(OpCodes.Br, endLabel);
         }
 
+        private static bool IsPredicateKind(LinqLoopKind kind) =>
+            kind == LinqLoopKind.Any || kind == LinqLoopKind.All || kind == LinqLoopKind.Count ||
+            kind == LinqLoopKind.First || kind == LinqLoopKind.FirstOrDefault;
+
         private bool TryEmitLinqLoop(MethodCallExpression node)
         {
             var kind = GetLinqLoopKind(node);
@@ -1296,10 +1323,12 @@ namespace BetterRulesEngine
             }
 
             var isMinMax = kind == LinqLoopKind.Min || kind == LinqLoopKind.Max;
-            var sourceExpr = node.Arguments[0];
+            var rawSource = node.Arguments[0];
             var lambda = hasLambda ? (LambdaExpression)node.Arguments[1] : null;
             var itemParam = lambda?.Parameters[0];
             var itemType = GetLinqItemType(node);
+            var isReadAsWhere = WhereMerger.IsReadAsWhereCall(rawSource, itemType, out var unwrappedSource);
+            var sourceExpr = isReadAsWhere ? unwrappedSource : rawSource;
             var sourceType = sourceExpr.Type;
             if (sourceType.IsValueType) return false;
             var resultType = kind == LinqLoopKind.Sum
@@ -1344,24 +1373,35 @@ namespace BetterRulesEngine
                 var loopExhausted = _il.DefineLabel();
                 var done = _il.DefineLabel();
 
-                _il.MarkLabel(loopHead);
-                _il.Emit(OpCodes.Ldloc, idxLocal);
                 _il.Emit(OpCodes.Ldloc, lenLocal);
-                _il.Emit(OpCodes.Bge, loopExhausted);
+                _il.Emit(OpCodes.Brfalse, loopExhausted);
 
-                _il.Emit(OpCodes.Ldloc, arrLocal);
-                _il.Emit(OpCodes.Ldloc, idxLocal);
-                EmitLoadElement(itemType);
-                _il.Emit(OpCodes.Stloc, itemLocal);
+                var hoistedLoopSlots = hasLambda ? UnpackLoopImmutableValueSlots(lambda!.Body) : null;
+                try
+                {
+                    _il.MarkLabel(loopHead);
+                    _il.Emit(OpCodes.Ldloc, idxLocal);
+                    _il.Emit(OpCodes.Ldloc, lenLocal);
+                    _il.Emit(OpCodes.Bge, loopExhausted);
 
-                if (!EmitLoopBody(kind, itemParam, itemLocal, lambda?.Body, resultLocal, in minMax, loopNext, done)) return false;
+                    _il.Emit(OpCodes.Ldloc, arrLocal);
+                    _il.Emit(OpCodes.Ldloc, idxLocal);
+                    EmitLoadElement(itemType);
+                    _il.Emit(OpCodes.Stloc, itemLocal);
 
-                _il.MarkLabel(loopNext);
-                _il.Emit(OpCodes.Ldloc, idxLocal);
-                _il.Emit(OpCodes.Ldc_I4_1);
-                _il.Emit(OpCodes.Add);
-                _il.Emit(OpCodes.Stloc, idxLocal);
-                _il.Emit(OpCodes.Br, loopHead);
+                    if (!EmitLoopBody(kind, itemParam, itemLocal, lambda?.Body, resultLocal, in minMax, loopNext, done)) return false;
+
+                    _il.MarkLabel(loopNext);
+                    _il.Emit(OpCodes.Ldloc, idxLocal);
+                    _il.Emit(OpCodes.Ldc_I4_1);
+                    _il.Emit(OpCodes.Add);
+                    _il.Emit(OpCodes.Stloc, idxLocal);
+                    _il.Emit(OpCodes.Br, loopHead);
+                }
+                finally
+                {
+                    RestoreSavedLocals(hoistedLoopSlots);
+                }
 
                 _il.MarkLabel(loopExhausted);
                 if (kind == LinqLoopKind.First) _il.Emit(OpCodes.Call, ThrowNoMatch);
@@ -1374,8 +1414,8 @@ namespace BetterRulesEngine
             }
 
             // List<T> (and exact runtime T[] via Span<T>) fast path + lazy fallback for subclasses (e.g. Doubled : List<T>) or other IEnumerable<T>.
-            var freeOuter = hasLambda ? FindFreeOuterLocalParams(lambda!, _outerLocalParams) : null;
-            if (hasLambda && freeOuter == null) return false;
+            ParameterExpression? freeOuterParam = null;
+            if (hasLambda && !TryFindFreeOuterLocalParam(lambda!, _outerLocalParams, out freeOuterParam)) return false;
 
             var listType = typeof(List<>).MakeGenericType(itemType);
             var arrayType = itemType.MakeArrayType();
@@ -1406,6 +1446,7 @@ namespace BetterRulesEngine
                 var spanType = typeof(Span<>).MakeGenericType(itemType);
                 var spanLocal = _il.DeclareLocal(spanType);
                 var spanIndexLocal = _il.DeclareLocal(typeof(int));
+                var spanLenLocal = _il.DeclareLocal(typeof(int));
 
                 var checkArray = canBeArray ? _il.DefineLabel() : slowPath;
                 var spanReady = canBeArray ? _il.DefineLabel() : default;
@@ -1446,27 +1487,40 @@ namespace BetterRulesEngine
                 else if (kind != LinqLoopKind.First) { EmitDefault(resultType); _il.Emit(OpCodes.Stloc, resLocal); }
                 _il.Emit(OpCodes.Ldc_I4_0);
                 _il.Emit(OpCodes.Stloc, spanIndexLocal);
-
-                _il.MarkLabel(listHead);
-                _il.Emit(OpCodes.Ldloc, spanIndexLocal);
                 _il.Emit(OpCodes.Ldloca, spanLocal);
                 _il.Emit(OpCodes.Call, spanType.GetProperty("Length")!.GetGetMethod()!);
-                _il.Emit(OpCodes.Bge, loopExhaustedLabel);
+                _il.Emit(OpCodes.Stloc, spanLenLocal);
+                _il.Emit(OpCodes.Ldloc, spanLenLocal);
+                _il.Emit(OpCodes.Brfalse, loopExhaustedLabel);
 
-                _il.Emit(OpCodes.Ldloca, spanLocal);
-                _il.Emit(OpCodes.Ldloc, spanIndexLocal);
-                _il.Emit(OpCodes.Call, spanType.GetProperty("Item")!.GetGetMethod()!);
-                _il.Emit(OpCodes.Ldobj, itemType);
-                _il.Emit(OpCodes.Stloc, listItemLocal);
+                var hoistedLoopSlots = hasLambda ? UnpackLoopImmutableValueSlots(lambda!.Body) : null;
+                try
+                {
+                    _il.MarkLabel(listHead);
+                    _il.Emit(OpCodes.Ldloc, spanIndexLocal);
+                    _il.Emit(OpCodes.Ldloc, spanLenLocal);
+                    _il.Emit(OpCodes.Bge, loopExhaustedLabel);
 
-                var listNext = _il.DefineLabel();
-                if (!EmitLoopBody(kind, itemParam, listItemLocal, lambda?.Body, resLocal, in listMinMax, listNext, endLabel)) return false;
+                    _il.Emit(OpCodes.Ldloca, spanLocal);
+                    _il.Emit(OpCodes.Ldloc, spanIndexLocal);
+                    _il.Emit(OpCodes.Call, spanType.GetProperty("Item")!.GetGetMethod()!);
+                    _il.Emit(OpCodes.Ldobj, itemType);
+                    _il.Emit(OpCodes.Stloc, listItemLocal);
 
-                _il.MarkLabel(listNext);
-                _il.Emit(OpCodes.Ldloc, spanIndexLocal);
-                _il.Emit(OpCodes.Ldc_I4_1);
-                _il.Emit(OpCodes.Add);
-                _il.Emit(OpCodes.Stloc, spanIndexLocal);
+                    var listNext = _il.DefineLabel();
+                    if (!EmitLoopBody(kind, itemParam, listItemLocal, lambda?.Body, resLocal, in listMinMax, listNext, endLabel)) return false;
+
+                    _il.MarkLabel(listNext);
+                    _il.Emit(OpCodes.Ldloc, spanIndexLocal);
+                    _il.Emit(OpCodes.Ldc_I4_1);
+                    _il.Emit(OpCodes.Add);
+                    _il.Emit(OpCodes.Stloc, spanIndexLocal);
+                    _il.Emit(OpCodes.Br, listHead);
+                }
+                finally
+                {
+                    RestoreSavedLocals(hoistedLoopSlots);
+                }
             }
             else
             {
@@ -1480,27 +1534,40 @@ namespace BetterRulesEngine
                 else if (kind == LinqLoopKind.All) { _il.Emit(OpCodes.Ldc_I4_1); _il.Emit(OpCodes.Stloc, resLocal); }
                 else if (kind != LinqLoopKind.First) { EmitDefault(resultType); _il.Emit(OpCodes.Stloc, resLocal); }
 
+                var listLocal = _il.DeclareLocal(listType);
                 _il.Emit(OpCodes.Ldloc, srcLocal);
                 if (sourceType != listType) _il.Emit(OpCodes.Castclass, listType);
-
-                var enumType = listType.GetNestedType("Enumerator")!.MakeGenericType(itemType);
-                var enumLocal = _il.DeclareLocal(enumType);
-                _il.Emit(OpCodes.Callvirt, listType.GetMethod("GetEnumerator", Type.EmptyTypes)!);
-                _il.Emit(OpCodes.Stloc, enumLocal);
-
-                _il.MarkLabel(listHead);
-                _il.Emit(OpCodes.Ldloca, enumLocal);
-                _il.Emit(OpCodes.Call, enumType.GetMethod("MoveNext", Type.EmptyTypes)!);
+                _il.Emit(OpCodes.Stloc, listLocal);
+                _il.Emit(OpCodes.Ldloc, listLocal);
+                _il.Emit(OpCodes.Callvirt, listType.GetProperty("Count")!.GetGetMethod()!);
                 _il.Emit(OpCodes.Brfalse, loopExhaustedLabel);
 
-                _il.Emit(OpCodes.Ldloca, enumLocal);
-                _il.Emit(OpCodes.Call, enumType.GetProperty("Current")!.GetGetMethod()!);
-                _il.Emit(OpCodes.Stloc, listItemLocal);
+                var hoistedLoopSlots = hasLambda ? UnpackLoopImmutableValueSlots(lambda!.Body) : null;
+                try
+                {
+                    var enumType = listType.GetNestedType("Enumerator")!.MakeGenericType(itemType);
+                    var enumLocal = _il.DeclareLocal(enumType);
+                    _il.Emit(OpCodes.Ldloc, listLocal);
+                    _il.Emit(OpCodes.Callvirt, listType.GetMethod("GetEnumerator", Type.EmptyTypes)!);
+                    _il.Emit(OpCodes.Stloc, enumLocal);
 
-                if (!EmitLoopBody(kind, itemParam, listItemLocal, lambda?.Body, resLocal, in listMinMax, listHead, endLabel)) return false;
+                    _il.MarkLabel(listHead);
+                    _il.Emit(OpCodes.Ldloca, enumLocal);
+                    _il.Emit(OpCodes.Call, enumType.GetMethod("MoveNext", Type.EmptyTypes)!);
+                    _il.Emit(OpCodes.Brfalse, loopExhaustedLabel);
+
+                    _il.Emit(OpCodes.Ldloca, enumLocal);
+                    _il.Emit(OpCodes.Call, enumType.GetProperty("Current")!.GetGetMethod()!);
+                    _il.Emit(OpCodes.Stloc, listItemLocal);
+
+                    if (!EmitLoopBody(kind, itemParam, listItemLocal, lambda?.Body, resLocal, in listMinMax, listHead, endLabel)) return false;
+                    _il.Emit(OpCodes.Br, listHead);
+                }
+                finally
+                {
+                    RestoreSavedLocals(hoistedLoopSlots);
+                }
             }
-
-            _il.Emit(OpCodes.Br, listHead);
 
             _il.MarkLabel(loopExhaustedLabel);
             if (kind == LinqLoopKind.First)
@@ -1517,47 +1584,90 @@ namespace BetterRulesEngine
                 _il.Emit(OpCodes.Br, endLabel);
             }
 
-            // Cold slow path: 1-arg Min/Max calls FrameLinq directly; 2-arg reads LazyFallback from closure slot populated by PreScan.
+            // Cold slow path: 1-arg Min/Max calls FrameLinq directly; 2-arg reads LazyFallback (or TypedLazyFallback) from closure slot.
             _il.MarkLabel(slowPath);
             if (!hasLambda)
             {
                 _il.Emit(OpCodes.Ldloc, srcLocal);
+                if (isReadAsWhere) _il.Emit(OpCodes.Call, WhereMerger.GetReadAsWhereMethod(itemType));
                 _il.Emit(OpCodes.Call, GetNoSelectorMinMaxMethod(resultType, kind == LinqLoopKind.Min));
                 _il.Emit(OpCodes.Stloc, resLocal);
             }
-            else if (freeOuter!.Count == 0)
+            else if (freeOuterParam == null)
             {
-                MethodInfo runMethod;
-                if (kind == LinqLoopKind.Sum) runMethod = GetFallbackSumMethod(lambda!.ReturnType, hasOuter: false).MakeGenericMethod(itemType);
-                else if (isMinMax) runMethod = GetFallbackMinMaxMethod(resultType, kind == LinqLoopKind.Min, hasOuter: false, itemType, null);
+                Slot? singleSlot = null;
+                var capturedCount = _typedInputs ? CountCapturedSlots(lambda!, _slots, out singleSlot) : -1;
+                if (_typedInputs && CanUseTypedFallback(kind, capturedCount, singleSlot))
+                {
+                    if (!EmitIndexedClosureSlot(typeof(TypedLazyFallback))) return false;
+                    _il.Emit(OpCodes.Ldloc, srcLocal);
+                    if (isReadAsWhere) _il.Emit(OpCodes.Call, WhereMerger.GetReadAsWhereMethod(itemType));
+                    if (capturedCount == 0)
+                    {
+                        var def0 = kind switch
+                        {
+                            LinqLoopKind.Any => TypedFallbackAny0,
+                            LinqLoopKind.All => TypedFallbackAll0,
+                            LinqLoopKind.Count => TypedFallbackCount0,
+                            LinqLoopKind.First => TypedFallbackFirst0,
+                            LinqLoopKind.FirstOrDefault => TypedFallbackFirstOrDefault0,
+                            _ => throw new NotSupportedException(),
+                        };
+                        _il.Emit(OpCodes.Callvirt, def0.MakeGenericMethod(itemType));
+                    }
+                    else
+                    {
+                        _il.Emit(OpCodes.Ldarg, (short)(singleSlot!.Index + 1));
+                        var def1 = kind switch
+                        {
+                            LinqLoopKind.Any => TypedFallbackAny1,
+                            LinqLoopKind.All => TypedFallbackAll1,
+                            LinqLoopKind.Count => TypedFallbackCount1,
+                            LinqLoopKind.First => TypedFallbackFirst1,
+                            LinqLoopKind.FirstOrDefault => TypedFallbackFirstOrDefault1,
+                            _ => throw new NotSupportedException(),
+                        };
+                        _il.Emit(OpCodes.Callvirt, def1.MakeGenericMethod(singleSlot.Type, itemType));
+                    }
+
+                    _il.Emit(OpCodes.Stloc, resLocal);
+                }
                 else
                 {
-                    var def = kind switch
+                    MethodInfo runMethod;
+                    if (kind == LinqLoopKind.Sum) runMethod = GetFallbackSumMethod(lambda!.ReturnType, hasOuter: false).MakeGenericMethod(itemType);
+                    else if (isMinMax) runMethod = GetFallbackMinMaxMethod(resultType, kind == LinqLoopKind.Min, hasOuter: false, itemType, null);
+                    else
                     {
-                        LinqLoopKind.Any => FallbackAny,
-                        LinqLoopKind.All => FallbackAll,
-                        LinqLoopKind.Count => FallbackCount,
-                        LinqLoopKind.First => FallbackFirst,
-                        LinqLoopKind.FirstOrDefault => FallbackFirstOrDefault,
-                        _ => throw new NotSupportedException(),
-                    };
-                    runMethod = def.MakeGenericMethod(itemType);
-                }
+                        var def = kind switch
+                        {
+                            LinqLoopKind.Any => FallbackAny,
+                            LinqLoopKind.All => FallbackAll,
+                            LinqLoopKind.Count => FallbackCount,
+                            LinqLoopKind.First => FallbackFirst,
+                            LinqLoopKind.FirstOrDefault => FallbackFirstOrDefault,
+                            _ => throw new NotSupportedException(),
+                        };
+                        runMethod = def.MakeGenericMethod(itemType);
+                    }
 
-                if (!EmitIndexedClosureSlot(typeof(FrameLinq.LazyFallback))) return false;
-                _il.Emit(OpCodes.Ldloc, srcLocal);
-                EmitFallbackFrame();
-                _il.Emit(OpCodes.Callvirt, runMethod);
-                if (kind == LinqLoopKind.Sum) EmitToSumType(lambda!.ReturnType);
-                _il.Emit(OpCodes.Stloc, resLocal);
+                    if (!EmitIndexedClosureSlot(typeof(FrameLinq.LazyFallback))) return false;
+                    _il.Emit(OpCodes.Ldloc, srcLocal);
+                    if (isReadAsWhere) _il.Emit(OpCodes.Call, WhereMerger.GetReadAsWhereMethod(itemType));
+                    if (_typedInputs && capturedCount == 0) _il.Emit(OpCodes.Ldsfld, DummyClosureField);
+                    else EmitFallbackFrame();
+                    _il.Emit(OpCodes.Callvirt, runMethod);
+                    if (kind == LinqLoopKind.Sum) EmitToSumType(lambda!.ReturnType);
+                    _il.Emit(OpCodes.Stloc, resLocal);
+                }
             }
             else
             {
-                var outerParam = freeOuter[0];
-                if (!_locals.TryGetValue(outerParam, out var outerLocal)) return false;
+                if (!_locals.TryGetValue(freeOuterParam, out var outerLocal)) return false;
+                var capturedCount = _typedInputs ? CountCapturedSlots(lambda!, _slots, out _) : -1;
                 MethodInfo runMethod;
-                if (kind == LinqLoopKind.Sum) runMethod = GetFallbackSumMethod(lambda!.ReturnType, hasOuter: true).MakeGenericMethod(outerParam.Type, itemType);
-                else if (isMinMax) runMethod = GetFallbackMinMaxMethod(resultType, kind == LinqLoopKind.Min, hasOuter: true, itemType, outerParam.Type);
+                if (kind == LinqLoopKind.Sum) runMethod = GetFallbackSumMethod(lambda!.ReturnType, hasOuter: true).MakeGenericMethod(freeOuterParam.Type, itemType);
+                else if (isMinMax) runMethod = GetFallbackMinMaxMethod(resultType, kind == LinqLoopKind.Min, hasOuter: true, itemType, freeOuterParam.Type);
                 else
                 {
                     var def = kind switch
@@ -1569,12 +1679,14 @@ namespace BetterRulesEngine
                         LinqLoopKind.FirstOrDefault => FallbackFirstOrDefaultOuter,
                         _ => throw new NotSupportedException(),
                     };
-                    runMethod = def.MakeGenericMethod(outerParam.Type, itemType);
+                    runMethod = def.MakeGenericMethod(freeOuterParam.Type, itemType);
                 }
 
                 if (!EmitIndexedClosureSlot(typeof(FrameLinq.LazyFallback))) return false;
                 _il.Emit(OpCodes.Ldloc, srcLocal);
-                EmitFallbackFrame();
+                if (isReadAsWhere) _il.Emit(OpCodes.Call, WhereMerger.GetReadAsWhereMethod(itemType));
+                if (_typedInputs && capturedCount == 0) _il.Emit(OpCodes.Ldsfld, DummyClosureField);
+                else EmitFallbackFrame();
                 _il.Emit(OpCodes.Ldloc, outerLocal);
                 _il.Emit(OpCodes.Callvirt, runMethod);
                 if (kind == LinqLoopKind.Sum) EmitToSumType(lambda!.ReturnType);
@@ -1616,6 +1728,23 @@ namespace BetterRulesEngine
             {
                 if (!EmitBranchIfFalse(conditional.Test, nextLabel)) return false;
                 value = conditional.IfTrue;
+            }
+
+            // Skip decimal.op_Addition on null decimal? elements.
+            if (value.Type == typeof(decimal?))
+            {
+                if (!Emit(value)) return false;
+                var decNullable = _il.DeclareLocal(typeof(decimal?));
+                _il.Emit(OpCodes.Stloc, decNullable);
+                _il.Emit(OpCodes.Ldloca, decNullable);
+                _il.Emit(OpCodes.Call, typeof(decimal?).GetProperty("HasValue")!.GetGetMethod()!);
+                _il.Emit(OpCodes.Brfalse, nextLabel);
+                _il.Emit(OpCodes.Ldloc, sumLocal);
+                _il.Emit(OpCodes.Ldloca, decNullable);
+                _il.Emit(OpCodes.Call, typeof(decimal?).GetMethod("GetValueOrDefault", Type.EmptyTypes)!);
+                _il.Emit(OpCodes.Call, AddDecimals);
+                _il.Emit(OpCodes.Stloc, sumLocal);
+                return true;
             }
 
             _il.Emit(OpCodes.Ldloc, sumLocal);
@@ -1713,6 +1842,50 @@ namespace BetterRulesEngine
             }
         }
 
+        private List<(ParameterExpression Param, bool HadPrev, LocalBuilder? Prev)>? UnpackLoopImmutableValueSlots(Expression root)
+        {
+            var hasCandidates = false;
+            for (var i = 0; i < _slots.Count; i++)
+            {
+                var s = _slots[i];
+                if (!_locals.ContainsKey(s.Parameter) &&
+                    s.Type.IsValueType && Nullable.GetUnderlyingType(s.Type) == null &&
+                    !FrameLambda.IsMutableValueType(s.Type))
+                {
+                    hasCandidates = true;
+                    break;
+                }
+            }
+
+            if (!hasCandidates) return null;
+
+            var collector = new DirectParameterCollector();
+            collector.Visit(root);
+            List<(ParameterExpression, bool, LocalBuilder?)>? saved = null;
+
+            for (var i = 0; i < _slots.Count; i++)
+            {
+                var s = _slots[i];
+                if (!collector.Used.Contains(s.Parameter) || _locals.ContainsKey(s.Parameter)) continue;
+                if (!s.Type.IsValueType || Nullable.GetUnderlyingType(s.Type) != null || FrameLambda.IsMutableValueType(s.Type)) continue;
+                (saved ??= new List<(ParameterExpression, bool, LocalBuilder?)>()).Add((s.Parameter, false, null));
+                UnpackSlot(s);
+            }
+
+            return saved;
+        }
+
+        private void RestoreSavedLocals(List<(ParameterExpression Param, bool HadPrev, LocalBuilder? Prev)>? saved)
+        {
+            if (saved == null) return;
+            for (var i = saved.Count - 1; i >= 0; i--)
+            {
+                var (p, had, prev) = saved[i];
+                if (had) _locals[p] = prev!;
+                else _locals.Remove(p);
+            }
+        }
+
         private List<(ParameterExpression Param, bool HadPrev, LocalBuilder? Prev)>? PrepareLoopBodyLocals(Expression root)
         {
             var hasCandidates = false;
@@ -1794,22 +1967,99 @@ namespace BetterRulesEngine
             }
         }
 
-        private static List<ParameterExpression>? FindFreeOuterLocalParams(LambdaExpression predicate, List<ParameterExpression> outerLocalParams)
+        private static bool TryFindFreeOuterLocalParam(LambdaExpression predicate, List<ParameterExpression>? outerLocalParams,
+            out ParameterExpression? outerParam)
         {
-            if (outerLocalParams.Count == 0) return new List<ParameterExpression>(0);
+            outerParam = null;
+            if (outerLocalParams == null || outerLocalParams.Count == 0) return true;
             var free = FrameLambda.FreeVariables.Of(predicate).Free;
-            var used = new List<ParameterExpression>(1);
             for (var i = 0; i < outerLocalParams.Count; i++)
             {
                 var p = outerLocalParams[i];
-                if (free.Contains(p) && !used.Contains(p))
+                if (free.Contains(p) && !ReferenceEquals(outerParam, p))
                 {
-                    if (used.Count >= 1) return null;
-                    used.Add(p);
+                    if (outerParam != null) return false;
+                    outerParam = p;
                 }
             }
 
-            return used;
+            return true;
+        }
+
+        private static bool CanUseTypedFallback(LinqLoopKind kind, int capturedCount, Slot? singleSlot) =>
+            IsPredicateKind(kind) &&
+            (capturedCount == 0 || (capturedCount == 1 && !FrameLambda.IsMutableValueType(singleSlot!.Type)));
+
+        private static int CountCapturedSlots(LambdaExpression predicate, IReadOnlyList<Slot> slots, out Slot? singleSlot)
+        {
+            singleSlot = null;
+            if (slots.Count == 0) return 0;
+            var free = FrameLambda.FreeVariables.Of(predicate).Free;
+            var count = 0;
+            for (var i = 0; i < slots.Count; i++)
+            {
+                if (free.Contains(slots[i].Parameter))
+                {
+                    if (count == 0) singleSlot = slots[i];
+                    else singleSlot = null;
+                    count++;
+                }
+            }
+
+            return count;
+        }
+
+        private sealed class TypedLazyFallback
+        {
+            private readonly LambdaExpression _predicate;
+            private readonly ParameterExpression? _capturedSlot;
+            private volatile Delegate? _compiled;
+
+            public TypedLazyFallback(LambdaExpression predicate, ParameterExpression? capturedSlot = null)
+            {
+                _predicate = predicate;
+                _capturedSlot = capturedSlot;
+            }
+
+            private Delegate GetCompiled()
+            {
+                if (_compiled != null) return _compiled;
+                var item = _predicate.Parameters[0];
+                var compiled = _capturedSlot == null
+                    ? Expression.Lambda(typeof(Func<,>).MakeGenericType(item.Type, _predicate.ReturnType), _predicate.Body, item).Compile()
+                    : Expression.Lambda(typeof(Func<,,>).MakeGenericType(_capturedSlot.Type, item.Type, _predicate.ReturnType), _predicate.Body, _capturedSlot, item).Compile();
+                return _compiled = compiled;
+            }
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public bool Any0<T>(IEnumerable<T> source) => FrameLinq.Any(source, (Func<T, bool>)GetCompiled());
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public bool All0<T>(IEnumerable<T> source) => FrameLinq.All(source, (Func<T, bool>)GetCompiled());
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public int Count0<T>(IEnumerable<T> source) => FrameLinq.Count(source, (Func<T, bool>)GetCompiled());
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public T First0<T>(IEnumerable<T> source) => FrameLinq.First(source, (Func<T, bool>)GetCompiled());
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public T FirstOrDefault0<T>(IEnumerable<T> source) => FrameLinq.FirstOrDefault(source, (Func<T, bool>)GetCompiled());
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public bool Any1<TSlot, T>(IEnumerable<T> source, TSlot slot) => FrameLinq.AnyOuter(source, (Func<TSlot, T, bool>)GetCompiled(), slot);
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public bool All1<TSlot, T>(IEnumerable<T> source, TSlot slot) => FrameLinq.AllOuter(source, (Func<TSlot, T, bool>)GetCompiled(), slot);
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public int Count1<TSlot, T>(IEnumerable<T> source, TSlot slot) => FrameLinq.CountOuter(source, (Func<TSlot, T, bool>)GetCompiled(), slot);
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public T First1<TSlot, T>(IEnumerable<T> source, TSlot slot) => FrameLinq.FirstOuter(source, (Func<TSlot, T, bool>)GetCompiled(), slot);
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            public T FirstOrDefault1<TSlot, T>(IEnumerable<T> source, TSlot slot) => FrameLinq.FirstOrDefaultOuter(source, (Func<TSlot, T, bool>)GetCompiled(), slot);
         }
 
         private bool EmitLogical(BinaryExpression node)
@@ -1874,6 +2124,13 @@ namespace BetterRulesEngine
                 return EmitBranchIfTrue(not.Operand, target);
             }
 
+            if (node is BinaryExpression strCmp && IsStringNullComparison(strCmp, out var strOperand))
+            {
+                if (!Emit(strOperand)) return false;
+                _il.Emit(strCmp.NodeType == ExpressionType.Equal ? OpCodes.Brtrue : OpCodes.Brfalse, target);
+                return true;
+            }
+
             if (node is BinaryExpression cmp && cmp.Method == null && !cmp.IsLifted && CanEmitComparisonBranch(cmp))
             {
                 return EmitComparisonBranch(cmp, jumpIfTrue: false, target);
@@ -1917,6 +2174,13 @@ namespace BetterRulesEngine
             if (node.NodeType == ExpressionType.Not && node is UnaryExpression not && not.Method == null && !not.IsLifted && not.Type == typeof(bool))
             {
                 return EmitBranchIfFalse(not.Operand, target);
+            }
+
+            if (node is BinaryExpression strCmp && IsStringNullComparison(strCmp, out var strOperand))
+            {
+                if (!Emit(strOperand)) return false;
+                _il.Emit(strCmp.NodeType == ExpressionType.Equal ? OpCodes.Brfalse : OpCodes.Brtrue, target);
+                return true;
             }
 
             if (node is BinaryExpression cmp && cmp.Method == null && !cmp.IsLifted && CanEmitComparisonBranch(cmp))
@@ -2081,10 +2345,41 @@ namespace BetterRulesEngine
             return true;
         }
 
+        private static bool IsStringNullComparison(BinaryExpression node, out Expression nonNullOperand)
+        {
+            if ((node.NodeType == ExpressionType.Equal || node.NodeType == ExpressionType.NotEqual) &&
+                !node.IsLifted && (node.Method == StringEquality || node.Method == StringInequality))
+            {
+                if (node.Right is ConstantExpression { Value: null })
+                {
+                    nonNullOperand = node.Left;
+                    return true;
+                }
+
+                if (node.Left is ConstantExpression { Value: null })
+                {
+                    nonNullOperand = node.Right;
+                    return true;
+                }
+            }
+
+            nonNullOperand = null!;
+            return false;
+        }
+
         private bool EmitBinary(BinaryExpression node)
         {
             if (node.Conversion != null) return false;
             if (node.IsLifted) return EmitLiftedBinary(node);
+
+            if (IsStringNullComparison(node, out var strOperand))
+            {
+                if (!Emit(strOperand)) return false;
+                _il.Emit(OpCodes.Ldnull);
+                _il.Emit(OpCodes.Ceq);
+                if (node.NodeType == ExpressionType.NotEqual) { _il.Emit(OpCodes.Ldc_I4_0); _il.Emit(OpCodes.Ceq); }
+                return true;
+            }
 
             if (node.Method != null)
             {
@@ -2181,6 +2476,54 @@ namespace BetterRulesEngine
             else if (t == typeof(ushort) || t == typeof(char)) _il.Emit(isChecked ? OpCodes.Conv_Ovf_U2_Un : OpCodes.Conv_U2);
         }
 
+        private bool EmitLiftedOperand(Expression expr, ref Type? underlying, out LocalBuilder local)
+        {
+            if (underlying != null)
+            {
+                if (expr is UnaryExpression { NodeType: ExpressionType.Convert, Method: null } conv && conv.Operand.Type == underlying)
+                {
+                    if (!Emit(conv.Operand))
+                    {
+                        local = null!;
+                        return false;
+                    }
+
+                    local = _il.DeclareLocal(underlying);
+                    _il.Emit(OpCodes.Stloc, local);
+                    underlying = null;
+                    return true;
+                }
+
+                if (expr is ConstantExpression { Value: not null } c && Nullable.GetUnderlyingType(c.Type) == underlying &&
+                    !(_hoistedConstants != null && _constIndex < _hoistedConstants.Length && _hoistedConstants[_constIndex] != null))
+                {
+                    var ok = _parameterizeConstants
+                        ? EmitIndexedClosureSlot(underlying)
+                        : EmitLiteralConstant(c.Value, underlying);
+                    if (!ok)
+                    {
+                        local = null!;
+                        return false;
+                    }
+
+                    local = _il.DeclareLocal(underlying);
+                    _il.Emit(OpCodes.Stloc, local);
+                    underlying = null;
+                    return true;
+                }
+            }
+
+            if (!Emit(expr))
+            {
+                local = null!;
+                return false;
+            }
+
+            local = _il.DeclareLocal(expr.Type);
+            _il.Emit(OpCodes.Stloc, local);
+            return true;
+        }
+
         private bool EmitLiftedBinary(BinaryExpression node)
         {
             if (node.IsLiftedToNull) return EmitLiftedToNullBinary(node);
@@ -2216,13 +2559,13 @@ namespace BetterRulesEngine
             var rightUnder = Nullable.GetUnderlyingType(node.Right.Type);
             if (leftUnder == null && rightUnder == null) return false;
 
-            if (!Emit(node.Left)) return false;
-            var leftLocal = _il.DeclareLocal(node.Left.Type);
-            _il.Emit(OpCodes.Stloc, leftLocal);
+            if (!EmitLiftedOperand(node.Left, ref leftUnder, out var leftLocal)) return false;
+            if (!EmitLiftedOperand(node.Right, ref rightUnder, out var rightLocal)) return false;
 
-            if (!Emit(node.Right)) return false;
-            var rightLocal = _il.DeclareLocal(node.Right.Type);
-            _il.Emit(OpCodes.Stloc, rightLocal);
+            if (leftUnder == null && rightUnder == null)
+            {
+                return EmitUnwrappedComparison(node, leftLocal, null, rightLocal, null);
+            }
 
             var endLabel = _il.DefineLabel();
             if (kind == ExpressionType.Equal || kind == ExpressionType.NotEqual)
@@ -2324,7 +2667,7 @@ namespace BetterRulesEngine
                 return true;
             }
 
-            var valType = leftUnder ?? node.Left.Type;
+            var valType = leftUnder ?? leftLocal.LocalType;
             var isFloat = valType == typeof(float) || valType == typeof(double);
             var isUnsigned = IsUnsigned(valType);
             switch (node.NodeType)
@@ -2410,13 +2753,18 @@ namespace BetterRulesEngine
             }
 
             // Always evaluate BOTH Left and Right before checking HasValue so side effects and exceptions match C#.
-            if (!Emit(node.Left)) return false;
-            var leftLocal = _il.DeclareLocal(node.Left.Type);
-            _il.Emit(OpCodes.Stloc, leftLocal);
+            if (!EmitLiftedOperand(node.Left, ref leftUnder, out var leftLocal)) return false;
+            if (!EmitLiftedOperand(node.Right, ref rightUnder, out var rightLocal)) return false;
 
-            if (!Emit(node.Right)) return false;
-            var rightLocal = _il.DeclareLocal(node.Right.Type);
-            _il.Emit(OpCodes.Stloc, rightLocal);
+            if (leftUnder == null && rightUnder == null)
+            {
+                _il.Emit(OpCodes.Ldloc, leftLocal);
+                _il.Emit(OpCodes.Ldloc, rightLocal);
+                if (node.Method != null) _il.Emit(OpCodes.Call, node.Method);
+                else if (!EmitBinaryOpcode(node.NodeType, leftLocal.LocalType, resultUnder)) return false;
+                _il.Emit(OpCodes.Newobj, node.Type.GetConstructor(new[] { resultUnder })!);
+                return true;
+            }
 
             var nullLabel = _il.DefineLabel();
             var endLabel = _il.DefineLabel();
@@ -2458,7 +2806,7 @@ namespace BetterRulesEngine
             {
                 _il.Emit(OpCodes.Call, node.Method);
             }
-            else if (!EmitBinaryOpcode(node.NodeType, leftUnder ?? node.Left.Type, resultUnder))
+            else if (!EmitBinaryOpcode(node.NodeType, leftUnder ?? leftLocal.LocalType, resultUnder))
             {
                 return false;
             }
@@ -3152,6 +3500,7 @@ namespace BetterRulesEngine
             private readonly IReadOnlyList<Slot> _slots;
             private readonly Dictionary<ParameterExpression, Slot>? _slotByParam;
             private readonly bool _parameterize;
+            private readonly bool _typedInputs;
             private Dictionary<ParameterExpression, int>? _boundOrdinals;
             private List<ParameterExpression>? _outerLocalParams;
             private readonly List<int>? _ints;
@@ -3160,10 +3509,11 @@ namespace BetterRulesEngine
             private int _loopDepth;
             private int _hash = 17;
 
-            public PreScan(IReadOnlyList<Slot> slots, bool parameterize)
+            public PreScan(IReadOnlyList<Slot> slots, bool parameterize, bool typedInputs = false)
             {
                 _slots = slots;
                 _parameterize = parameterize;
+                _typedInputs = typedInputs;
                 if (slots.Count > 8)
                 {
                     _slotByParam = new Dictionary<ParameterExpression, Slot>(slots.Count);
@@ -3347,15 +3697,18 @@ namespace BetterRulesEngine
                         var call = (MethodCallExpression)node;
                         if (IsInlinableLinq(call))
                         {
-                            var source = call.Arguments[0];
+                            var rawSource = call.Arguments[0];
+                            var itemType = GetLinqItemType(call);
+                            var isReadAsWhere = WhereMerger.IsReadAsWhereCall(rawSource, itemType, out var unwrappedSource);
+                            var source = isReadAsWhere ? unwrappedSource : rawSource;
                             if (source.Type.IsValueType) return false;
                             HasInlinableLoop = true;
-                            var itemType = GetLinqItemType(call);
                             var isArray = source.Type == itemType.MakeArrayType();
 
                             if (_parameterize)
                             {
                                 AddInt(TagLinqLoop);
+                                AddInt(isReadAsWhere ? 1 : 0);
                                 AddRef(call.Method);
                                 AddRef(source.Type);
                             }
@@ -3383,17 +3736,25 @@ namespace BetterRulesEngine
 
                                 if (!isArray)
                                 {
-                                    var freeOuter = FindFreeOuterLocalParams(lambda, outerParams);
-                                    if (freeOuter == null) return false;
-                                    if (freeOuter.Count == 0)
+                                    if (!TryFindFreeOuterLocalParam(lambda, outerParams, out var outerParam)) return false;
+                                    if (outerParam == null)
                                     {
                                         if (_parameterize) AddInt(-1);
-                                        Constants.Add(new FrameLinq.LazyFallback(lambda, _slots));
+                                        var kind = GetLinqLoopKind(call);
+                                        Slot? singleSlot = null;
+                                        var capturedCount = _typedInputs ? CountCapturedSlots(lambda, _slots, out singleSlot) : -1;
+                                        if (_typedInputs && CanUseTypedFallback(kind, capturedCount, singleSlot))
+                                        {
+                                            Constants.Add(new TypedLazyFallback(lambda, singleSlot?.Parameter));
+                                        }
+                                        else
+                                        {
+                                            Constants.Add(new FrameLinq.LazyFallback(lambda, _slots));
+                                        }
                                         ConstantTypes?.Add(null);
                                     }
                                     else
                                     {
-                                        var outerParam = freeOuter[0];
                                         if (!boundOrdinals.TryGetValue(outerParam, out var outerOrd)) return false;
                                         if (_parameterize) AddInt(outerOrd);
                                         Constants.Add(new FrameLinq.LazyFallback(lambda, _slots, outerParam));

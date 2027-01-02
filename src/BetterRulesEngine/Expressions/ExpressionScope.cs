@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Linq.Expressions;
-using System.Text.RegularExpressions;
 using System.Threading;
 
 namespace BetterRulesEngine
@@ -48,6 +48,7 @@ namespace BetterRulesEngine
 
         public IReadOnlyList<Slot> Slots { get; }
         public bool AllowReflection => _options.AllowReflection;
+        public bool ExplainErrors => _options.ExplainErrors;
         public bool UsesDefaultCompiler => ReferenceEquals(_options.ExpressionCompiler, RuleEngineOptions.DefaultCompiler);
         public IExpressionLanguage Language => _language;
         public TypeSet Types => _types;
@@ -184,6 +185,12 @@ namespace BetterRulesEngine
         /// <summary>Returns the reason the expression is invalid, or null.</summary>
         public RuleExpressionException? Check<T>(string text) => Lookup<T>(text).Error;
 
+        /// <summary>
+        /// Parse-only validation for boolean conditions backed by <see cref="ConditionCache"/>, avoiding delegate
+        /// compilation until the condition is actually evaluated.
+        /// </summary>
+        public RuleExpressionException? CheckCondition(string text, out bool isPure) => Conditions.Check(this, text, out isPure);
+
         /// <summary>Records what the expression reads. Returns the reason it is invalid, or null.</summary>
         public RuleExpressionException? Collect<T>(string? text, ReferenceCollector references)
         {
@@ -206,13 +213,34 @@ namespace BetterRulesEngine
         {
             var error = Collect<T>(text, references);
             if (error == null || !HasUntypedSlots) return error;
-            foreach (var slot in Slots)
+            for (var i = 0; i < _slots.Length; i++)
             {
-                if (Regex.IsMatch(text, $@"(?<![\w.]){Regex.Escape(slot.Name)}(?!\w)", RegexOptions.IgnoreCase)) references.Visit(slot.Parameter);
+                var slot = _slots[i];
+                if (ContainsIdentifier(text, slot.Name)) references.Visit(slot.Parameter);
             }
 
             return null;
         }
+
+        private static bool ContainsIdentifier(string text, string name)
+        {
+            if (name.Length == 0 || text.Length < name.Length) return false;
+            var index = 0;
+            while ((index = text.IndexOf(name, index, StringComparison.OrdinalIgnoreCase)) >= 0)
+            {
+                var beforeOk = index == 0 || (text[index - 1] != '.' && !IsWordChar(text[index - 1]));
+                var end = index + name.Length;
+                var afterOk = end == text.Length || !IsWordChar(text[end]);
+                if (beforeOk && afterOk) return true;
+                index++;
+            }
+
+            return false;
+        }
+
+        private static bool IsWordChar(char c) =>
+            (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' ||
+            (c > 127 && (char.IsLetterOrDigit(c) || CharUnicodeInfo.GetUnicodeCategory(c) == UnicodeCategory.ConnectorPunctuation));
 
         public Template GetTemplate(string text)
         {

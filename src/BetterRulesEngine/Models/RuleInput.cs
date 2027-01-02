@@ -10,7 +10,19 @@ namespace BetterRulesEngine
     /// </summary>
     public readonly struct RuleInput
     {
-        public RuleInput(string name, object? value) : this(name, value, null) { }
+        private static readonly string[] PositionalNames =
+        {
+            "input1", "input2", "input3", "input4", "input5", "input6", "input7", "input8",
+            "input9", "input10", "input11", "input12", "input13", "input14", "input15", "input16",
+        };
+
+        public RuleInput(string name, object? value)
+        {
+            if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("An input needs a name.", nameof(name));
+            Name = name;
+            Value = value;
+            DeclaredType = null;
+        }
 
         private RuleInput(string name, object? value, Type? declaredType)
         {
@@ -45,11 +57,64 @@ namespace BetterRulesEngine
             new RuleInput(name, null, type ?? throw new ArgumentNullException(nameof(type)));
 
         /// <summary>Names values input1, input2, ... as RulesEngine does for unnamed inputs.</summary>
-        public static RuleInput[] Positional(params object?[] values) =>
-            values.Select((v, i) => new RuleInput("input" + (i + 1), v)).ToArray();
+        public static RuleInput[] Positional(params object?[] values)
+        {
+            if (values == null) throw new ArgumentNullException(nameof(values));
+            var count = values.Length;
+            if (count == 0) return Array.Empty<RuleInput>();
+            var result = new RuleInput[count];
+            var cached = PositionalNames;
+            for (var i = 0; i < count; i++)
+            {
+                var name = i < cached.Length ? cached[i] : "input" + (i + 1);
+                result[i] = new RuleInput(name, values[i]);
+            }
 
-        public static RuleInput[] From(IEnumerable<KeyValuePair<string, object?>> values) =>
-            values.Select(v => new RuleInput(v.Key, v.Value)).ToArray();
+            return result;
+        }
+
+        public static RuleInput[] From(IEnumerable<KeyValuePair<string, object?>> values)
+        {
+            if (values == null) throw new ArgumentNullException(nameof(values));
+            if (values is Dictionary<string, object?> dict)
+            {
+                var count = dict.Count;
+                if (count == 0) return Array.Empty<RuleInput>();
+                var result = new RuleInput[count];
+                var i = 0;
+                foreach (var kv in dict) result[i++] = new RuleInput(kv.Key, kv.Value);
+                return result;
+            }
+
+            if (values is ICollection<KeyValuePair<string, object?>> col)
+            {
+                var count = col.Count;
+                if (count == 0) return Array.Empty<RuleInput>();
+                var result = new RuleInput[count];
+                var i = 0;
+                foreach (var kv in col) result[i++] = new RuleInput(kv.Key, kv.Value);
+                return result;
+            }
+
+            if (values is IReadOnlyCollection<KeyValuePair<string, object?>> roCol)
+            {
+                var count = roCol.Count;
+                if (count == 0) return Array.Empty<RuleInput>();
+                var result = new RuleInput[count];
+                var i = 0;
+                foreach (var kv in roCol) result[i++] = new RuleInput(kv.Key, kv.Value);
+                return result;
+            }
+
+            List<RuleInput>? list = null;
+            foreach (var kv in values)
+            {
+                list ??= new List<RuleInput>();
+                list.Add(new RuleInput(kv.Key, kv.Value));
+            }
+
+            return list == null ? Array.Empty<RuleInput>() : list.ToArray();
+        }
 
         public static implicit operator RuleInput((string Name, object? Value) input) =>
             new RuleInput(input.Name, input.Value);

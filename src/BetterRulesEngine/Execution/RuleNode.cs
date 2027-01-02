@@ -27,8 +27,18 @@ namespace BetterRulesEngine
             Language = language;
             OnSuccess = onSuccess;
             OnFailure = onFailure;
-            HasChildActions = children.Any(c => c.HasActions);
-            HasActions = onSuccess != null || onFailure != null || HasChildActions;
+            var hasChildActions = false;
+            for (var i = 0; i < children.Length; i++)
+            {
+                if (children[i].HasActions)
+                {
+                    hasChildActions = true;
+                    break;
+                }
+            }
+
+            HasChildActions = hasChildActions;
+            HasActions = onSuccess != null || onFailure != null || hasChildActions;
         }
 
         public Rule Rule { get; }
@@ -59,30 +69,173 @@ namespace BetterRulesEngine
         /// Snapshots the enabled rules. Any problem is added to <paramref name="errors"/>, or to the rule's
         /// <see cref="Problems"/> if invalid rules are to be kept.
         /// </summary>
-        public static RuleNode[] CreateAll(IEnumerable<Rule>? rules, RuleEngineOptions options, List<string> errors, InvalidRuleMode mode)
+        public static RuleNode[] CreateAll(IEnumerable<Rule>? rules, RuleEngineOptions options, List<string> errors, InvalidRuleMode mode) =>
+            CreateAll(rules, options, errors, mode, out _);
+
+        public static RuleNode[] CreateAll(IEnumerable<Rule>? rules, RuleEngineOptions options, List<string> errors, InvalidRuleMode mode,
+            out bool hadAny)
         {
-            var enabled = (rules ?? Enumerable.Empty<Rule>()).Where(r => r.Enabled).ToList();
-            if (mode == InvalidRuleMode.Throw)
+            hadAny = false;
+            if (rules == null) return Array.Empty<RuleNode>();
+
+            List<Rule>? enabled = null;
+            if (rules is IList<Rule> list)
             {
-                foreach (var name in enabled.GroupBy(r => r.RuleName).Where(g => g.Count() > 1).Select(g => g.Key)) errors.Add(RepeatedName(name));
+                var total = list.Count;
+                if (total == 0) return Array.Empty<RuleNode>();
+                hadAny = true;
+                for (var i = 0; i < total; i++)
+                {
+                    var r = list[i];
+                    if (r.Enabled)
+                    {
+                        enabled ??= new List<Rule>(total);
+                        enabled.Add(r);
+                    }
+                }
+            }
+            else if (rules is IReadOnlyList<Rule> roList)
+            {
+                var total = roList.Count;
+                if (total == 0) return Array.Empty<RuleNode>();
+                hadAny = true;
+                for (var i = 0; i < total; i++)
+                {
+                    var r = roList[i];
+                    if (r.Enabled)
+                    {
+                        enabled ??= new List<Rule>(total);
+                        enabled.Add(r);
+                    }
+                }
+            }
+            else
+            {
+                foreach (var r in rules)
+                {
+                    hadAny = true;
+                    if (r.Enabled)
+                    {
+                        enabled ??= new List<Rule>();
+                        enabled.Add(r);
+                    }
+                }
             }
 
-            var nodes = enabled.Select(r => Create(r, options, errors, mode)).ToArray();
+            if (enabled == null) return Array.Empty<RuleNode>();
+            var count = enabled.Count;
+            if (mode == InvalidRuleMode.Throw && count > 1)
+            {
+                ReportDuplicateNames(enabled, errors);
+            }
+
+            var nodes = new RuleNode[count];
+            for (var i = 0; i < count; i++) nodes[i] = Create(enabled[i], options, errors, mode);
             return mode == InvalidRuleMode.Throw ? nodes : MarkRepeated(nodes, RepeatedName);
+        }
+
+        private static void ReportDuplicateNames(List<Rule> enabled, List<string> errors)
+        {
+            var count = enabled.Count;
+            if (count <= 4)
+            {
+                for (var i = 0; i < count; i++)
+                {
+                    var name = enabled[i].RuleName;
+                    var duplicate = false;
+                    for (var j = i + 1; j < count; j++)
+                    {
+                        if (string.Equals(enabled[j].RuleName, name, StringComparison.Ordinal))
+                        {
+                            duplicate = true;
+                            break;
+                        }
+                    }
+
+                    if (!duplicate) continue;
+                    var alreadyReported = false;
+                    for (var k = 0; k < i; k++)
+                    {
+                        if (string.Equals(enabled[k].RuleName, name, StringComparison.Ordinal))
+                        {
+                            alreadyReported = true;
+                            break;
+                        }
+                    }
+
+                    if (!alreadyReported) errors.Add(RepeatedName(name));
+                }
+
+                return;
+            }
+
+            var seen = new HashSet<string>();
+            HashSet<string>? duplicates = null;
+            for (var i = 0; i < count; i++)
+            {
+                var name = enabled[i].RuleName;
+                if (!seen.Add(name))
+                {
+                    duplicates ??= new HashSet<string>();
+                    duplicates.Add(name);
+                }
+            }
+
+            if (duplicates == null) return;
+            for (var i = 0; i < count; i++)
+            {
+                var name = enabled[i].RuleName;
+                if (duplicates.Remove(name))
+                {
+                    errors.Add(RepeatedName(name));
+                    if (duplicates.Count == 0) break;
+                }
+            }
         }
 
         public static string RepeatedName(string name) => $"Rule name `{name}` is used more than once.";
 
         /// <summary>Makes every rule invalid that has the name of an earlier one, unless it already is for that reason.</summary>
-        public static RuleNode[] MarkRepeated(IEnumerable<RuleNode> nodes, Func<string, string> describe)
+        public static RuleNode[] MarkRepeated(IReadOnlyList<RuleNode> nodes, Func<string, string> describe)
         {
+            var count = nodes.Count;
+            if (count == 0) return Array.Empty<RuleNode>();
+            if (count == 1) return nodes is RuleNode[] singleArr ? singleArr : new[] { nodes[0] };
+
             var names = new HashSet<string>();
-            return nodes.Select(n =>
+            RuleNode[]? result = nodes as RuleNode[];
+            var copied = false;
+            for (var i = 0; i < count; i++)
             {
+                var n = nodes[i];
                 var name = n.Rule.RuleName;
-                if (string.IsNullOrWhiteSpace(name) || names.Add(name) || n.Problems?.Contains(RepeatedName(name)) == true) return n;
-                return n.WithProblem(describe(name));
-            }).ToArray();
+                if (string.IsNullOrWhiteSpace(name) || names.Add(name) || HasProblem(n.Problems, RepeatedName(name))) continue;
+                if (!copied)
+                {
+                    var next = new RuleNode[count];
+                    for (var j = 0; j < count; j++) next[j] = nodes[j];
+                    result = next;
+                    copied = true;
+                }
+
+                result![i] = n.WithProblem(describe(name));
+            }
+
+            if (result != null) return result;
+            var arr = new RuleNode[count];
+            for (var i = 0; i < count; i++) arr[i] = nodes[i];
+            return arr;
+        }
+
+        private static bool HasProblem(IReadOnlyList<string>? problems, string target)
+        {
+            if (problems == null) return false;
+            for (var i = 0; i < problems.Count; i++)
+            {
+                if (string.Equals(problems[i], target, StringComparison.Ordinal)) return true;
+            }
+
+            return false;
         }
 
         public static string DescribeProblems(Rule rule, IReadOnlyList<string> problems) =>
@@ -99,51 +252,64 @@ namespace BetterRulesEngine
         }
 
         // A copy, as a rule may only be invalid in one of the workflows it is injected into.
-        private RuleNode WithProblem(string problem) => new RuleNode(Rule, Operator, Children, LocalParams, Language, OnSuccess, OnFailure)
+        private RuleNode WithProblem(string problem)
         {
-            Problems = (Problems ?? Array.Empty<string>()).Append(problem).ToArray(),
-        };
+            var prev = Problems;
+            var prevCount = prev?.Count ?? 0;
+            var next = new string[prevCount + 1];
+            for (var i = 0; i < prevCount; i++) next[i] = prev![i];
+            next[prevCount] = problem;
+            return new RuleNode(Rule, Operator, Children, LocalParams, Language, OnSuccess, OnFailure) { Problems = next };
+        }
 
         private static string DisplayName(Rule rule) => string.IsNullOrWhiteSpace(rule.RuleName) ? "<unnamed>" : rule.RuleName;
 
+        private static bool HasAnyRule(IEnumerable<Rule>? rules)
+        {
+            if (rules == null) return false;
+            if (rules is ICollection<Rule> col) return col.Count > 0;
+            if (rules is IReadOnlyCollection<Rule> roCol) return roCol.Count > 0;
+            using var enumerator = rules.GetEnumerator();
+            return enumerator.MoveNext();
+        }
+
         private static RuleNode Create(Rule rule, RuleEngineOptions options, List<string> errors, InvalidRuleMode mode)
         {
-            var problems = new List<string>();
+            List<string>? problems = null;
             void Error(string message)
             {
                 if (mode == InvalidRuleMode.Throw) errors.Add($"Rule `{DisplayName(rule)}`: {message}");
-                else problems.Add(message);
+                else (problems ??= new List<string>()).Add(message);
             }
 
             if (string.IsNullOrWhiteSpace(rule.RuleName)) Error("RuleName is required.");
 
             var children = Array.Empty<RuleNode>();
             var op = RuleOperator.None;
-            var hasRules = rule.Rules?.Any() == true;
             if (rule.Operator == null)
             {
                 if (string.IsNullOrWhiteSpace(rule.Expression)) Error("Expression is required when Operator is not set.");
-                if (hasRules) Error("Operator is required to combine Rules.");
+                if (HasAnyRule(rule.Rules)) Error("Operator is required to combine Rules.");
             }
             else
             {
-                switch (rule.Operator.ToUpperInvariant())
+                if (string.Equals(rule.Operator, "And", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(rule.Operator, "AndAlso", StringComparison.OrdinalIgnoreCase))
                 {
-                    case "AND":
-                    case "ANDALSO":
-                        op = RuleOperator.And;
-                        break;
-                    case "OR":
-                    case "ORELSE":
-                        op = RuleOperator.Or;
-                        break;
-                    default:
-                        Error($"Operator `{rule.Operator}` is not supported; use And, AndAlso, Or or OrElse.");
-                        break;
+                    op = RuleOperator.And;
+                }
+                else if (string.Equals(rule.Operator, "Or", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(rule.Operator, "OrElse", StringComparison.OrdinalIgnoreCase))
+                {
+                    op = RuleOperator.Or;
+                }
+                else
+                {
+                    Error($"Operator `{rule.Operator}` is not supported; use And, AndAlso, Or or OrElse.");
                 }
 
+                children = CreateAll(rule.Rules, options, errors, mode, out var hasRules);
                 if (!hasRules) Error("Operator needs Rules to combine.");
-                children = CreateAll(rule.Rules, options, errors, mode);
             }
 
             if (!string.IsNullOrWhiteSpace(rule.Output) && rule.Actions?.OnSuccess != null)
@@ -166,7 +332,7 @@ namespace BetterRulesEngine
 
             return new RuleNode(rule, op, children, localParams, language, onSuccess, onFailure)
             {
-                Problems = problems.Count == 0 ? null : problems,
+                Problems = problems,
             };
 
             ActionNode? CreateAction(ActionInfo? info)
@@ -182,8 +348,46 @@ namespace BetterRulesEngine
             }
         }
 
-        public static ScopedParam[] SnapshotParams(IEnumerable<ScopedParam>? source) =>
-            source?.Select(p => new ScopedParam { Name = p.Name, Expression = p.Expression }).ToArray() ?? Array.Empty<ScopedParam>();
+        public static ScopedParam[] SnapshotParams(IEnumerable<ScopedParam>? source)
+        {
+            if (source == null) return Array.Empty<ScopedParam>();
+            if (source is IList<ScopedParam> list)
+            {
+                var count = list.Count;
+                if (count == 0) return Array.Empty<ScopedParam>();
+                var result = new ScopedParam[count];
+                for (var i = 0; i < count; i++)
+                {
+                    var p = list[i];
+                    result[i] = new ScopedParam { Name = p.Name, Expression = p.Expression };
+                }
+
+                return result;
+            }
+
+            if (source is IReadOnlyList<ScopedParam> roList)
+            {
+                var count = roList.Count;
+                if (count == 0) return Array.Empty<ScopedParam>();
+                var result = new ScopedParam[count];
+                for (var i = 0; i < count; i++)
+                {
+                    var p = roList[i];
+                    result[i] = new ScopedParam { Name = p.Name, Expression = p.Expression };
+                }
+
+                return result;
+            }
+
+            List<ScopedParam>? items = null;
+            foreach (var p in source)
+            {
+                items ??= new List<ScopedParam>();
+                items.Add(new ScopedParam { Name = p.Name, Expression = p.Expression });
+            }
+
+            return items == null ? Array.Empty<ScopedParam>() : items.ToArray();
+        }
     }
 
     internal sealed class ActionNode

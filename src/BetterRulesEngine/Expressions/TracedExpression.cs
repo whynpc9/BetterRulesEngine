@@ -17,13 +17,15 @@ namespace BetterRulesEngine
     {
         private readonly Func<object?[], Trace, object?> _function;
         private readonly Step[] _steps;
-        private readonly int _lambdaCount;
+        private readonly int _valueSlots;
+        private readonly int _itemSlots;
 
-        private TracedExpression(Func<object?[], Trace, object?> function, Step[] steps, int lambdaCount)
+        private TracedExpression(Func<object?[], Trace, object?> function, Step[] steps, int valueSlots, int itemSlots)
         {
             _function = function;
             _steps = steps;
-            _lambdaCount = lambdaCount;
+            _valueSlots = valueSlots;
+            _itemSlots = itemSlots;
         }
 
         /// <summary>Returns null for expressions that cannot be traced, such as those of custom languages that assign or loop.</summary>
@@ -45,7 +47,7 @@ namespace BetterRulesEngine
 
         public TraceRun Run(object?[] frame)
         {
-            var trace = new Trace(_steps.Length, _lambdaCount);
+            var trace = new Trace(_valueSlots, _itemSlots);
             try
             {
                 return new TraceRun(_function(frame, trace), null, null);
@@ -72,11 +74,12 @@ namespace BetterRulesEngine
         private static ExpressionFailure Explain(Step step, Trace trace, Exception error)
         {
             var operands = step.Operands;
-            var values = trace.Values[step.Id]!;
+            var offset = step.Offset;
+            var values = trace.Values;
             var known = new Dictionary<string, object?>();
             for (var i = 0; i < operands.Length; i++)
             {
-                if (HasValue(operands[i])) known[ExpressionPrinter.Print(operands[i])] = values[i];
+                if (HasValue(operands[i])) known[ExpressionPrinter.Print(operands[i])] = values[offset + i];
             }
 
             var items = new List<string>();
@@ -85,7 +88,7 @@ namespace BetterRulesEngine
                 for (var i = 0; i < lambda.Parameters.Count; i++)
                 {
                     var name = ExpressionPrinter.Print(lambda.Parameters[i]);
-                    var item = trace.Items[lambda.Id]![i];
+                    var item = trace.Items[lambda.Offset + i];
                     if (!known.ContainsKey(name)) known[name] = item;
                     if (FindItem(lambda, lambda.Parameters[i], item, trace) is { } place) items.Insert(0, $"{name} = {place}");
                 }
@@ -99,7 +102,7 @@ namespace BetterRulesEngine
             string GetMessage()
             {
                 var first = operands.Length == 0 ? "" : ExpressionPrinter.Print(operands[0]);
-                if (operands.Length > 0 && values[0] == null)
+                if (operands.Length > 0 && values[offset] == null)
                 {
                     if (IsConversion(node)) return $"`{first}` is null{where}, so it cannot be used as {ExpressionPrinter.TypeName(node.Type)}.";
                     if (NeedsFirstOperand(node, error))
@@ -111,10 +114,10 @@ namespace BetterRulesEngine
 
                 if (IsConversion(node) && error is InvalidCastException)
                 {
-                    return $"`{first}` is of type {ExpressionPrinter.TypeName(values[0]!.GetType())}{where}, so it cannot be used as {ExpressionPrinter.TypeName(node.Type)}.";
+                    return $"`{first}` is of type {ExpressionPrinter.TypeName(values[offset]!.GetType())}{where}, so it cannot be used as {ExpressionPrinter.TypeName(node.Type)}.";
                 }
 
-                var nulls = operands.Where((o, i) => HasValue(o) && values[i] == null).Select(o => $"`{ExpressionPrinter.Print(o)}` is null").Distinct().ToList();
+                var nulls = operands.Where((o, i) => HasValue(o) && values[offset + i] == null).Select(o => $"`{ExpressionPrinter.Print(o)}` is null").Distinct().ToList();
                 return $"`{part}` failed{where}{(nulls.Count == 0 ? "" : $" ({string.Join(", ", nulls)})")}: {error.Message}";
             }
         }
@@ -140,7 +143,7 @@ namespace BetterRulesEngine
         {
             if (lambda.Caller == null) return null;
             var source = Array.FindIndex(lambda.Caller.Operands, o => HasValue(o) && ReferenceCollector.GetItemType(o.Type) == parameter.Type);
-            if (source < 0 || !(trace.Values[lambda.Caller.Id]?[source] is IList list)) return null;
+            if (source < 0 || !(trace.Values[lambda.Caller.Offset + source] is IList list)) return null;
             for (var i = 0; i < list.Count; i++)
             {
                 if (parameter.Type.IsValueType ? Equals(list[i], item) : ReferenceEquals(list[i], item))
@@ -152,37 +155,81 @@ namespace BetterRulesEngine
             return null;
         }
 
-        /// <summary>What one run has noted. The methods are called by the compiled expression.</summary>
+        /// <summary>What one run has noted. Flat pre-allocated slot arrays avoid per-step/per-iteration allocations.</summary>
         private sealed class Trace
         {
             private readonly int _thread = Thread.CurrentThread.ManagedThreadId;
 
-            public Trace(int steps, int lambdas)
+            public Trace(int valueSlots, int itemSlots)
             {
-                Values = new object?[]?[steps];
-                Items = new object?[]?[lambdas];
+                Values = valueSlots == 0 ? Array.Empty<object?>() : new object?[valueSlots];
+                Items = itemSlots == 0 ? Array.Empty<object?>() : new object?[itemSlots];
             }
 
             public int Current { get; private set; } = -1;
 
-            /// <summary>The operands of each step, and the arguments of each lambda, the last time it was reached.</summary>
-            public object?[]?[] Values { get; }
-            public object?[]?[] Items { get; }
+            /// <summary>Flat array of operands of each step, and arguments of each lambda, the last time it was reached.</summary>
+            public object?[] Values { get; }
+            public object?[] Items { get; }
 
             /// <summary>If a method ran a lambda on another thread, the last step noted means nothing.</summary>
             public bool HasOtherThreads { get; private set; }
 
-            public void Begin(int step, object?[] values)
+            public void Begin0(int step) => Current = step;
+
+            public void Begin1(int step, int offset, object? v0)
             {
                 Current = step;
-                Values[step] = values;
+                Values[offset] = v0;
+            }
+
+            public void Begin2(int step, int offset, object? v0, object? v1)
+            {
+                Current = step;
+                Values[offset] = v0;
+                Values[offset + 1] = v1;
+            }
+
+            public void Begin3(int step, int offset, object? v0, object? v1, object? v2)
+            {
+                Current = step;
+                Values[offset] = v0;
+                Values[offset + 1] = v1;
+                Values[offset + 2] = v2;
+            }
+
+            public void BeginN(int step, int offset, object?[] values)
+            {
+                Current = step;
+                Array.Copy(values, 0, Values, offset, values.Length);
             }
 
             /// <summary>Returns the step that runs the lambda, which goes on when the lambda is done.</summary>
-            public int Enter(int lambda, object?[] items)
+            public int Enter0()
             {
                 if (Thread.CurrentThread.ManagedThreadId != _thread) HasOtherThreads = true;
-                Items[lambda] = items;
+                return Current;
+            }
+
+            public int Enter1(int offset, object? p0)
+            {
+                if (Thread.CurrentThread.ManagedThreadId != _thread) HasOtherThreads = true;
+                Items[offset] = p0;
+                return Current;
+            }
+
+            public int Enter2(int offset, object? p0, object? p1)
+            {
+                if (Thread.CurrentThread.ManagedThreadId != _thread) HasOtherThreads = true;
+                Items[offset] = p0;
+                Items[offset + 1] = p1;
+                return Current;
+            }
+
+            public int EnterN(int offset, object?[] items)
+            {
+                if (Thread.CurrentThread.ManagedThreadId != _thread) HasOtherThreads = true;
+                Array.Copy(items, 0, Items, offset, items.Length);
                 return Current;
             }
 
@@ -191,15 +238,17 @@ namespace BetterRulesEngine
 
         private sealed class Step
         {
-            public Step(int id, Expression node, Expression[] operands, LambdaInfo? lambda)
+            public Step(int id, int offset, Expression node, Expression[] operands, LambdaInfo? lambda)
             {
                 Id = id;
+                Offset = offset;
                 Node = node;
                 Operands = operands;
                 Lambda = lambda;
             }
 
             public int Id { get; }
+            public int Offset { get; }
             public Expression Node { get; }
             public Expression[] Operands { get; }
 
@@ -209,15 +258,15 @@ namespace BetterRulesEngine
 
         private sealed class LambdaInfo
         {
-            public LambdaInfo(int id, IReadOnlyList<ParameterExpression> parameters, Step? caller, LambdaInfo? parent)
+            public LambdaInfo(int offset, IReadOnlyList<ParameterExpression> parameters, Step? caller, LambdaInfo? parent)
             {
-                Id = id;
+                Offset = offset;
                 Parameters = parameters;
                 Caller = caller;
                 Parent = parent;
             }
 
-            public int Id { get; }
+            public int Offset { get; }
             public IReadOnlyList<ParameterExpression> Parameters { get; }
 
             /// <summary>The call the lambda is an argument of.</summary>
@@ -227,14 +276,22 @@ namespace BetterRulesEngine
 
         private sealed class Builder
         {
-            private static readonly MethodInfo Begin = typeof(Trace).GetMethod(nameof(Trace.Begin))!;
-            private static readonly MethodInfo Enter = typeof(Trace).GetMethod(nameof(Trace.Enter))!;
+            private static readonly MethodInfo Begin0 = typeof(Trace).GetMethod(nameof(Trace.Begin0))!;
+            private static readonly MethodInfo Begin1 = typeof(Trace).GetMethod(nameof(Trace.Begin1))!;
+            private static readonly MethodInfo Begin2 = typeof(Trace).GetMethod(nameof(Trace.Begin2))!;
+            private static readonly MethodInfo Begin3 = typeof(Trace).GetMethod(nameof(Trace.Begin3))!;
+            private static readonly MethodInfo BeginN = typeof(Trace).GetMethod(nameof(Trace.BeginN))!;
+            private static readonly MethodInfo Enter0 = typeof(Trace).GetMethod(nameof(Trace.Enter0))!;
+            private static readonly MethodInfo Enter1 = typeof(Trace).GetMethod(nameof(Trace.Enter1))!;
+            private static readonly MethodInfo Enter2 = typeof(Trace).GetMethod(nameof(Trace.Enter2))!;
+            private static readonly MethodInfo EnterN = typeof(Trace).GetMethod(nameof(Trace.EnterN))!;
             private static readonly MethodInfo Exit = typeof(Trace).GetMethod(nameof(Trace.Exit))!;
 
             private readonly ParameterExpression _frame = Expression.Parameter(typeof(object[]), "frame");
             private readonly ParameterExpression _trace = Expression.Parameter(typeof(Trace), "trace");
             private readonly List<Step> _steps = new List<Step>();
-            private int _lambdaCount;
+            private int _valueSlots;
+            private int _itemSlots;
             private LambdaInfo? _lambda;
 
             public TracedExpression Build(Expression body, Type resultType, IReadOnlyList<Slot> slots)
@@ -257,7 +314,7 @@ namespace BetterRulesEngine
                 steps.Add(Expression.Convert(traced, typeof(object)));
                 var lambda = Expression.Lambda<Func<object?[], Trace, object?>>(
                     Expression.Block(typeof(object), used.Select(s => s.Parameter), steps), _frame, _trace);
-                return new TracedExpression(lambda.Compile(), _steps.ToArray(), _lambdaCount);
+                return new TracedExpression(lambda.Compile(), _steps.ToArray(), _valueSlots, _itemSlots);
             }
 
             private Expression Rewrite(Expression node)
@@ -328,19 +385,44 @@ namespace BetterRulesEngine
                     rewritten[i] = variable;
                 }
 
-                body.Add(Note(step, rewritten.Select((r, i) => HasValue(step.Operands[i]) || r is ConstantExpression ? r : Expression.Constant(null)).ToArray()));
+                var noted = new Expression[rewritten.Length];
+                for (var i = 0; i < rewritten.Length; i++)
+                {
+                    noted[i] = HasValue(step.Operands[i]) || rewritten[i] is ConstantExpression ? rewritten[i] : Expression.Constant(null);
+                }
+
+                body.Add(Note(step, noted));
                 body.Add(rebuild(rewritten));
                 return Expression.Block(node.Type, variables, body);
             }
 
             private Expression RewriteLambda(LambdaExpression node, Step? caller)
             {
-                var info = _lambda = new LambdaInfo(_lambdaCount++, node.Parameters, caller, _lambda);
+                var offset = _itemSlots;
+                _itemSlots += node.Parameters.Count;
+                var info = _lambda = new LambdaInfo(offset, node.Parameters, caller, _lambda);
                 var body = Rewrite(node.Body);
                 _lambda = info.Parent;
 
                 var previous = Expression.Variable(typeof(int));
-                var enter = Expression.Assign(previous, Expression.Call(_trace, Enter, Expression.Constant(info.Id), Box(node.Parameters)));
+                Expression enterCall;
+                switch (node.Parameters.Count)
+                {
+                    case 0:
+                        enterCall = Expression.Call(_trace, Enter0);
+                        break;
+                    case 1:
+                        enterCall = Expression.Call(_trace, Enter1, Expression.Constant(offset), BoxOne(node.Parameters[0]));
+                        break;
+                    case 2:
+                        enterCall = Expression.Call(_trace, Enter2, Expression.Constant(offset), BoxOne(node.Parameters[0]), BoxOne(node.Parameters[1]));
+                        break;
+                    default:
+                        enterCall = Expression.Call(_trace, EnterN, Expression.Constant(offset), Box(node.Parameters));
+                        break;
+                }
+
+                var enter = Expression.Assign(previous, enterCall);
                 var exit = Expression.Call(_trace, Exit, previous);
                 if (node.ReturnType == typeof(void))
                 {
@@ -354,16 +436,35 @@ namespace BetterRulesEngine
 
             private Step AddStep(Expression node, params Expression[] operands)
             {
-                var step = new Step(_steps.Count, node, operands, _lambda);
+                var offset = _valueSlots;
+                _valueSlots += operands.Length;
+                var step = new Step(_steps.Count, offset, node, operands, _lambda);
                 _steps.Add(step);
                 return step;
             }
 
-            private Expression Note(Step step, params Expression[] values) =>
-                Expression.Call(_trace, Begin, Expression.Constant(step.Id), Box(values));
+            private Expression Note(Step step, params Expression[] values)
+            {
+                switch (values.Length)
+                {
+                    case 0:
+                        return Expression.Call(_trace, Begin0, Expression.Constant(step.Id));
+                    case 1:
+                        return Expression.Call(_trace, Begin1, Expression.Constant(step.Id), Expression.Constant(step.Offset), BoxOne(values[0]));
+                    case 2:
+                        return Expression.Call(_trace, Begin2, Expression.Constant(step.Id), Expression.Constant(step.Offset), BoxOne(values[0]), BoxOne(values[1]));
+                    case 3:
+                        return Expression.Call(_trace, Begin3, Expression.Constant(step.Id), Expression.Constant(step.Offset), BoxOne(values[0]), BoxOne(values[1]), BoxOne(values[2]));
+                    default:
+                        return Expression.Call(_trace, BeginN, Expression.Constant(step.Id), Expression.Constant(step.Offset), Box(values));
+                }
+            }
+
+            private static Expression BoxOne(Expression value) =>
+                value.Type == typeof(object) ? value : Expression.Convert(value, typeof(object));
 
             private static Expression Box(IEnumerable<Expression> values) =>
-                Expression.NewArrayInit(typeof(object), values.Select(v => Expression.Convert(v, typeof(object))));
+                Expression.NewArrayInit(typeof(object), values.Select(BoxOne));
         }
     }
 

@@ -34,14 +34,17 @@ namespace BetterRulesEngine
     public sealed class RuleEngineOptions
     {
         internal static readonly Func<LambdaExpression, Delegate> DefaultCompiler = lambda => lambda.Compile();
+        private static readonly IRuleAction DefaultOutputExpressionAction = new OutputExpressionAction();
+        private static readonly IRuleAction DefaultEvaluateRuleAction = new EvaluateRuleAction();
+        internal static readonly RuleEngineOptions Default = new RuleEngineOptions();
 
         public RuleEngineOptions()
         {
             Types = new List<Type>();
             Actions = new Dictionary<string, IRuleAction>(StringComparer.OrdinalIgnoreCase)
             {
-                ["OutputExpression"] = new OutputExpressionAction(),
-                ["EvaluateRule"] = new EvaluateRuleAction(),
+                ["OutputExpression"] = DefaultOutputExpressionAction,
+                ["EvaluateRule"] = DefaultEvaluateRuleAction,
             };
             Languages = new Dictionary<string, IExpressionLanguage>(StringComparer.OrdinalIgnoreCase)
             {

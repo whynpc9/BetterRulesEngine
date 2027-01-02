@@ -187,6 +187,7 @@ namespace BetterRulesEngine
                 var props = new List<DynamicProperty>(k.Names.Length);
                 for (var i = 0; i < k.Names.Length; i++) props.Add(new DynamicProperty(k.Names[i], k.Types[i]));
                 var type = DynamicClassFactory.CreateType(props);
+                DynamicObjectBinder.MarkGeneratedType(type);
                 return new CompiledShape(type);
             });
             _shapesByType.TryAdd(shape.Type, shape);
@@ -453,6 +454,10 @@ namespace BetterRulesEngine
     /// <summary>Creates instances of a type from <see cref="DynamicClassFactory"/> and sets their properties.</summary>
     internal sealed class DynamicObjectBinder
     {
+        private static readonly ConditionalWeakTable<Type, object> GeneratedTypes =
+            new ConditionalWeakTable<Type, object>();
+        private static readonly object GeneratedMarker = new object();
+
         private readonly PropertyInfo[] _properties;
         private Func<object?[], object>? _createAndPopulate;
         private Func<object>? _create;
@@ -486,6 +491,10 @@ namespace BetterRulesEngine
         public string[] PropertyNames { get; }
         public Type[] PropertyTypes { get; }
         public Dictionary<string, int> PropertyIndex { get; }
+
+        internal static void MarkGeneratedType(Type type) => GeneratedTypes.GetValue(type, static _ => GeneratedMarker);
+
+        internal static bool IsGeneratedType(Type type) => GeneratedTypes.TryGetValue(type, out _);
 
         public Func<object> Create => Volatile.Read(ref _create) ?? EnsureCreate();
 
