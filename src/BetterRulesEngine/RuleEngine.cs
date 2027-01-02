@@ -118,53 +118,13 @@ namespace BetterRulesEngine
         public DecisionResult EvaluateTable(string workflowName, RuleInput[] inputs, CancellationToken cancellationToken)
         {
             var plan = GetPlanAndFrame(_workflows, workflowName, inputs, out var frame);
-            var table = GetTable(plan, workflowName);
-            var evaluated = plan.EvaluateFrame(frame, cancellationToken);
-            var results = new WorkflowResult(workflowName, evaluated);
-            DecisionHit[] hits;
-            if (table.HitPolicy == HitPolicy.First)
+            GetTable(plan, workflowName);
+            if (_options.Observers.Length == 0 && plan.GetOrCreateTablePlan() is { } tablePlan)
             {
-                if (evaluated.Length > 0)
-                {
-                    var last = evaluated[evaluated.Length - 1];
-                    if (last.HasErrors) results.ThrowIfErrors();
-                    hits = last.IsSuccess
-                        ? new[] { new DecisionHit(last, last.Node.Row!.Number, table) }
-                        : Array.Empty<DecisionHit>();
-                }
-                else
-                {
-                    hits = Array.Empty<DecisionHit>();
-                }
-            }
-            else
-            {
-                var count = 0;
-                for (var i = 0; i < evaluated.Length; i++)
-                {
-                    var r = evaluated[i];
-                    if (r.HasErrors) results.ThrowIfErrors();
-                    if (r.IsSuccess) count++;
-                }
-
-                if (count == 0)
-                {
-                    hits = Array.Empty<DecisionHit>();
-                }
-                else
-                {
-                    hits = new DecisionHit[count];
-                    var pos = 0;
-                    for (var i = 0; i < evaluated.Length; i++)
-                    {
-                        var r = evaluated[i];
-                        if (r.IsSuccess) hits[pos++] = new DecisionHit(r, r.Node.Row!.Number, table);
-                    }
-                }
+                return tablePlan.Evaluate(frame, cancellationToken);
             }
 
-            if (hits.Length > 1 && table.HitPolicy == HitPolicy.Unique) throw new DecisionConflictException(workflowName, hits);
-            return new DecisionResult(results, hits);
+            return plan.EvaluateTableFallback(frame, cancellationToken);
         }
 
         /// <summary>

@@ -6,6 +6,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Linq;
 using System.Reflection;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
@@ -142,15 +143,27 @@ namespace BetterRulesEngine
     public sealed class DecisionResult : IReadOnlyList<DecisionHit>
     {
         private readonly DecisionHit[] _hits;
+        private readonly WorkflowPlan? _plan;
+        private readonly object?[]? _frame;
+        private readonly int _evaluatedCount;
+        private WorkflowResult? _results;
 
         internal DecisionResult(WorkflowResult results, DecisionHit[] hits)
         {
-            Results = results;
+            _results = results;
+            _hits = hits;
+        }
+
+        internal DecisionResult(WorkflowPlan plan, object?[] frame, int evaluatedCount, DecisionHit[] hits)
+        {
+            _plan = plan;
+            _frame = frame;
+            _evaluatedCount = evaluatedCount;
             _hits = hits;
         }
 
         /// <summary>The results of the rows that were evaluated. With <see cref="HitPolicy.First"/>, rows below the hit are not.</summary>
-        public WorkflowResult Results { get; }
+        public WorkflowResult Results => Volatile.Read(ref _results) ?? MaterializeResults();
 
         /// <summary>The first matching row, or null if none matched.</summary>
         public DecisionHit? FirstHit => _hits.Length == 0 ? null : _hits[0];
@@ -159,6 +172,29 @@ namespace BetterRulesEngine
         public DecisionHit this[int index] => _hits[index];
         public IEnumerator<DecisionHit> GetEnumerator() => ((IEnumerable<DecisionHit>)_hits).GetEnumerator();
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+        private WorkflowResult MaterializeResults()
+        {
+            var plan = _plan!;
+            var rules = plan.Rules;
+            var frame = _frame!;
+            var count = _evaluatedCount;
+            var results = count == 0 ? Array.Empty<RuleResult>() : new RuleResult[count];
+            for (var i = 0; i < _hits.Length; i++)
+            {
+                var hit = _hits[i];
+                var idx = hit.RowNumber - 1;
+                if ((uint)idx < (uint)count) results[idx] = hit.Result;
+            }
+
+            for (var i = 0; i < count; i++)
+            {
+                if (results[i] == null) results[i] = new RuleResult(rules[i], RuleStatus.Failed, frame, null, null);
+            }
+
+            var created = new WorkflowResult(plan.WorkflowName, results);
+            return Interlocked.CompareExchange(ref _results, created, null) ?? created;
+        }
     }
 
     /// <summary>A matching row and its output values.</summary>
@@ -168,23 +204,38 @@ namespace BetterRulesEngine
             new ConcurrentDictionary<Type, Dictionary<string, Func<object, object?>>>();
 
         private readonly TableNode _table;
+        private readonly RuleProgram? _program;
+        private readonly object?[]? _frame;
+        private readonly object?[]? _outputValues;
+        private readonly bool _hasDirectOutputs;
+        private RuleResult? _result;
         private IReadOnlyDictionary<string, object?>? _values;
 
         internal DecisionHit(RuleResult result, int rowNumber, TableNode table)
         {
-            Result = result;
+            _result = result;
+            RowNumber = rowNumber;
+            _table = table;
+        }
+
+        internal DecisionHit(RuleProgram program, object?[] frame, object?[]? outputValues, int rowNumber, TableNode table)
+        {
+            _program = program;
+            _frame = frame;
+            _outputValues = outputValues;
+            _hasDirectOutputs = true;
             RowNumber = rowNumber;
             _table = table;
         }
 
         /// <summary>The row's name.</summary>
-        public string Row => Result.RuleName;
+        public string Row => _program != null ? _program.Node.Rule.RuleName : _result!.RuleName;
 
         /// <summary>The row's position in the table, from 1.</summary>
         public int RowNumber { get; }
 
         /// <summary>The row's rule result.</summary>
-        public RuleResult Result { get; }
+        public RuleResult Result => Volatile.Read(ref _result) ?? MaterializeResult();
 
         /// <summary>The output values by output name, ignoring case.</summary>
         public IReadOnlyDictionary<string, object?> Values => _values ??= ReadValues();
@@ -196,6 +247,13 @@ namespace BetterRulesEngine
             get
             {
                 if (output == null) throw new ArgumentNullException(nameof(output));
+                if (_hasDirectOutputs)
+                {
+                    var directIndex = _table.FindOutput(output);
+                    if (directIndex < 0) throw MissingOutput(output);
+                    return _outputValues != null ? _outputValues[directIndex] : null;
+                }
+
                 if (_values != null)
                 {
                     if (_values.TryGetValue(output, out var cached)) return cached;
@@ -219,22 +277,46 @@ namespace BetterRulesEngine
         {
             var value = this[output];
             if (value is T typed) return typed;
-            var target = Nullable.GetUnderlyingType(typeof(T));
             if (value == null)
             {
-                if (!typeof(T).IsValueType || target != null) return default!;
+                if (TargetType<T>.AllowsNull) return default!;
                 throw new InvalidCastException($"Output `{output}` of row `{Row}` is null, which is not a {typeof(T).Name}.");
             }
 
-            target ??= typeof(T);
-            if (value is IConvertible && typeof(IConvertible).IsAssignableFrom(target) && !target.IsEnum)
+            if (TargetType<T>.IsConvertible && value is IConvertible)
             {
                 try
                 {
-                    if (target == typeof(int) && value is decimal dm) return (T)(object)Convert.ToInt32(dm);
-                    if (target == typeof(double) && value is decimal dm2) return (T)(object)Convert.ToDouble(dm2);
-                    if (target == typeof(decimal) && value is int i) return (T)(object)(decimal)i;
-                    return (T)Convert.ChangeType(value, target, CultureInfo.InvariantCulture);
+                    switch (TargetType<T>.TypeCode)
+                    {
+                        case TypeCode.Int32:
+                            if (value is decimal dm) return (T)(object)Convert.ToInt32(dm);
+                            if (value is long l) return (T)(object)checked((int)l);
+                            if (value is double d) return (T)(object)Convert.ToInt32(d);
+                            break;
+                        case TypeCode.Double:
+                            if (value is decimal dm2) return (T)(object)Convert.ToDouble(dm2);
+                            if (value is int i1) return (T)(object)(double)i1;
+                            if (value is long l1) return (T)(object)(double)l1;
+                            if (value is float f1) return (T)(object)(double)f1;
+                            break;
+                        case TypeCode.Decimal:
+                            if (value is int i2) return (T)(object)(decimal)i2;
+                            if (value is long l2) return (T)(object)(decimal)l2;
+                            if (value is double d2) return (T)(object)Convert.ToDecimal(d2);
+                            break;
+                        case TypeCode.Int64:
+                            if (value is int i3) return (T)(object)(long)i3;
+                            if (value is decimal dm3) return (T)(object)Convert.ToInt64(dm3);
+                            break;
+                        case TypeCode.Single:
+                            if (value is decimal dm4) return (T)(object)Convert.ToSingle(dm4);
+                            if (value is double d4) return (T)(object)Convert.ToSingle(d4);
+                            if (value is int i4) return (T)(object)(float)i4;
+                            break;
+                    }
+
+                    return (T)Convert.ChangeType(value, TargetType<T>.Underlying, CultureInfo.InvariantCulture);
                 }
                 catch (Exception ex) when (ex is FormatException || ex is OverflowException || ex is InvalidCastException)
                 {
@@ -246,8 +328,61 @@ namespace BetterRulesEngine
         }
 
         /// <summary>The row and its outputs, formatted with the invariant culture.</summary>
-        public override string ToString() => FormattableString.Invariant(
-            $"{Row}: {string.Join(", ", _table.Outputs.Select(o => FormattableString.Invariant($"{o} = {Values[o]}")))}");
+        public override string ToString()
+        {
+            var outputs = _table.Outputs;
+            var sb = new StringBuilder();
+            sb.Append(Row).Append(": ");
+            if (_hasDirectOutputs)
+            {
+                var values = _outputValues;
+                for (var i = 0; i < outputs.Length; i++)
+                {
+                    if (i > 0) sb.Append(", ");
+                    sb.Append(outputs[i]).Append(" = ");
+                    AppendInvariant(sb, values != null ? values[i] : null);
+                }
+            }
+            else if (_values != null)
+            {
+                for (var i = 0; i < outputs.Length; i++)
+                {
+                    if (i > 0) sb.Append(", ");
+                    sb.Append(outputs[i]).Append(" = ");
+                    AppendInvariant(sb, _values[outputs[i]]);
+                }
+            }
+            else
+            {
+                var output = Result.Output;
+                var getters = output == null ? null : GetAccessor(output.GetType()).Getters;
+                for (var i = 0; i < outputs.Length; i++)
+                {
+                    if (i > 0) sb.Append(", ");
+                    sb.Append(outputs[i]).Append(" = ");
+                    var getter = getters?[i];
+                    AppendInvariant(sb, getter != null ? getter(output!) : null);
+                }
+            }
+
+            return sb.ToString();
+        }
+
+        private static void AppendInvariant(StringBuilder sb, object? value)
+        {
+            if (value == null) return;
+            if (value is string s) sb.Append(s);
+            else if (value is IFormattable f) sb.Append(f.ToString(null, CultureInfo.InvariantCulture));
+            else sb.Append(value.ToString());
+        }
+
+        private RuleResult MaterializeResult()
+        {
+            var program = _program!;
+            var created = new RuleResult(program, RuleStatus.Passed, _frame!, null, null);
+            if (program.Node.Rule.Output != null) program.PopulateOutput(created);
+            return Interlocked.CompareExchange(ref _result, created, null) ?? created;
+        }
 
         private KeyNotFoundException MissingOutput(string output) =>
             new KeyNotFoundException($"The decision table has no output `{output}`. Outputs: {string.Join(", ", _table.Outputs)}.");
@@ -256,6 +391,17 @@ namespace BetterRulesEngine
         {
             var outputs = _table.Outputs;
             var values = new Dictionary<string, object?>(outputs.Length, StringComparer.OrdinalIgnoreCase);
+            if (_hasDirectOutputs)
+            {
+                var direct = _outputValues;
+                for (var i = 0; i < outputs.Length; i++)
+                {
+                    values[outputs[i]] = direct != null ? direct[i] : null;
+                }
+
+                return values;
+            }
+
             var output = Result.Output;
             var getters = output == null ? null : GetAccessor(output.GetType()).Getters;
             for (var i = 0; i < outputs.Length; i++)
@@ -265,6 +411,14 @@ namespace BetterRulesEngine
             }
 
             return values;
+        }
+
+        private static class TargetType<T>
+        {
+            public static readonly Type Underlying = Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T);
+            public static readonly bool AllowsNull = !typeof(T).IsValueType || Nullable.GetUnderlyingType(typeof(T)) != null;
+            public static readonly bool IsConvertible = typeof(IConvertible).IsAssignableFrom(Underlying) && !Underlying.IsEnum;
+            public static readonly TypeCode TypeCode = Type.GetTypeCode(Underlying);
         }
 
         private OutputAccessor GetAccessor(Type outputType)

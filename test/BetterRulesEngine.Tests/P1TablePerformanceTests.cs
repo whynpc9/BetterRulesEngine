@@ -1,0 +1,464 @@
+namespace BetterRulesEngine.Tests;
+
+public class P1TablePerformanceTests
+{
+    private static Order MakeOrder(decimal total, int qty, string number = "A", int lines = 2, bool onHold = false, decimal? deposit = null) =>
+        new()
+        {
+            Total = total,
+            Quantity = qty,
+            Number = number,
+            OnHold = onHold,
+            Deposit = deposit,
+            Lines = lines < 0 ? null : Enumerable.Range(0, lines).Select(i => new OrderLine { Position = i }).ToList(),
+        };
+
+    [Fact]
+    public void Large_table_1000_rows_first_collect_unique_and_lazy_results()
+    {
+        const int rowCount = 1000;
+        var rows = Enumerable.Range(0, rowCount)
+            .Select(i => new DecisionRow($"R{i}", [$"[{i}..{i + 1})", "> 5", "< 5"], [$"\"L{i}\"", $"{i}m", ""]))
+            .ToList();
+
+        var firstTable = new DecisionTable
+        {
+            HitPolicy = HitPolicy.First,
+            Inputs = ["order.Total", "order.Quantity", "order.Lines.Count"],
+            Outputs = ["Label", "Cost", "Note"],
+            Rows = rows,
+        };
+        var engine = new RuleEngine([new Workflow { WorkflowName = "T", DecisionTable = firstTable }]);
+
+        // Row 1 hit
+        var r0 = engine.EvaluateTable("T", ("order", MakeOrder(0m, 10, lines: 2)));
+        var hit0 = Assert.Single(r0);
+        Assert.Equal((1, "R0", "L0", 0m), (hit0.RowNumber, hit0.Row, hit0.Get<string>("Label"), hit0.Get<decimal>("Cost")));
+        Assert.Equal(0, hit0.Get<int>("Cost"));
+        Assert.Equal(0d, hit0.Get<double>("Cost"));
+        Assert.Null(hit0.Get<string>("Note"));
+        Assert.Null(hit0.Get<int?>("Note"));
+        Assert.Equal("R0: Label = L0, Cost = 0, Note = ", hit0.ToString());
+        Assert.Single(r0.Results);
+        Assert.Same(hit0.Result, r0.Results[0]);
+        Assert.True(hit0.Result.IsSuccess);
+        Assert.NotNull(hit0.Result.Output);
+
+        // Last row hit (row 1000)
+        var rLast = engine.EvaluateTable("T", ("order", MakeOrder(999.5m, 10, lines: 2)));
+        var hitLast = Assert.Single(rLast);
+        Assert.Equal((1000, "R999", "L999", 999m), (hitLast.RowNumber, hitLast.Row, hitLast["label"], hitLast.Get<decimal>("cost")));
+        Assert.Equal(999, hitLast.Get<int>("Cost"));
+        Assert.Equal(999L, hitLast.Get<long>("Cost"));
+        Assert.Equal(999f, hitLast.Get<float>("Cost"));
+        Assert.Equal(3, hitLast.Values.Count);
+        Assert.Equal("L999", hitLast.Values["LABEL"]);
+        Assert.Equal(1000, rLast.Results.Count);
+        Assert.Same(hitLast.Result, rLast.Results[999]);
+        Assert.Equal(RuleStatus.Failed, rLast.Results[0].Status);
+        Assert.Equal(RuleStatus.Failed, rLast.Results[998].Status);
+        Assert.Throws<KeyNotFoundException>(() => hitLast["Missing"]);
+
+        // No match (below lower bound, at upper bound, failing col 1, failing col 2)
+        foreach (var miss in new[]
+        {
+            MakeOrder(-0.01m, 10, lines: 2),
+            MakeOrder(1000m, 10, lines: 2),
+            MakeOrder(500.5m, 5, lines: 2),
+            MakeOrder(500.5m, 10, lines: 5),
+        })
+        {
+            var empty = engine.EvaluateTable("T", ("order", miss));
+            Assert.Empty(empty);
+            Assert.Null(empty.FirstHit);
+            Assert.Equal(1000, empty.Results.Count);
+            Assert.All(empty.Results, res => Assert.Equal(RuleStatus.Failed, res.Status));
+        }
+
+        // Unique policy on 1000 rows: single hit succeeds, conflict throws with all hits.
+        var uniqueRows = rows.Select(r => new DecisionRow(r.Name, r.When, r.Then)).ToList();
+        uniqueRows.Add(new DecisionRow("Overlap", ["[500..501)", "> 5", "< 5"], ["\"Dup\"", "9999m", ""]));
+        var uniqueTable = new DecisionTable
+        {
+            HitPolicy = HitPolicy.Unique,
+            Inputs = ["order.Total", "order.Quantity", "order.Lines.Count"],
+            Outputs = ["Label", "Cost", "Note"],
+            Rows = uniqueRows,
+        };
+        var uEngine = new RuleEngine([new Workflow { WorkflowName = "U", DecisionTable = uniqueTable }]);
+        var uSingle = uEngine.EvaluateTable("U", ("order", MakeOrder(10.5m, 10, lines: 2)));
+        Assert.Equal(11, Assert.Single(uSingle).RowNumber);
+        Assert.Equal(1001, uSingle.Results.Count);
+
+        var conflict = Assert.Throws<DecisionConflictException>(() => uEngine.EvaluateTable("U", ("order", MakeOrder(500.5m, 10, lines: 2))));
+        Assert.Equal([501, 1001], conflict.Hits.Select(h => h.RowNumber));
+        Assert.Equal(["L500", "Dup"], conflict.Hits.Select(h => h.Get<string>("Label")));
+
+        // Collect policy returns both hits in table order.
+        uniqueTable.HitPolicy = HitPolicy.Collect;
+        var cEngine = new RuleEngine([new Workflow { WorkflowName = "C", DecisionTable = uniqueTable }]);
+        var collected = cEngine.EvaluateTable("C", ("order", MakeOrder(500.5m, 10, lines: 2)));
+        Assert.Equal([501, 1001], collected.Select(h => h.RowNumber));
+        Assert.Equal(1001, collected.Results.Count);
+        Assert.Same(collected[0].Result, collected.Results[500]);
+        Assert.Same(collected[1].Result, collected.Results[1000]);
+    }
+
+    [Fact]
+    public void String_bool_and_nullable_indexes_work_for_both_small_and_wide_tables()
+    {
+        foreach (var padRows in new[] { 0, 80 })
+        {
+            var rows = new List<DecisionRow>();
+            for (var i = 0; i < padRows; i++)
+            {
+                rows.Add(new DecisionRow($"Pad{i}", [$"\"P{i}\"", "true", $"{i + 1000}"], [$"\"P{i}\""]));
+            }
+
+            rows.Add(new DecisionRow("EU", ["\"DE\", \"FR\"", "false", ">= 100"], ["\"EU\""]));
+            rows.Add(new DecisionRow("NullNum", ["null", "", "!= null"], ["\"NullNum\""]));
+            rows.Add(new DecisionRow("NotUS", ["!= \"US\"", "true", "null"], ["\"NotUS\""]));
+            rows.Add(new DecisionRow("Fallback", ["", "", ""], ["\"Other\""]));
+
+            var table = new DecisionTable
+            {
+                HitPolicy = HitPolicy.First,
+                Inputs = ["order.Number", "order.OnHold", "order.Deposit"],
+                Outputs = ["Tag"],
+                Rows = rows,
+            };
+            var engine = new RuleEngine([new Workflow { WorkflowName = "T", DecisionTable = table }]);
+
+            Assert.Equal("EU", engine.EvaluateTable("T", ("order", MakeOrder(0, 0, "FR", onHold: false, deposit: 150m))).FirstHit!.Get<string>("Tag"));
+            Assert.Equal("NullNum", engine.EvaluateTable("T", ("order", MakeOrder(0, 0, null, onHold: true, deposit: 5m))).FirstHit!.Get<string>("Tag"));
+            Assert.Equal("NotUS", engine.EvaluateTable("T", ("order", MakeOrder(0, 0, "JP", onHold: true, deposit: null))).FirstHit!.Get<string>("Tag"));
+            // US with OnHold=true and Deposit=null must NOT match NotUS (because != "US" is false), falls to Fallback.
+            Assert.Equal("Fallback", engine.EvaluateTable("T", ("order", MakeOrder(0, 0, "US", onHold: true, deposit: null))).FirstHit!.Row);
+            // Null number with OnHold=true and Deposit=null: NullNum needs deposit != null (false), NotUS checks null != "US" (true!) -> NotUS.
+            Assert.Equal("NotUS", engine.EvaluateTable("T", ("order", MakeOrder(0, 0, null, onHold: true, deposit: null))).FirstHit!.Get<string>("Tag"));
+        }
+    }
+
+    [Fact]
+    public void Fault_barriers_above_and_below_match_and_complex_column_ordering_are_preserved()
+    {
+        // 1. Broken row BELOW a match on HitPolicy.First must NOT throw (both <=64 and >64 rows).
+        foreach (var extra in new[] { 0, 80 })
+        {
+            var rows = new List<DecisionRow>
+            {
+                new("Hit", [">= 100", "> 0"], ["10m"]),
+            };
+            for (var i = 0; i < extra; i++) rows.Add(new DecisionRow($"Mid{i}", [$"{i}", "> 0"], [$"{i}m"]));
+            rows.Add(new DecisionRow("Broken", ["== order.Nope", "> 0"], ["99m"]));
+
+            var table = new DecisionTable
+            {
+                HitPolicy = HitPolicy.First,
+                Inputs = ["order.Total", "order.Quantity"],
+                Outputs = ["Cost"],
+                Rows = rows,
+            };
+            var engine = new RuleEngine([new Workflow { WorkflowName = "T", DecisionTable = table }]);
+
+            // Matches Row 1 -> never reaches Broken.
+            Assert.Equal(10m, engine.EvaluateTable("T", ("order", MakeOrder(200m, 5))).FirstHit!.Get<decimal>("Cost"));
+
+            // Misses Row 1 and Mid* -> reaches Broken -> throws DecisionCellException!
+            var err = Assert.Throws<AggregateException>(() => engine.EvaluateTable("T", ("order", MakeOrder(-1m, 5))));
+            Assert.IsType<DecisionCellException>(Assert.Single(err.InnerExceptions));
+        }
+
+        // 2. Broken cell in Col 1 of Row 1 MUST fault even when indexed Col 0 of Row 1 is false.
+        var brokenCol1 = new DecisionTable
+        {
+            HitPolicy = HitPolicy.First,
+            Inputs = ["order.Total", "order.Quantity"],
+            Outputs = ["Cost"],
+            Rows =
+            [
+                new("BadRow", [">= 1000", "== order.Nope"], ["1m"]),
+                new("CatchAll", ["", ""], ["2m"]),
+            ],
+        };
+        var exBad = Assert.Throws<AggregateException>(() => brokenCol1.Evaluate(("order", MakeOrder(1m, 1))));
+        Assert.IsType<DecisionCellException>(Assert.Single(exBad.InnerExceptions));
+
+        // 3. Complex cell in Col 0 followed by indexed cell in Col 1:
+        //    - When Col 0 throws (null), Col 1 must NOT skip Row 1.
+        //    - When Col 0 passes, Col 1 MUST STILL be evaluated (must not match if Col 1 is false!).
+        var complexThenIndexed = new DecisionTable
+        {
+            HitPolicy = HitPolicy.First,
+            Inputs = ["order.Number", "order.Quantity"],
+            Outputs = ["Tag"],
+            Rows =
+            [
+                new("ComplexRow", ["_.StartsWith(\"N\")", "> 10"], ["\"A\""]),
+                new("Other", ["", ""], ["\"B\""]),
+            ],
+        };
+        var ctiEngine = new RuleEngine([new Workflow { WorkflowName = "CTI", DecisionTable = complexThenIndexed }]);
+        Assert.Equal("A", ctiEngine.EvaluateTable("CTI", ("order", MakeOrder(0, 20, "N1"))).FirstHit!.Get<string>("Tag"));
+        Assert.Equal("B", ctiEngine.EvaluateTable("CTI", ("order", MakeOrder(0, 5, "N1"))).FirstHit!.Get<string>("Tag"));
+        var nullErr = Assert.Throws<AggregateException>(() => ctiEngine.EvaluateTable("CTI", ("order", MakeOrder(0, 5, null))));
+        Assert.IsType<NullReferenceException>(Assert.IsType<DecisionCellException>(Assert.Single(nullErr.InnerExceptions)).InnerException);
+
+        // 4. Indexed Col 0 followed by throwing complex Col 1: when Col 0 is false, short-circuits and does NOT throw.
+        var indexedThenComplex = new DecisionTable
+        {
+            HitPolicy = HitPolicy.First,
+            Inputs = ["order.Quantity", "order.Number"],
+            Outputs = ["Tag"],
+            Rows =
+            [
+                new("Guarded", ["> 10", "_.StartsWith(\"N\")"], ["\"A\""]),
+                new("Other", ["", ""], ["\"B\""]),
+            ],
+        };
+        Assert.Equal("B", indexedThenComplex.Evaluate(("order", MakeOrder(0, 5, null))).FirstHit!.Get<string>("Tag"));
+        Assert.Throws<AggregateException>(() => indexedThenComplex.Evaluate(("order", MakeOrder(0, 20, null))));
+
+        // 5. Unique policy with matching Row 1 and throwing row later must report the fault.
+        var uniqueRows = Enumerable.Range(0, 80)
+            .Select(i => new DecisionRow($"R{i}", [$"{i}"], [$"{i}"]))
+            .ToList();
+        uniqueRows.Add(new DecisionRow("Fault", ["10 / _ > 1"], ["0"]));
+        var uniqueFault = new DecisionTable { HitPolicy = HitPolicy.Unique, Inputs = ["x"], Outputs = ["O"], Rows = uniqueRows };
+        Assert.Throws<AggregateException>(() => uniqueFault.Evaluate(("x", 0)));
+    }
+
+    [Fact]
+    public void Throwing_column_after_wildcard_match_does_not_throw()
+    {
+        // Row 1 matches on order.Total >= 1000 and has wildcard on order.Lines.Count.
+        // When order.Lines is null, Row 1 must match without throwing NullReferenceException!
+        var rows = new List<DecisionRow>
+        {
+            new("VIP", [">= 1000", ""], ["\"VIP\""]),
+        };
+        for (var i = 0; i < 70; i++)
+        {
+            rows.Add(new DecisionRow($"Tier{i}", [$"{i}", "> 0"], [$"\"T{i}\""]));
+        }
+
+        var table = new DecisionTable
+        {
+            HitPolicy = HitPolicy.First,
+            Inputs = ["order.Total", "order.Lines.Count"],
+            Outputs = ["Tier"],
+            Rows = rows,
+        };
+        var engine = new RuleEngine([new Workflow { WorkflowName = "T", DecisionTable = table }]);
+
+        Assert.Equal("VIP", engine.EvaluateTable("T", ("order", MakeOrder(1500m, 1, lines: -1))).FirstHit!.Get<string>("Tier"));
+        // When order.Total = 5 (misses VIP and matches Tier5 on Col 0), Col 1 throws NullReferenceException.
+        var err = Assert.Throws<AggregateException>(() => engine.EvaluateTable("T", ("order", MakeOrder(5m, 1, lines: -1))));
+        Assert.IsType<NullReferenceException>(Assert.IsType<DecisionCellException>(Assert.Single(err.InnerExceptions)).InnerException);
+    }
+
+    [Fact]
+    public void Dynamic_outputs_empty_outputs_and_output_faults_behave_identically()
+    {
+        var table = new DecisionTable
+        {
+            HitPolicy = HitPolicy.First,
+            Inputs = ["order.Total", "order.Quantity"],
+            Outputs = ["Label", "Fee"],
+            Rows =
+            [
+                new("Empty", ["< 0", ""], ["", ""]),
+                new("Dynamic", ["[0..100)", "> 0"], ["\"Dyn\"", "order.Total * 0.1m"]),
+                new("DivZero", ["[100..200)", ""], ["\"Bad\"", "100 / order.Quantity"]),
+                new("BadCompile", [">= 200", ""], ["\"Bad\"", "order.Nope"]),
+            ],
+        };
+        var engine = new RuleEngine([new Workflow { WorkflowName = "T", DecisionTable = table }]);
+
+        // Empty outputs -> null values and Result.Output == null.
+        var emptyHit = engine.EvaluateTable("T", ("order", MakeOrder(-5m, 1))).FirstHit!;
+        Assert.Null(emptyHit["Label"]);
+        Assert.Null(emptyHit["Fee"]);
+        Assert.Null(emptyHit.Result.Output);
+
+        // Dynamic output -> computed accurately and Result.Output populated on demand.
+        var dynHit = engine.EvaluateTable("T", ("order", MakeOrder(50m, 2))).FirstHit!;
+        Assert.Equal("Dyn", dynHit.Get<string>("Label"));
+        Assert.Equal(5.0m, dynHit.Get<decimal>("Fee"));
+        Assert.NotNull(dynHit.Result.Output);
+
+        // Runtime output error -> throws DecisionCellException.
+        var divErr = Assert.Throws<AggregateException>(() => engine.EvaluateTable("T", ("order", MakeOrder(150m, 0))));
+        var divCell = Assert.IsType<DecisionCellException>(Assert.Single(divErr.InnerExceptions));
+        Assert.True(divCell.IsOutput);
+        Assert.Equal("Fee", divCell.Column);
+
+        // Compile output error on reached row -> throws RuleException wrapping RuleExpressionException.
+        var cmpErr = Assert.Throws<AggregateException>(() => engine.EvaluateTable("T", ("order", MakeOrder(250m, 1))));
+        var cmpRuleErr = Assert.IsType<RuleException>(Assert.Single(cmpErr.InnerExceptions));
+        Assert.Equal("BadCompile", cmpRuleErr.RuleName);
+        Assert.IsType<RuleExpressionException>(cmpRuleErr.InnerException);
+    }
+
+    [Fact]
+    public void Double_and_float_NaN_and_cancellation_and_concurrency_are_handled_correctly()
+    {
+        var table = new DecisionTable
+        {
+            HitPolicy = HitPolicy.Collect,
+            Inputs = ["d"],
+            Outputs = ["Tag"],
+            Rows =
+            [
+                new("LT", ["< 0"], ["\"LT\""]),
+                new("GE", [">= 0"], ["\"GE\""]),
+                new("NE", ["!= 0"], ["\"NE\""]),
+                new("Wild", [""], ["\"Wild\""]),
+            ],
+        };
+        var engine = new RuleEngine([new Workflow { WorkflowName = "T", DecisionTable = table }]);
+
+        var nanHits = engine.EvaluateTable("T", ("d", double.NaN));
+        Assert.Equal(["NE", "Wild"], nanHits.Select(h => h.Row));
+
+        var floatTable = new DecisionTable
+        {
+            HitPolicy = HitPolicy.Collect,
+            Inputs = ["f"],
+            Outputs = ["Tag"],
+            Rows = Enumerable.Range(0, 70)
+                .Select(i => new DecisionRow($"R{i}", [$"[{i}..{i + 1})"], [$"\"{i}\""]))
+                .Concat([new DecisionRow("NE", ["!= 5f"], ["\"NE\""]), new DecisionRow("Wild", [""], ["\"Wild\""])])
+                .ToList(),
+        };
+        var fEngine = new RuleEngine([new Workflow { WorkflowName = "F", DecisionTable = floatTable }]);
+        var fNan = fEngine.EvaluateTable("F", ("f", float.NaN));
+        Assert.Equal(["NE", "Wild"], fNan.Select(h => h.Row));
+
+        // Pre-canceled CancellationToken throws OperationCanceledException.
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        Assert.Throws<OperationCanceledException>(() => engine.EvaluateTable("T", [("d", 1.0)], cts.Token));
+
+        // Concurrent evaluation + lazy Results/Result materialization.
+        var bigTable = new DecisionTable
+        {
+            HitPolicy = HitPolicy.First,
+            Inputs = ["x"],
+            Outputs = ["Y"],
+            Rows = Enumerable.Range(0, 200).Select(i => new DecisionRow(null, [$"[{i}..{i + 1})"], [$"{i}m"])).ToList(),
+        };
+        var bigEngine = new RuleEngine([new Workflow { WorkflowName = "B", DecisionTable = bigTable }]);
+        Parallel.For(0, 2000, i =>
+        {
+            var idx = i % 200;
+            var res = bigEngine.EvaluateTable("B", ("x", idx + 0.5m));
+            var hit = res.FirstHit!;
+            Assert.Equal(idx + 1, hit.RowNumber);
+            Assert.Equal(idx, hit.Get<int>("Y"));
+            if (i % 17 == 0)
+            {
+                Assert.Equal(idx + 1, res.Results.Count);
+                Assert.Same(hit.Result, res.Results[idx]);
+            }
+        });
+    }
+
+    [Fact]
+    public void TableAnalyzer_interval_and_fast_unreachable_match_brute_force_on_random_tables()
+    {
+        var random = new Random(42);
+        string[] decimals = ["", "< 0", "[0..2)", "[1..3]", ">= 2", "0, 2", "!= 1", "null", "[3..1]"];
+        string[] texts = ["", "\"a\"", "\"b\", null", "!= \"a\"", "null"];
+        string[] flags = ["", "true", "false", "null"];
+        var values = (from x in new decimal?[] { null, -1m, 0m, 0.5m, 1m, 1.5m, 2m, 2.5m, 3m, 4m }
+                      from s in new[] { null, "a", "b", "c" }
+                      from f in new bool?[] { null, true, false }
+                      select new RuleInput[] { RuleInput.Of("x", x), RuleInput.Of("s", s), RuleInput.Of("f", f) }).ToList();
+        var domains = new Dictionary<string, string>
+        {
+            ["x"] = "[-1..4], null",
+            ["s"] = "\"a\", \"b\", \"c\", null",
+        };
+
+        foreach (var policy in new[] { HitPolicy.First, HitPolicy.Unique, HitPolicy.Collect })
+        {
+            for (var run = 0; run < 60; run++)
+            {
+                var rows = Enumerable.Range(0, random.Next(1, 8))
+                    .Select(_ => new[] { decimals[random.Next(decimals.Length)], texts[random.Next(texts.Length)], flags[random.Next(flags.Length)] })
+                    .ToArray();
+                var collectTable = new DecisionTable
+                {
+                    HitPolicy = HitPolicy.Collect,
+                    Inputs = ["x", "s", "f"],
+                    Rows = rows.Select(r => new DecisionRow(null, r, [])).ToList(),
+                };
+                var evalEngine = new RuleEngine([new Workflow { WorkflowName = "T", DecisionTable = collectTable }]);
+                var matches = values.Select(v => evalEngine.Evaluate("T", v).ThrowIfErrors().Select(r => r.IsSuccess).ToArray()).ToList();
+
+                var analyzedTable = new DecisionTable
+                {
+                    HitPolicy = policy,
+                    Inputs = ["x", "s", "f"],
+                    Rows = rows.Select(r => new DecisionRow(null, r, [])).ToList(),
+                };
+                var analysis = analyzedTable.Analyze(domains, values[0]);
+                Assert.True(analysis.IsConclusive);
+
+                var missed = values.Where((_, i) => !matches[i].Contains(true)).ToList();
+                Assert.Equal(missed.Count > 0, analysis.Findings.Any(f => f.Kind == TableFindingKind.Gap));
+
+                bool Reaches(int r) => matches.Any(m => m[r] && (policy != HitPolicy.First || !m.Take(r).Contains(true)));
+                var expectedUnreachable = Enumerable.Range(0, rows.Length).Where(r => !Reaches(r)).Select(r => r + 1).ToList();
+                var actualUnreachable = analysis.Findings.Where(f => f.Kind == TableFindingKind.Unreachable).Select(f => f.RowNumbers[0]).ToList();
+                Assert.Equal(expectedUnreachable, actualUnreachable);
+
+                var expectedOverlaps = (from b in Enumerable.Range(0, rows.Length)
+                                        from a in Enumerable.Range(0, b)
+                                        where policy != HitPolicy.Collect && !expectedUnreachable.Contains(a + 1) && !expectedUnreachable.Contains(b + 1)
+                                              && matches.Any(m => m[a] && m[b])
+                                        where policy != HitPolicy.First || matches.Any(m => m[a] && !m[b])
+                                        select (a + 1, b + 1)).ToList();
+                var actualOverlaps = analysis.Findings.Where(f => f.Kind == TableFindingKind.Overlap)
+                    .Select(f => (f.RowNumbers[0], f.RowNumbers[1])).ToList();
+                Assert.Equal(expectedOverlaps, actualOverlaps);
+            }
+        }
+    }
+
+    [Fact]
+    public void TableAnalyzer_multi_row_coverage_and_deterministic_gap_order()
+    {
+        // Multi-row coverage under First (row 3 covered only by union of rows 1 and 2 across 2 columns).
+        var table = new DecisionTable
+        {
+            HitPolicy = HitPolicy.First,
+            Inputs = ["x", "s"],
+            Rows =
+            [
+                new("R1", ["< 5", "\"A\""], []),
+                new("R2", [">= 5", "\"A\""], []),
+                new("Covered", ["[2..8]", "\"A\""], []),
+                new("Rest", ["", ""], []),
+            ],
+        };
+        var analysis = table.Analyze(RuleInput.OfType("x", typeof(int)), RuleInput.OfType("s", typeof(string)));
+        Assert.True(analysis.IsConclusive);
+        var finding = Assert.Single(analysis.Findings);
+        Assert.Equal(TableFindingKind.Unreachable, finding.Kind);
+        Assert.Equal([3], finding.RowNumbers);
+        Assert.Contains("rows above it already match everything it does", finding.Message);
+
+        // Deterministic gap ordering preserved in table column order.
+        var gapRows = Enumerable.Range(0, 100).Select(i => new DecisionRow(null, [$"{i}", "> 5"], [])).ToList();
+        var gapTable = new DecisionTable { HitPolicy = HitPolicy.First, Inputs = ["x", "n"], Rows = gapRows };
+        var gapAnalysis = gapTable.Analyze(
+            new Dictionary<string, string> { ["x"] = "[-1..99]" },
+            RuleInput.OfType("x", typeof(int)),
+            RuleInput.OfType("n", typeof(int)));
+        Assert.Equal(
+            ["Gap: No row matches when `x` is -1.", "Gap: No row matches when `n` is 4."],
+            gapAnalysis.Findings.Select(f => f.ToString()));
+    }
+}

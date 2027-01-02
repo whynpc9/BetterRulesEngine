@@ -1,8 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Text;
-using System.Text.RegularExpressions;
 
 namespace BetterRulesEngine
 {
@@ -115,8 +113,12 @@ namespace BetterRulesEngine
     /// <summary>Evaluates a row's cells one at a time, to say which of them decide its outcome.</summary>
     internal static class RowExplainer
     {
-        public static RowExplanation Unreached(this RowNode row) =>
-            new RowExplanation(row.Name, row.Number, MatchStatus.NotEvaluated, row.When.Select((_, i) => Cell(row, i, MatchStatus.NotEvaluated)).ToArray());
+        public static RowExplanation Unreached(this RowNode row)
+        {
+            var cells = new CellExplanation[row.When.Length];
+            for (var i = 0; i < cells.Length; i++) cells[i] = Cell(row, i, MatchStatus.NotEvaluated);
+            return new RowExplanation(row.Name, row.Number, MatchStatus.NotEvaluated, cells);
+        }
 
         public static RowExplanation Explain(this RowNode row, ExpressionScope scope, object?[] frame)
         {
@@ -176,45 +178,75 @@ namespace BetterRulesEngine
     /// <summary>Turns the rows of a decision table into rules.</summary>
     internal static class DecisionTableRules
     {
-        private static readonly Regex Comparison = new Regex(@"^(>=|<=|==|!=|<>|=|>|<)", RegexOptions.CultureInvariant);
-        private static readonly Regex Identifier = new Regex(@"^[A-Za-z_][A-Za-z0-9_]*$", RegexOptions.CultureInvariant);
-
-        public static bool IsEmpty(string? cell) => string.IsNullOrWhiteSpace(cell) || cell!.Trim() == "-";
+        public static bool IsEmpty(string? cell)
+        {
+            if (cell == null) return true;
+            var start = 0;
+            var end = cell.Length - 1;
+            while (start <= end && char.IsWhiteSpace(cell[start])) start++;
+            if (start > end) return true;
+            while (end > start && char.IsWhiteSpace(cell[end])) end--;
+            return start == end && cell[start] == '-';
+        }
 
         /// <summary>The rules for the rows, adding any structural problem to <paramref name="errors"/>.</summary>
         public static (TableNode Table, List<Rule> Rules, List<RowNode> Rows) Create(DecisionTable table, List<string> errors)
         {
-            var inputs = (table.Inputs ?? new List<string>()).Select(i => i?.Trim() ?? "").ToArray();
-            var outputs = (table.Outputs ?? new List<string>()).Select(o => o?.Trim() ?? "").ToArray();
+            var rawInputs = table.Inputs;
+            var inputs = rawInputs == null || rawInputs.Count == 0 ? Array.Empty<string>() : new string[rawInputs.Count];
+            for (var i = 0; i < inputs.Length; i++) inputs[i] = rawInputs![i]?.Trim() ?? "";
+
+            var rawOutputs = table.Outputs;
+            var outputs = rawOutputs == null || rawOutputs.Count == 0 ? Array.Empty<string>() : new string[rawOutputs.Count];
+            for (var i = 0; i < outputs.Length; i++) outputs[i] = rawOutputs![i]?.Trim() ?? "";
+
             var node = new TableNode(table.HitPolicy, inputs, outputs);
             if (table.HitPolicy != HitPolicy.First && table.HitPolicy != HitPolicy.Collect && table.HitPolicy != HitPolicy.Unique)
             {
                 errors.Add($"HitPolicy `{table.HitPolicy}` is not supported; use First, Collect or Unique.");
             }
 
-
             for (var i = 0; i < inputs.Length; i++)
             {
                 if (inputs[i].Length == 0) errors.Add($"Input {i + 1} of the decision table is empty.");
             }
 
-            foreach (var output in outputs.Where(o => !Identifier.IsMatch(o)))
+            for (var i = 0; i < outputs.Length; i++)
             {
-                errors.Add($"Output `{output}` of the decision table is not a valid name; use letters, digits and _.");
+                if (!IsValidIdentifier(outputs[i]))
+                {
+                    errors.Add($"Output `{outputs[i]}` of the decision table is not a valid name; use letters, digits and _.");
+                }
             }
 
-            foreach (var name in outputs.GroupBy(o => o, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1).Select(g => g.Key))
+            if (outputs.Length > 1)
             {
-                errors.Add($"Output `{name}` of the decision table is used more than once.");
+                var firstSeen = new Dictionary<string, string>(outputs.Length, StringComparer.OrdinalIgnoreCase);
+                HashSet<string>? reported = null;
+                for (var i = 0; i < outputs.Length; i++)
+                {
+                    var o = outputs[i];
+                    if (firstSeen.TryGetValue(o, out var first))
+                    {
+                        reported ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        if (reported.Add(first)) errors.Add($"Output `{first}` of the decision table is used more than once.");
+                    }
+                    else
+                    {
+                        firstSeen[o] = o;
+                    }
+                }
             }
 
-            var rows = table.Rows ?? new List<DecisionRow>();
-            if (rows.Count == 0) errors.Add("The decision table has no rows.");
-            var rules = new List<Rule>();
-            var rowNodes = new List<RowNode>();
-            for (var r = 0; r < rows.Count; r++)
+            var rows = table.Rows;
+            if (rows == null || rows.Count == 0) errors.Add("The decision table has no rows.");
+            var rowCount = rows?.Count ?? 0;
+            var rules = new List<Rule>(rowCount);
+            var rowNodes = new List<RowNode>(rowCount);
+            var sb = new StringBuilder();
+            for (var r = 0; r < rowCount; r++)
             {
-                var row = rows[r];
+                var row = rows![r];
                 var number = r + 1;
                 if (row == null)
                 {
@@ -222,27 +254,69 @@ namespace BetterRulesEngine
                     continue;
                 }
 
-                var name = string.IsNullOrWhiteSpace(row.Name) ? $"Row {number}" : row.Name!;
-                var when = (row.When ?? new List<string>()).Select(c => c ?? "").ToArray();
-                var then = (row.Then ?? new List<string>()).Select(c => c ?? "").ToArray();
-                var label = Label(name, number);
-                if (when.Length != inputs.Length) errors.Add($"{label} has {when.Length} conditions (When) for {inputs.Length} inputs.");
-                if (then.Length != outputs.Length) errors.Add($"{label} has {then.Length} values (Then) for {outputs.Length} outputs.");
+                var isDefaultName = string.IsNullOrWhiteSpace(row.Name);
+                var name = isDefaultName ? $"Row {number}" : row.Name!;
+                var rawWhen = row.When;
+                var when = rawWhen == null || rawWhen.Count == 0 ? Array.Empty<string>() : new string[rawWhen.Count];
+                for (var i = 0; i < when.Length; i++) when[i] = rawWhen![i] ?? "";
+
+                var rawThen = row.Then;
+                var then = rawThen == null || rawThen.Count == 0 ? Array.Empty<string>() : new string[rawThen.Count];
+                for (var i = 0; i < then.Length; i++) then[i] = rawThen![i] ?? "";
+
+                string? label = null;
+                if (when.Length != inputs.Length)
+                {
+                    label ??= isDefaultName ? name : Label(name, number);
+                    errors.Add($"{label} has {when.Length} conditions (When) for {inputs.Length} inputs.");
+                }
+
+                if (then.Length != outputs.Length)
+                {
+                    label ??= isDefaultName ? name : Label(name, number);
+                    errors.Add($"{label} has {then.Length} values (Then) for {outputs.Length} outputs.");
+                }
+
                 if (when.Length != inputs.Length || then.Length != outputs.Length) continue;
 
                 var conditions = new string?[when.Length];
+                sb.Clear();
                 for (var c = 0; c < when.Length; c++)
                 {
-                    conditions[c] = ToCondition(inputs[c], when[c], out var problem);
-                    if (problem != null) errors.Add($"{label}, input `{inputs[c]}`, cell `{when[c]}`: {problem}");
+                    var cond = ToCondition(inputs[c], when[c], out var problem);
+                    conditions[c] = cond;
+                    if (problem != null)
+                    {
+                        label ??= isDefaultName ? name : Label(name, number);
+                        errors.Add($"{label}, input `{inputs[c]}`, cell `{when[c]}`: {problem}");
+                    }
+
+                    if (cond != null)
+                    {
+                        if (sb.Length > 0) sb.Append(" && ");
+                        sb.Append('(').Append(cond).Append(')');
+                    }
                 }
 
-                var condition = string.Join(" && ", conditions.Where(c => c != null).Select(c => $"({c})"));
-                var values = outputs.Select((o, i) => (Name: o, Value: then[i])).Where(v => !IsEmpty(v.Value)).ToList();
-                rules.Add(new Rule(name, condition.Length == 0 ? "true" : condition)
+                var condition = sb.Length == 0 ? "true" : sb.ToString();
+
+                string? outputExpr = null;
+                sb.Clear();
+                for (var i = 0; i < outputs.Length; i++)
                 {
-                    Output = values.Count == 0 ? null : $"new({string.Join(", ", values.Select(v => $"({v.Value.Trim()}) as {v.Name}"))})",
-                });
+                    if (IsEmpty(then[i])) continue;
+                    if (sb.Length == 0) sb.Append("new(");
+                    else sb.Append(", ");
+                    sb.Append('(').Append(then[i].Trim()).Append(") as ").Append(outputs[i]);
+                }
+
+                if (sb.Length > 0)
+                {
+                    sb.Append(')');
+                    outputExpr = sb.ToString();
+                }
+
+                rules.Add(new Rule(name, condition) { Output = outputExpr });
                 rowNodes.Add(new RowNode(node, number, name, when, conditions, then));
             }
 
@@ -285,28 +359,87 @@ namespace BetterRulesEngine
             var replaced = ReplacePlaceholder(cell, subject);
             if (replaced != null) return replaced;
 
+            if (cell.IndexOf(',') < 0) return Single(subject, cell);
             var items = Split(cell, ",");
             if (items.Count == 1) return Single(subject, cell);
-            if (items.Any(IsEmpty))
+            for (var i = 0; i < items.Count; i++)
             {
-                problem = "An item of the list is empty.";
-                return "false";
+                if (IsEmpty(items[i]))
+                {
+                    problem = "An item of the list is empty.";
+                    return "false";
+                }
             }
 
-            return string.Join(" || ", items.Select(i => $"({Single(subject, i)})"));
+            var sb = new StringBuilder();
+            for (var i = 0; i < items.Count; i++)
+            {
+                if (i > 0) sb.Append(" || ");
+                sb.Append('(').Append(Single(subject, items[i])).Append(')');
+            }
+
+            return sb.ToString();
+        }
+
+        internal static bool MatchComparisonPrefix(string cell, out string op, out int length)
+        {
+            if (cell.Length > 0)
+            {
+                switch (cell[0])
+                {
+                    case '>':
+                        if (cell.Length > 1 && cell[1] == '=') { op = ">="; length = 2; return true; }
+                        op = ">"; length = 1; return true;
+                    case '<':
+                        if (cell.Length > 1 && cell[1] == '=') { op = "<="; length = 2; return true; }
+                        if (cell.Length > 1 && cell[1] == '>') { op = "<>"; length = 2; return true; }
+                        op = "<"; length = 1; return true;
+                    case '=':
+                        if (cell.Length > 1 && cell[1] == '=') { op = "=="; length = 2; return true; }
+                        op = "="; length = 1; return true;
+                    case '!':
+                        if (cell.Length > 1 && cell[1] == '=') { op = "!="; length = 2; return true; }
+                        break;
+                }
+            }
+
+            op = "";
+            length = 0;
+            return false;
+        }
+
+        private static bool IsValidIdentifier(string s)
+        {
+            if (s.Length == 0) return false;
+            var c0 = s[0];
+            if (!((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z') || c0 == '_')) return false;
+            for (var i = 1; i < s.Length; i++)
+            {
+                var c = s[i];
+                if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;
+            }
+
+            return true;
         }
 
         private static string Single(string subject, string cell)
         {
-            var comparison = Comparison.Match(cell);
-            if (comparison.Success) return $"{subject} {comparison.Value} ({cell.Substring(comparison.Length).Trim()})";
-            if ((cell[0] == '[' || cell[0] == '(') && (cell[cell.Length - 1] == ']' || cell[cell.Length - 1] == ')'))
+            if (MatchComparisonPrefix(cell, out var op, out var opLen))
             {
-                var bounds = Split(cell.Substring(1, cell.Length - 2), "..");
-                if (bounds.Count == 2 && bounds.All(b => b.Length > 0))
+                return $"{subject} {op} ({cell.Substring(opLen).Trim()})";
+            }
+
+            if (cell.Length >= 4 && (cell[0] == '[' || cell[0] == '(') && (cell[cell.Length - 1] == ']' || cell[cell.Length - 1] == ')'))
+            {
+                var inner = cell.Substring(1, cell.Length - 2);
+                if (inner.IndexOf("..", StringComparison.Ordinal) >= 0)
                 {
-                    return $"{subject} {(cell[0] == '[' ? ">=" : ">")} ({bounds[0]}) && " +
-                           $"{subject} {(cell[cell.Length - 1] == ']' ? "<=" : "<")} ({bounds[1]})";
+                    var bounds = Split(inner, "..");
+                    if (bounds.Count == 2 && bounds[0].Length > 0 && bounds[1].Length > 0)
+                    {
+                        return $"{subject} {(cell[0] == '[' ? ">=" : ">")} ({bounds[0]}) && " +
+                               $"{subject} {(cell[cell.Length - 1] == ']' ? "<=" : "<")} ({bounds[1]})";
+                    }
                 }
             }
 
@@ -316,39 +449,68 @@ namespace BetterRulesEngine
         /// <summary>
         /// Replaces each <c>_</c> that stands alone outside of text with the column. Returns null if there is none.
         /// </summary>
+        internal static bool HasStandalonePlaceholder(string cell)
+        {
+            if (cell.IndexOf('_') < 0) return false;
+            char? quote = null;
+            for (var i = 0; i < cell.Length; i++)
+            {
+                var c = cell[i];
+                if (quote != null)
+                {
+                    if (c == '\\') i++;
+                    else if (c == quote) quote = null;
+                    continue;
+                }
+
+                if (c == '"' || c == '\'') { quote = c; continue; }
+                if (c == '_' && (i == 0 || (!IsWordChar(cell[i - 1]) && cell[i - 1] != '.')) && (i + 1 >= cell.Length || !IsWordChar(cell[i + 1])))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         private static string? ReplacePlaceholder(string cell, string subject)
         {
+            if (cell.IndexOf('_') < 0) return null;
             StringBuilder? result = null;
             var last = 0;
-            Scan(cell, (i, depth) =>
+            char? quote = null;
+            for (var i = 0; i < cell.Length; i++)
             {
-                if (cell[i] != '_' || i > 0 && (IsWordChar(cell[i - 1]) || cell[i - 1] == '.') || i + 1 < cell.Length && IsWordChar(cell[i + 1])) return;
-                result ??= new StringBuilder();
+                var c = cell[i];
+                if (quote != null)
+                {
+                    if (c == '\\') i++;
+                    else if (c == quote) quote = null;
+                    continue;
+                }
+
+                if (c == '"' || c == '\'') { quote = c; continue; }
+                if (c != '_' || (i > 0 && (IsWordChar(cell[i - 1]) || cell[i - 1] == '.')) || (i + 1 < cell.Length && IsWordChar(cell[i + 1]))) continue;
+                result ??= new StringBuilder(cell.Length + subject.Length);
                 result.Append(cell, last, i - last).Append(subject);
                 last = i + 1;
-            });
+            }
+
             return result?.Append(cell, last, cell.Length - last).ToString();
         }
 
         /// <summary>Splits outside of text and brackets. A range such as [1..10) counts as balanced.</summary>
-        private static List<string> Split(string text, string separator)
+        internal static List<string> Split(string text, string separator)
         {
             var parts = new List<string>();
+            if (text.IndexOf(separator, StringComparison.Ordinal) < 0)
+            {
+                parts.Add(text.Trim());
+                return parts;
+            }
+
             var start = 0;
             var skipTo = 0;
-            Scan(text, (i, depth) =>
-            {
-                if (i < skipTo || depth != 0 || string.CompareOrdinal(text, i, separator, 0, separator.Length) != 0) return;
-                parts.Add(text.Substring(start, i - start).Trim());
-                start = skipTo = i + separator.Length;
-            });
-            parts.Add(text.Substring(start).Trim());
-            return parts;
-        }
-
-        /// <summary>Calls <paramref name="visit"/> for each character outside of text and char literals, with the bracket depth.</summary>
-        private static void Scan(string text, Action<int, int> visit)
-        {
             var depth = 0;
             char? quote = null;
             for (var i = 0; i < text.Length; i++)
@@ -361,16 +523,19 @@ namespace BetterRulesEngine
                     continue;
                 }
 
-                if (c == '"' || c == '\'')
+                if (c == '"' || c == '\'') { quote = c; continue; }
+                if (c == ')' || c == ']' || c == '}') depth--;
+                if (i >= skipTo && depth == 0 && string.CompareOrdinal(text, i, separator, 0, separator.Length) == 0)
                 {
-                    quote = c;
-                    continue;
+                    parts.Add(text.Substring(start, i - start).Trim());
+                    start = skipTo = i + separator.Length;
                 }
 
-                if (c == ')' || c == ']' || c == '}') depth--;
-                visit(i, depth);
                 if (c == '(' || c == '[' || c == '{') depth++;
             }
+
+            parts.Add(text.Substring(start).Trim());
+            return parts;
         }
 
         private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_' || c == '@';

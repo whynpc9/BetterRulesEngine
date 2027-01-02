@@ -1,7 +1,13 @@
 using System;
 using System.Buffers;
+using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Linq.Expressions;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -15,6 +21,8 @@ namespace BetterRulesEngine
     {
         private const int MinRulesPerThread = 8;
         private const int MaxThreads = 8; // more hardly helps, as compiling has a shared part
+        private const int MaxWholeExprCse = 64;
+        private static readonly object NoTablePlan = new object();
 
         private readonly string _workflowName;
         private readonly RuleEngineOptions _options;
@@ -27,6 +35,10 @@ namespace BetterRulesEngine
         private readonly Slot[] _inputs;
         private readonly ExpressionScope _outerScope;
         private readonly HitPolicy _hitPolicy;
+        private readonly Dictionary<string, SharedConditionEntry>? _sharedConditions;
+        private readonly SubexpressionCsePlan? _subexprCse;
+        private readonly int _cseSelfSlot = -1;
+        private volatile object? _tablePlan;
 
         public WorkflowPlan(string workflowName, RuleEngineOptions options, string globalsLanguage, ScopedParam[] globals, RuleNode[] rules,
             TableNode? table, HitPolicy hitPolicy, RuleInput[] inputs, Type[] types, InputShape shape)
@@ -49,17 +61,39 @@ namespace BetterRulesEngine
             var hasActions = false;
             var fixedOuter = _hasGlobals ? null : _outerScope;
             Func<ExpressionScope>? scopeProvider = _hasGlobals ? () => _globals!.Scope : null;
+            var enableCse = table == null && ReferenceEquals(options.ExpressionCompiler, RuleEngineOptions.DefaultCompiler);
             for (var i = 0; i < rules.Length; i++)
             {
-                _rules[i] = new RuleProgram(builder, rules[i], fixedOuter, scopeProvider, globalsLang);
+                _rules[i] = new RuleProgram(this, builder, rules[i], fixedOuter, scopeProvider, globalsLang, enableCse);
                 if (rules[i].HasActions) hasActions = true;
             }
+
+            if (enableCse)
+            {
+                ConfigureCse(builder, out _sharedConditions, out _subexprCse, out _cseSelfSlot);
+            }
+
             _frameSize = builder.FrameSize;
             HasActions = hasActions;
         }
 
         private ExpressionScope GlobalsScope => _globals != null ? _globals.Scope : _outerScope;
 
+        private ExpressionScope TableScope
+        {
+            get
+            {
+                var globals = GlobalsScope;
+                var lambdaLang = _options.Languages[RuleExpressionType.LambdaExpression];
+                return ReferenceEquals(globals.Language, lambdaLang)
+                    ? globals
+                    : new ExpressionScope(_options, lambdaLang, globals.Types, globals.Slots);
+            }
+        }
+
+        internal string WorkflowName => _workflowName;
+        internal RuleProgram[] Rules => _rules;
+        internal bool HasGlobals => _hasGlobals;
         public bool HasActions { get; }
 
         public TableNode? Table { get; }
@@ -70,9 +104,75 @@ namespace BetterRulesEngine
 
         public bool Matches(RuleInput[] inputs, Type[] types) => _shape.Matches(inputs, types);
 
+        internal DecisionTablePlan? GetOrCreateTablePlan()
+        {
+            var cached = _tablePlan;
+            if (cached != null) return ReferenceEquals(cached, NoTablePlan) ? null : (DecisionTablePlan)cached;
+            lock (this)
+            {
+                cached = _tablePlan;
+                if (cached != null) return ReferenceEquals(cached, NoTablePlan) ? null : (DecisionTablePlan)cached;
+                var created = DecisionTablePlan.TryCreate(Table!, this, TableScope, _options);
+                _tablePlan = (object?)created ?? NoTablePlan;
+                return created;
+            }
+        }
+
+        internal DecisionResult EvaluateTableFallback(object?[] frame, CancellationToken cancellationToken)
+        {
+            var table = Table!;
+            var evaluated = EvaluateFrame(frame, cancellationToken);
+            var results = new WorkflowResult(_workflowName, evaluated);
+            DecisionHit[] hits;
+            if (table.HitPolicy == HitPolicy.First)
+            {
+                if (evaluated.Length > 0)
+                {
+                    var last = evaluated[evaluated.Length - 1];
+                    if (last.HasErrors) results.ThrowIfErrors();
+                    hits = last.IsSuccess
+                        ? new[] { new DecisionHit(last, last.Node.Row!.Number, table) }
+                        : Array.Empty<DecisionHit>();
+                }
+                else
+                {
+                    hits = Array.Empty<DecisionHit>();
+                }
+            }
+            else
+            {
+                var count = 0;
+                for (var i = 0; i < evaluated.Length; i++)
+                {
+                    var r = evaluated[i];
+                    if (r.HasErrors) results.ThrowIfErrors();
+                    if (r.IsSuccess) count++;
+                }
+
+                if (count == 0)
+                {
+                    hits = Array.Empty<DecisionHit>();
+                }
+                else
+                {
+                    hits = new DecisionHit[count];
+                    var pos = 0;
+                    for (var i = 0; i < evaluated.Length; i++)
+                    {
+                        var r = evaluated[i];
+                        if (r.IsSuccess) hits[pos++] = new DecisionHit(r, r.Node.Row!.Number, table);
+                    }
+                }
+            }
+
+            if (hits.Length > 1 && table.HitPolicy == HitPolicy.Unique) throw new DecisionConflictException(_workflowName, hits);
+            return new DecisionResult(results, hits);
+        }
+
         public RuleResult[] EvaluateFrame(object?[] frame, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (_cseSelfSlot >= 0) frame[_cseSelfSlot] = frame;
             var fault = _hasGlobals ? RunGlobals(frame) : null;
             if (_hitPolicy == HitPolicy.First || _hitPolicy == HitPolicy.FirstPassed) return EvaluateUntilHit(frame, fault, cancellationToken);
             var rules = _rules;
@@ -162,6 +262,7 @@ namespace BetterRulesEngine
             var rule = Array.Find(_rules, r => r.Node.Rule.RuleName == ruleName);
             if (rule == null) return null;
             cancellationToken.ThrowIfCancellationRequested();
+            if (_cseSelfSlot >= 0) frame[_cseSelfSlot] = frame;
             var fault = _hasGlobals ? RunGlobals(frame) : null;
             return Evaluate(rule, frame, fault, cancellationToken);
         }
@@ -198,15 +299,8 @@ namespace BetterRulesEngine
             return new TableExplanation(rows);
         }
 
-        public TableAnalysis AnalyzeTable(IReadOnlyDictionary<string, string>? domains)
-        {
-            var globals = GlobalsScope;
-            var lambdaLang = _options.Languages[RuleExpressionType.LambdaExpression];
-            var scope = ReferenceEquals(globals.Language, lambdaLang)
-                ? globals
-                : new ExpressionScope(_options, lambdaLang, globals.Types, globals.Slots);
-            return TableAnalyzer.Analyze(scope, _options, Table!, _rules.Select(r => r.Node.Row!).ToArray(), domains);
-        }
+        public TableAnalysis AnalyzeTable(IReadOnlyDictionary<string, string>? domains) =>
+            TableAnalyzer.Analyze(TableScope, _options, Table!, _rules.Select(r => r.Node.Row!).ToArray(), domains);
 
         /// <summary>Compiles everything and reports what is invalid, without evaluating.</summary>
         public List<RuleException> Validate()
@@ -247,11 +341,7 @@ namespace BetterRulesEngine
         {
             if (Table == null) return null;
             var invalid = new HashSet<int>();
-            var globals = GlobalsScope;
-            var lambdaLang = _options.Languages[RuleExpressionType.LambdaExpression];
-            var scope = ReferenceEquals(globals.Language, lambdaLang)
-                ? globals
-                : new ExpressionScope(_options, lambdaLang, globals.Types, globals.Slots);
+            var scope = TableScope;
             for (var i = 0; i < Table.Inputs.Length; i++)
             {
                 try
@@ -298,7 +388,7 @@ namespace BetterRulesEngine
             return frame;
         }
 
-        private ErrorCause? RunGlobals(object?[] frame)
+        internal ErrorCause? RunGlobals(object?[] frame)
         {
             try
             {
@@ -308,6 +398,84 @@ namespace BetterRulesEngine
             catch (Exception ex)
             {
                 return _globals!.Explain(frame, ex);
+            }
+        }
+
+        internal Func<object?[], bool>? TryCompileCseCondition(ExpressionScope scope, string text)
+        {
+            Func<object?[], bool>? baseCompiled = null;
+            if (_subexprCse != null)
+            {
+                baseCompiled = _subexprCse.TryGetOrCompile(scope, text);
+            }
+
+            if (_sharedConditions != null && _sharedConditions.TryGetValue(text, out var shared))
+            {
+                return shared.GetOrCompile(scope, text, baseCompiled);
+            }
+
+            return baseCompiled;
+        }
+
+        private void ConfigureCse(PlanBuilder builder, out Dictionary<string, SharedConditionEntry>? sharedConditions,
+            out SubexpressionCsePlan? subexprCse, out int cseSelfSlot)
+        {
+            sharedConditions = null;
+            subexprCse = null;
+            cseSelfSlot = -1;
+
+            Dictionary<string, int>? counts = null;
+            List<string>? linqTexts = null;
+            HashSet<string>? linqTextSet = null;
+
+            void RecordText(string? text)
+            {
+                if (string.IsNullOrWhiteSpace(text)) return;
+                counts ??= new Dictionary<string, int>(StringComparer.Ordinal);
+                counts[text!] = counts.TryGetValue(text!, out var c) ? c + 1 : 1;
+                if (CseAnalyzer.ContainsLinqAggregateToken(text!))
+                {
+                    linqTextSet ??= new HashSet<string>(StringComparer.Ordinal);
+                    if (linqTextSet.Add(text!))
+                    {
+                        linqTexts ??= new List<string>();
+                        linqTexts.Add(text!);
+                    }
+                }
+            }
+
+            void Collect(RuleProgram[] programs)
+            {
+                for (var i = 0; i < programs.Length; i++)
+                {
+                    var p = programs[i];
+                    if (!p.SharesGlobalsScope) continue;
+                    RecordText(p.GuardText);
+                    if (p.IsLeaf) RecordText(p.ConditionText);
+                    if (p.Children.Length > 0) Collect(p.Children);
+                }
+            }
+
+            Collect(_rules);
+
+            if (counts != null)
+            {
+                var reserved = 0;
+                foreach (var pair in counts)
+                {
+                    if (pair.Value < 2) continue;
+                    if (reserved >= MaxWholeExprCse) break;
+                    sharedConditions ??= new Dictionary<string, SharedConditionEntry>(StringComparer.Ordinal);
+                    sharedConditions[pair.Key] = new SharedConditionEntry(builder.Reserve(1));
+                    reserved++;
+                }
+            }
+
+            if (linqTexts != null && linqTexts.Count >= 2)
+            {
+                cseSelfSlot = builder.Reserve(1);
+                var dataSlot = builder.Reserve(1);
+                subexprCse = new SubexpressionCsePlan(linqTexts.ToArray(), linqTextSet!, cseSelfSlot, dataSlot);
             }
         }
     }
@@ -601,11 +769,13 @@ namespace BetterRulesEngine
     /// <summary>A rule bound to its plan.</summary>
     internal sealed class RuleProgram
     {
+        private readonly WorkflowPlan _plan;
         private readonly RuleEngineOptions _options;
         private readonly Rule _rule;
         private readonly RuleOperator _operator;
         private readonly bool _hasProblems;
         private readonly bool _hasLocalParams;
+        private readonly bool _sharesGlobalsScope;
         private readonly bool _isPerformanceMode;
         private readonly ParamsProgram? _locals;
         private readonly Func<ExpressionScope>? _outer;
@@ -622,9 +792,10 @@ namespace BetterRulesEngine
         private volatile LateExpression[]? _onSuccessAdditional;
         private volatile LateExpression[]? _onFailureAdditional;
 
-        public RuleProgram(PlanBuilder builder, RuleNode node, ExpressionScope? fixedOuter, Func<ExpressionScope>? outer,
-            IExpressionLanguage outerLanguage)
+        public RuleProgram(WorkflowPlan plan, PlanBuilder builder, RuleNode node, ExpressionScope? fixedOuter, Func<ExpressionScope>? outer,
+            IExpressionLanguage outerLanguage, bool parentSharesGlobalsScope)
         {
+            _plan = plan;
             _options = builder.Options;
             Node = node;
             _rule = node.Rule;
@@ -635,6 +806,7 @@ namespace BetterRulesEngine
             _guardText = string.IsNullOrWhiteSpace(node.Rule.Guard) ? null : node.Rule.Guard;
             _conditionText = node.Rule.Expression;
             var ruleLang = builder.Options.Languages[node.Language];
+            _sharesGlobalsScope = parentSharesGlobalsScope && !_hasProblems && !_hasLocalParams && ReferenceEquals(ruleLang, outerLanguage);
             if (!_hasLocalParams && fixedOuter != null)
             {
                 _scope = builder.GetScopeForLanguage(fixedOuter, ruleLang);
@@ -660,15 +832,22 @@ namespace BetterRulesEngine
                 Func<ExpressionScope>? scopeProvider = childFixedOuter == null ? () => Scope : null;
                 for (var i = 0; i < node.Children.Length; i++)
                 {
-                    _children[i] = new RuleProgram(builder, node.Children[i], childFixedOuter, scopeProvider, ruleLang);
+                    _children[i] = new RuleProgram(plan, builder, node.Children[i], childFixedOuter, scopeProvider, ruleLang, _sharesGlobalsScope);
                 }
             }
         }
 
         public RuleNode Node { get; }
+        internal bool SharesGlobalsScope => _sharesGlobalsScope;
+        internal bool IsLeaf => _operator == RuleOperator.None;
+        internal string? GuardText => _guardText;
+        internal string? ConditionText => _conditionText;
+        internal RuleProgram[] Children => _children;
 
         /// <summary>The names the rule can see.</summary>
         public ExpressionScope Scope => _scope ?? ResolveScope();
+
+        internal void PopulateOutput(RuleResult result) => AddMessageAndOutput(result);
 
         private ExpressionScope ResolveScope() =>
             _scope = _locals != null ? _locals.Scope : _outer!();
@@ -744,13 +923,17 @@ namespace BetterRulesEngine
         private Func<object?[], bool> CompileCondition()
         {
             var scope = Scope;
-            return _conditionCompiled = scope.Conditions.Get(scope, _conditionText ?? "");
+            var text = _conditionText ?? "";
+            var compiled = _sharesGlobalsScope ? _plan.TryCompileCseCondition(scope, text) : null;
+            return _conditionCompiled = compiled ?? scope.Conditions.Get(scope, text);
         }
 
         private Func<object?[], bool> CompileGuard()
         {
             var scope = Scope;
-            return _guardCompiled = scope.Conditions.Get(scope, _guardText ?? "");
+            var text = _guardText ?? "";
+            var compiled = _sharesGlobalsScope ? _plan.TryCompileCseCondition(scope, text) : null;
+            return _guardCompiled = compiled ?? scope.Conditions.Get(scope, text);
         }
 
         /// <summary>Returns the rule's result if the guard, or a local param it needs, ends the evaluation, else null.</summary>
@@ -1015,5 +1198,928 @@ namespace BetterRulesEngine
 
         private RuleResult Result(RuleStatus status, object?[] frame, Exception? exception = null, RuleResult[]? children = null) =>
             new RuleResult(this, status, frame, exception, children);
+    }
+
+    /// <summary>Per-execution lazy cache helpers for provably-pure shared conditions and subexpressions.</summary>
+    internal static class CseRuntime
+    {
+        private static readonly object NullSentinel = new object();
+        private static readonly object BoxedTrue = true;
+        private static readonly object BoxedFalse = false;
+
+        internal static readonly MethodInfo GetOrComputeSingleMethod =
+            typeof(CseRuntime).GetMethod(nameof(GetOrComputeSingle), BindingFlags.NonPublic | BindingFlags.Static)!;
+
+        internal static readonly MethodInfo GetOrComputeMultiMethod =
+            typeof(CseRuntime).GetMethod(nameof(GetOrComputeMulti), BindingFlags.NonPublic | BindingFlags.Static)!;
+
+        internal static bool GetOrComputeBool(object?[] frame, int slot, Func<object?[], bool> compute)
+        {
+            var cached = frame[slot];
+            if (cached != null)
+            {
+                if (cached is CseFault fault) fault.Rethrow();
+                return ReferenceEquals(cached, BoxedTrue);
+            }
+
+            try
+            {
+                var value = compute(frame);
+                frame[slot] = value ? BoxedTrue : BoxedFalse;
+                return value;
+            }
+            catch (Exception ex) when (!(ex is OperationCanceledException))
+            {
+                frame[slot] = new CseFault(ex);
+                throw;
+            }
+        }
+
+        internal static T GetOrComputeSingle<T>(object?[] frame, int dataSlot, Func<object?[], T> compute)
+        {
+            var cached = frame[dataSlot];
+            if (cached != null)
+            {
+                if (cached is CseFault fault) fault.Rethrow();
+                return ReferenceEquals(cached, NullSentinel) ? default! : (T)cached;
+            }
+
+            try
+            {
+                var value = compute(frame);
+                frame[dataSlot] = BoxValue(value);
+                return value;
+            }
+            catch (Exception ex) when (!(ex is OperationCanceledException))
+            {
+                frame[dataSlot] = new CseFault(ex);
+                throw;
+            }
+        }
+
+        internal static T GetOrComputeMulti<T>(object?[] frame, int dataSlot, int index, int count, Func<object?[], T> compute)
+        {
+            var table = (object?[]?)frame[dataSlot];
+            if (table != null)
+            {
+                var cached = table[index];
+                if (cached != null)
+                {
+                    if (cached is CseFault fault) fault.Rethrow();
+                    return ReferenceEquals(cached, NullSentinel) ? default! : (T)cached;
+                }
+            }
+
+            try
+            {
+                var value = compute(frame);
+                if (table == null) frame[dataSlot] = table = new object?[count];
+                table[index] = BoxValue(value);
+                return value;
+            }
+            catch (Exception ex) when (!(ex is OperationCanceledException))
+            {
+                if (table == null) frame[dataSlot] = table = new object?[count];
+                table[index] = new CseFault(ex);
+                throw;
+            }
+        }
+
+        private static object BoxValue<T>(T value)
+        {
+            if (typeof(T) == typeof(bool)) return (bool)(object)value! ? BoxedTrue : BoxedFalse;
+            return (object?)value ?? NullSentinel;
+        }
+
+        private sealed class CseFault
+        {
+            private readonly ExceptionDispatchInfo _edi;
+            public CseFault(Exception ex) => _edi = ExceptionDispatchInfo.Capture(ex);
+            public void Rethrow() => _edi.Throw();
+        }
+    }
+
+    /// <summary>Caches a provably-pure condition or guard shared verbatim by two or more rules in the same scope.</summary>
+    internal sealed class SharedConditionEntry
+    {
+        private readonly object _lock = new object();
+        private readonly int _slot;
+        private volatile Func<object?[], bool>? _compiled;
+        private volatile RuleExpressionException? _error;
+
+        public SharedConditionEntry(int slot) => _slot = slot;
+
+        public Func<object?[], bool> GetOrCompile(ExpressionScope scope, string text, Func<object?[], bool>? precompiled)
+        {
+            var compiled = _compiled;
+            if (compiled != null) return compiled;
+            var error = _error;
+            if (error != null) throw new RuleExpressionException(text, error.InnerException!);
+
+            lock (_lock)
+            {
+                compiled = _compiled;
+                if (compiled != null) return compiled;
+                error = _error;
+                if (error != null) throw new RuleExpressionException(text, error.InnerException!);
+
+                Expression body;
+                try
+                {
+                    body = scope.Parse(text, typeof(bool));
+                }
+                catch (RuleExpressionException ex)
+                {
+                    _error = ex;
+                    throw;
+                }
+
+                var raw = precompiled ?? scope.CompileExpression<bool>(body);
+                if (CseAnalyzer.IsProvablyPure(body, scope.Slots))
+                {
+                    var slot = _slot;
+                    compiled = frame => CseRuntime.GetOrComputeBool(frame, slot, raw);
+                }
+                else
+                {
+                    compiled = raw;
+                }
+
+                return _compiled = compiled;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Identifies provably-pure, lambda-free LINQ aggregate subexpressions shared across multiple rules in the same
+    /// workflow scope and rewrites them to evaluate at most once per execution via lazy CSE frame slots.
+    /// </summary>
+    internal sealed class SubexpressionCsePlan
+    {
+        private const int MaxSubexprCse = 32;
+        private const int MinTextsPerThread = 8;
+        private const int MaxThreads = 8;
+
+        private static readonly MethodInfo CompileTypedSubexprMethod =
+            typeof(SubexpressionCsePlan).GetMethod(nameof(CompileTypedSubexpr), BindingFlags.NonPublic | BindingFlags.Static)!;
+
+        private readonly object _initLock = new object();
+        private readonly string[] _candidateTexts;
+        private readonly HashSet<string> _candidateTextSet;
+        private readonly int _selfSlot;
+        private readonly int _dataSlot;
+        private volatile bool _initialized;
+        private Dictionary<string, Func<object?[], bool>>? _rewritten;
+        private ConcurrentDictionary<string, Expression>? _unrewrittenParsed;
+        private ConcurrentDictionary<string, Func<object?[], bool>>? _unrewrittenCompiled;
+
+        public SubexpressionCsePlan(string[] candidateTexts, HashSet<string> candidateTextSet, int selfSlot, int dataSlot)
+        {
+            _candidateTexts = candidateTexts;
+            _candidateTextSet = candidateTextSet;
+            _selfSlot = selfSlot;
+            _dataSlot = dataSlot;
+        }
+
+        public Func<object?[], bool>? TryGetOrCompile(ExpressionScope scope, string text)
+        {
+            if (!_candidateTextSet.Contains(text)) return null;
+            if (!_initialized) Initialize(scope);
+            if (_rewritten != null && _rewritten.TryGetValue(text, out var rewritten)) return rewritten;
+            if (_unrewrittenCompiled != null)
+            {
+                if (_unrewrittenCompiled.TryGetValue(text, out var existing)) return existing;
+                if (_unrewrittenParsed != null && _unrewrittenParsed.TryGetValue(text, out var parsed))
+                {
+                    var compiled = _unrewrittenCompiled.GetOrAdd(text, _ => scope.CompileExpression<bool>(parsed));
+                    _unrewrittenParsed.TryRemove(text, out _);
+                    return compiled;
+                }
+
+                if (_unrewrittenCompiled.TryGetValue(text, out existing)) return existing;
+            }
+
+            return null;
+        }
+
+        private void Initialize(ExpressionScope scope)
+        {
+            lock (_initLock)
+            {
+                if (_initialized) return;
+
+                var texts = _candidateTexts;
+                var parsed = new Expression?[texts.Length];
+                if (texts.Length < MinTextsPerThread * 2)
+                {
+                    for (var i = 0; i < texts.Length; i++) parsed[i] = TryParse(scope, texts[i]);
+                }
+                else
+                {
+                    var threads = Math.Min(MaxThreads, Math.Min(Environment.ProcessorCount, texts.Length / MinTextsPerThread));
+                    Parallel.For(0, texts.Length, new ParallelOptions { MaxDegreeOfParallelism = threads },
+                        i => parsed[i] = TryParse(scope, texts[i]));
+                }
+
+                var scopeParams = CseAnalyzer.CreateScopeParamSet(scope.Slots);
+                var counts = new Dictionary<StructuralExpressionKey, CandidateInfo>();
+                var collector = new SubexpressionCollector(scopeParams, counts);
+                for (var i = 0; i < parsed.Length; i++)
+                {
+                    if (parsed[i] != null) collector.Visit(parsed[i]);
+                }
+
+                // First filter to subexpressions occurring >= 2 times, then recount top-down so inner subexpressions
+                // completely shadowed by a promoted outer subexpression do not consume CSE slots.
+                HashSet<StructuralExpressionKey>? eligible = null;
+                foreach (var pair in counts)
+                {
+                    if (pair.Value.Count < 2) continue;
+                    eligible ??= new HashSet<StructuralExpressionKey>();
+                    eligible.Add(pair.Key);
+                }
+
+                List<(StructuralExpressionKey Key, Expression Representative)>? promoted = null;
+                if (eligible != null)
+                {
+                    var effectiveCounts = new Dictionary<StructuralExpressionKey, int>();
+                    var counter = new MaximalCounter(eligible, effectiveCounts);
+                    for (var i = 0; i < parsed.Length; i++)
+                    {
+                        if (parsed[i] != null) counter.Visit(parsed[i]);
+                    }
+
+                    foreach (var pair in effectiveCounts)
+                    {
+                        if (pair.Value < 2) continue;
+                        promoted ??= new List<(StructuralExpressionKey, Expression)>();
+                        promoted.Add((pair.Key, counts[pair.Key].Representative));
+                        if (promoted.Count >= MaxSubexprCse) break;
+                    }
+                }
+
+                if (promoted != null && promoted.Count > 0)
+                {
+                    var origSlots = scope.Slots;
+                    var cseSlots = new Slot[origSlots.Count + 1];
+                    for (var i = 0; i < origSlots.Count; i++) cseSlots[i] = origSlots[i];
+                    var selfSlot = new Slot("__cse_frame", typeof(object?[]), _selfSlot);
+                    cseSlots[origSlots.Count] = selfSlot;
+
+                    var replacements = new Dictionary<StructuralExpressionKey, Expression>(promoted.Count);
+                    var single = promoted.Count == 1;
+                    for (var k = 0; k < promoted.Count; k++)
+                    {
+                        var (key, representative) = promoted[k];
+                        var compiledDelegate = CompileSubexpression(scope, representative);
+                        var exprType = representative.Type;
+                        Expression call = single
+                            ? Expression.Call(
+                                CseRuntime.GetOrComputeSingleMethod.MakeGenericMethod(exprType),
+                                selfSlot.Parameter,
+                                Expression.Constant(_dataSlot),
+                                Expression.Constant(compiledDelegate))
+                            : Expression.Call(
+                                CseRuntime.GetOrComputeMultiMethod.MakeGenericMethod(exprType),
+                                selfSlot.Parameter,
+                                Expression.Constant(_dataSlot),
+                                Expression.Constant(k),
+                                Expression.Constant(promoted.Count),
+                                Expression.Constant(compiledDelegate));
+                        replacements[key] = call;
+                    }
+
+                    var toCompile = new List<(string Text, Expression Body)>();
+                    ConcurrentDictionary<string, Expression>? unrewrittenMap = null;
+                    for (var i = 0; i < parsed.Length; i++)
+                    {
+                        var body = parsed[i];
+                        if (body == null) continue;
+                        var rewriter = new SubexpressionRewriter(replacements);
+                        var rewrittenBody = rewriter.Visit(body)!;
+                        if (rewriter.ReplacedCount > 0)
+                        {
+                            toCompile.Add((texts[i], rewrittenBody));
+                        }
+                        else
+                        {
+                            unrewrittenMap ??= new ConcurrentDictionary<string, Expression>(StringComparer.Ordinal);
+                            unrewrittenMap[texts[i]] = body;
+                        }
+                    }
+
+                    var compiledArr = new Func<object?[], bool>[toCompile.Count];
+                    if (toCompile.Count < MinTextsPerThread * 2)
+                    {
+                        for (var i = 0; i < toCompile.Count; i++) compiledArr[i] = CompileRewritten(toCompile[i].Body, cseSlots, scope);
+                    }
+                    else
+                    {
+                        var threads = Math.Min(MaxThreads, Math.Min(Environment.ProcessorCount, toCompile.Count / MinTextsPerThread));
+                        Parallel.For(0, toCompile.Count, new ParallelOptions { MaxDegreeOfParallelism = threads },
+                            i => compiledArr[i] = CompileRewritten(toCompile[i].Body, cseSlots, scope));
+                    }
+
+                    var rewrittenMap = new Dictionary<string, Func<object?[], bool>>(toCompile.Count, StringComparer.Ordinal);
+                    for (var i = 0; i < toCompile.Count; i++) rewrittenMap[toCompile[i].Text] = compiledArr[i];
+
+                    _rewritten = rewrittenMap;
+                    if (unrewrittenMap != null)
+                    {
+                        _unrewrittenParsed = unrewrittenMap;
+                        _unrewrittenCompiled = new ConcurrentDictionary<string, Func<object?[], bool>>(StringComparer.Ordinal);
+                    }
+                }
+                else
+                {
+                    var unrewrittenMap = new ConcurrentDictionary<string, Expression>(StringComparer.Ordinal);
+                    for (var i = 0; i < parsed.Length; i++)
+                    {
+                        if (parsed[i] != null) unrewrittenMap[texts[i]] = parsed[i]!;
+                    }
+
+                    if (!unrewrittenMap.IsEmpty)
+                    {
+                        _unrewrittenParsed = unrewrittenMap;
+                        _unrewrittenCompiled = new ConcurrentDictionary<string, Func<object?[], bool>>(StringComparer.Ordinal);
+                    }
+                }
+
+                _initialized = true;
+            }
+        }
+
+        private static Expression? TryParse(ExpressionScope scope, string text)
+        {
+            try
+            {
+                return scope.Parse(text, typeof(bool));
+            }
+            catch (RuleExpressionException)
+            {
+                // Broken rules fail lazily only if/when actually evaluated or validated.
+                return null;
+            }
+        }
+
+        private static Func<object?[], bool> CompileRewritten(Expression rewrittenBody, Slot[] cseSlots, ExpressionScope scope)
+        {
+#if !NETSTANDARD2_0
+            return FrameLambda.Compile<bool>(rewrittenBody, cseSlots, RuleEngineOptions.DefaultCompiler, scope.Conditions.Shapes);
+#else
+            return FrameLambda.Compile<bool>(rewrittenBody, cseSlots, RuleEngineOptions.DefaultCompiler);
+#endif
+        }
+
+        private static Delegate CompileSubexpression(ExpressionScope scope, Expression body) =>
+            (Delegate)CompileTypedSubexprMethod.MakeGenericMethod(body.Type).Invoke(null, new object[] { scope, body })!;
+
+        private static Func<object?[], T> CompileTypedSubexpr<T>(ExpressionScope scope, Expression body) =>
+            scope.CompileExpression<T>(body);
+
+        private sealed class CandidateInfo
+        {
+            public CandidateInfo(Expression representative) => Representative = representative;
+            public Expression Representative { get; }
+            public int Count;
+        }
+
+        private sealed class SubexpressionCollector : ExpressionVisitor
+        {
+            private readonly HashSet<ParameterExpression> _scopeParams;
+            private readonly Dictionary<StructuralExpressionKey, CandidateInfo> _counts;
+
+            public SubexpressionCollector(HashSet<ParameterExpression> scopeParams, Dictionary<StructuralExpressionKey, CandidateInfo> counts)
+            {
+                _scopeParams = scopeParams;
+                _counts = counts;
+            }
+
+            protected override Expression VisitUnary(UnaryExpression node) =>
+                node.NodeType == ExpressionType.Quote ? node : base.VisitUnary(node);
+
+            protected override Expression VisitMethodCall(MethodCallExpression node)
+            {
+                if (CseAnalyzer.IsTerminalEnumerableCall(node) && CseAnalyzer.IsProvablyPure(node, _scopeParams))
+                {
+                    var key = new StructuralExpressionKey(node);
+                    if (!_counts.TryGetValue(key, out var info))
+                    {
+                        info = new CandidateInfo(node);
+                        _counts[key] = info;
+                    }
+
+                    info.Count++;
+                }
+
+                return base.VisitMethodCall(node);
+            }
+        }
+
+        private sealed class MaximalCounter : ExpressionVisitor
+        {
+            private readonly HashSet<StructuralExpressionKey> _eligible;
+            private readonly Dictionary<StructuralExpressionKey, int> _effectiveCounts;
+
+            public MaximalCounter(HashSet<StructuralExpressionKey> eligible, Dictionary<StructuralExpressionKey, int> effectiveCounts)
+            {
+                _eligible = eligible;
+                _effectiveCounts = effectiveCounts;
+            }
+
+            protected override Expression VisitUnary(UnaryExpression node) =>
+                node.NodeType == ExpressionType.Quote ? node : base.VisitUnary(node);
+
+            protected override Expression VisitMethodCall(MethodCallExpression node)
+            {
+                if (CseAnalyzer.IsTerminalEnumerableCall(node))
+                {
+                    var key = new StructuralExpressionKey(node);
+                    if (_eligible.Contains(key))
+                    {
+                        _effectiveCounts[key] = _effectiveCounts.TryGetValue(key, out var c) ? c + 1 : 1;
+                        return node;
+                    }
+                }
+
+                return base.VisitMethodCall(node);
+            }
+        }
+
+        private sealed class SubexpressionRewriter : ExpressionVisitor
+        {
+            private readonly Dictionary<StructuralExpressionKey, Expression> _replacements;
+
+            public SubexpressionRewriter(Dictionary<StructuralExpressionKey, Expression> replacements) => _replacements = replacements;
+
+            public int ReplacedCount { get; private set; }
+
+            protected override Expression VisitUnary(UnaryExpression node) =>
+                node.NodeType == ExpressionType.Quote ? node : base.VisitUnary(node);
+
+            protected override Expression VisitMethodCall(MethodCallExpression node)
+            {
+                if (CseAnalyzer.IsTerminalEnumerableCall(node))
+                {
+                    var key = new StructuralExpressionKey(node);
+                    if (_replacements.TryGetValue(key, out var replacement))
+                    {
+                        ReplacedCount++;
+                        return replacement;
+                    }
+                }
+
+                return base.VisitMethodCall(node);
+            }
+        }
+    }
+
+    /// <summary>Conservative purity checker and LINQ aggregate detector for workflow-level CSE.</summary>
+    internal static class CseAnalyzer
+    {
+        private static readonly string[] LinqAggregateTokens =
+        {
+            ".Sum(", ".Count(", ".Any(", ".All(", ".Min(", ".Max(", ".Average(",
+            ".First(", ".FirstOrDefault(", ".Last(", ".LastOrDefault(",
+            ".Single(", ".SingleOrDefault(", ".LongCount(", ".Contains(",
+            ".ElementAt(", ".ElementAtOrDefault(",
+        };
+
+        private static readonly HashSet<string> TerminalEnumerableMethods = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "Sum", "Count", "LongCount", "Any", "All", "Min", "Max", "Average",
+            "First", "FirstOrDefault", "Last", "LastOrDefault",
+            "Single", "SingleOrDefault", "Contains", "ElementAt", "ElementAtOrDefault",
+        };
+
+        private static readonly HashSet<string> PureEnumerableMethods = new HashSet<string>(TerminalEnumerableMethods, StringComparer.Ordinal)
+        {
+            "Where", "Select", "Distinct", "Take", "Skip", "TakeWhile", "SkipWhile", "OfType", "Cast", "Reverse", "Concat", "Union", "Intersect", "Except",
+        };
+
+        private static readonly HashSet<string> PureStringMethods = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "Equals", "StartsWith", "EndsWith", "Contains", "IndexOf", "LastIndexOf",
+            "ToLower", "ToLowerInvariant", "ToUpper", "ToUpperInvariant",
+            "Trim", "TrimStart", "TrimEnd", "Substring", "IsNullOrEmpty", "IsNullOrWhiteSpace",
+            "Compare", "CompareOrdinal",
+        };
+
+        private static readonly HashSet<string> PureMathMethods = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "Abs", "Min", "Max", "Round", "Floor", "Ceiling", "Truncate", "Sign", "Clamp",
+        };
+
+        public static bool ContainsLinqAggregateToken(string text)
+        {
+            if (text.IndexOf('(') < 0 || text.IndexOf('.') < 0) return false;
+            var tokens = LinqAggregateTokens;
+            for (var i = 0; i < tokens.Length; i++)
+            {
+                if (text.IndexOf(tokens[i], StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            }
+
+            return false;
+        }
+
+        public static bool IsTerminalEnumerableCall(MethodCallExpression node) =>
+            node.Method.DeclaringType == typeof(Enumerable) &&
+            TerminalEnumerableMethods.Contains(node.Method.Name) &&
+            node.Arguments.Count > 0 &&
+            !typeof(IQueryable).IsAssignableFrom(node.Arguments[0].Type);
+
+        public static HashSet<ParameterExpression> CreateScopeParamSet(IReadOnlyList<Slot> slots)
+        {
+            var set = new HashSet<ParameterExpression>();
+            for (var i = 0; i < slots.Count; i++) set.Add(slots[i].Parameter);
+            return set;
+        }
+
+        public static bool IsProvablyPure(Expression body, IReadOnlyList<Slot> slots) =>
+            IsProvablyPure(body, CreateScopeParamSet(slots));
+
+        public static bool IsProvablyPure(Expression body, HashSet<ParameterExpression> scopeParams) =>
+            CheckPure(body, scopeParams, null);
+
+        private static bool CheckPure(Expression? node, HashSet<ParameterExpression> scopeParams, List<ParameterExpression>? bound)
+        {
+            if (node == null) return false;
+            switch (node)
+            {
+                case ConstantExpression _:
+                case DefaultExpression _:
+                    return true;
+
+                case ParameterExpression p:
+                    if (FrameLambda.IsMutableValueType(p.Type)) return false;
+                    if (bound != null && bound.Contains(p)) return true;
+                    return scopeParams.Contains(p);
+
+                case MemberExpression m:
+                    if (m.Expression == null)
+                    {
+                        // Only constant/readonly static fields (e.g. string.Empty, decimal.Zero, DateTime.MinValue); never DateTime.Now etc.
+                        return m.Member is FieldInfo fi && (fi.IsInitOnly || fi.IsLiteral);
+                    }
+
+                    if (FrameLambda.IsMutableValueType(m.Expression.Type) || IsImpureOwnerType(m.Expression.Type)) return false;
+                    return CheckPure(m.Expression, scopeParams, bound);
+
+                case UnaryExpression u:
+                    if (!IsPureUnary(u.NodeType)) return false;
+                    if (u.Method != null && !IsPureBclType(u.Method.DeclaringType)) return false;
+                    return CheckPure(u.Operand, scopeParams, bound);
+
+                case BinaryExpression b:
+                    if (!IsPureBinary(b.NodeType)) return false;
+                    if (b.Method != null && !IsPureBclType(b.Method.DeclaringType)) return false;
+                    if (b.Conversion != null && !CheckPure(b.Conversion, scopeParams, bound)) return false;
+                    return CheckPure(b.Left, scopeParams, bound) && CheckPure(b.Right, scopeParams, bound);
+
+                case ConditionalExpression c:
+                    return CheckPure(c.Test, scopeParams, bound) &&
+                           CheckPure(c.IfTrue, scopeParams, bound) &&
+                           CheckPure(c.IfFalse, scopeParams, bound);
+
+                case TypeBinaryExpression tb:
+                    return CheckPure(tb.Expression, scopeParams, bound);
+
+                case IndexExpression idx:
+                    if (idx.Object == null || !IsPureIndexerOwner(idx.Object.Type)) return false;
+                    if (!CheckPure(idx.Object, scopeParams, bound)) return false;
+                    for (var i = 0; i < idx.Arguments.Count; i++)
+                    {
+                        if (!CheckPure(idx.Arguments[i], scopeParams, bound)) return false;
+                    }
+
+                    return true;
+
+                case LambdaExpression lam:
+                    bound ??= new List<ParameterExpression>();
+                    var prevCount = bound.Count;
+                    for (var i = 0; i < lam.Parameters.Count; i++)
+                    {
+                        if (FrameLambda.IsMutableValueType(lam.Parameters[i].Type))
+                        {
+                            bound.RemoveRange(prevCount, bound.Count - prevCount);
+                            return false;
+                        }
+
+                        bound.Add(lam.Parameters[i]);
+                    }
+
+                    var ok = CheckPure(lam.Body, scopeParams, bound);
+                    bound.RemoveRange(prevCount, bound.Count - prevCount);
+                    return ok;
+
+                case MethodCallExpression mc:
+                    if (!IsAllowedPureMethod(mc)) return false;
+                    if (mc.Object != null && !CheckPure(mc.Object, scopeParams, bound)) return false;
+                    for (var i = 0; i < mc.Arguments.Count; i++)
+                    {
+                        if (!CheckPure(mc.Arguments[i], scopeParams, bound)) return false;
+                    }
+
+                    return true;
+
+                default:
+                    return false;
+            }
+        }
+
+        private static bool IsPureUnary(ExpressionType type)
+        {
+            switch (type)
+            {
+                case ExpressionType.Convert:
+                case ExpressionType.ConvertChecked:
+                case ExpressionType.Negate:
+                case ExpressionType.NegateChecked:
+                case ExpressionType.UnaryPlus:
+                case ExpressionType.Not:
+                case ExpressionType.ArrayLength:
+                case ExpressionType.TypeAs:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private static bool IsPureBinary(ExpressionType type)
+        {
+            switch (type)
+            {
+                case ExpressionType.Add:
+                case ExpressionType.AddChecked:
+                case ExpressionType.Subtract:
+                case ExpressionType.SubtractChecked:
+                case ExpressionType.Multiply:
+                case ExpressionType.MultiplyChecked:
+                case ExpressionType.Divide:
+                case ExpressionType.Modulo:
+                case ExpressionType.Equal:
+                case ExpressionType.NotEqual:
+                case ExpressionType.LessThan:
+                case ExpressionType.LessThanOrEqual:
+                case ExpressionType.GreaterThan:
+                case ExpressionType.GreaterThanOrEqual:
+                case ExpressionType.And:
+                case ExpressionType.AndAlso:
+                case ExpressionType.Or:
+                case ExpressionType.OrElse:
+                case ExpressionType.ExclusiveOr:
+                case ExpressionType.LeftShift:
+                case ExpressionType.RightShift:
+                case ExpressionType.Coalesce:
+                case ExpressionType.ArrayIndex:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private static bool IsPureBclType(Type? type)
+        {
+            if (type == null) return false;
+            var u = Nullable.GetUnderlyingType(type) ?? type;
+            return u.IsPrimitive || u.IsEnum ||
+                   u == typeof(decimal) || u == typeof(string) ||
+                   u == typeof(DateTime) || u == typeof(DateTimeOffset) ||
+                   u == typeof(TimeSpan) || u == typeof(Guid);
+        }
+
+        private static bool IsImpureOwnerType(Type type) =>
+            typeof(IEnumerator).IsAssignableFrom(type) ||
+            typeof(Random).IsAssignableFrom(type) ||
+            typeof(System.Diagnostics.Stopwatch).IsAssignableFrom(type) ||
+            typeof(ICustomAttributeProvider).IsAssignableFrom(type);
+
+        private static bool IsPureIndexerOwner(Type type)
+        {
+            if (type == typeof(string) || type.IsArray) return true;
+            if (!type.IsGenericType) return false;
+            var def = type.GetGenericTypeDefinition();
+            return def == typeof(List<>) || def == typeof(IList<>) || def == typeof(IReadOnlyList<>) ||
+                   def == typeof(Dictionary<,>) || def == typeof(IDictionary<,>) || def == typeof(IReadOnlyDictionary<,>);
+        }
+
+        private static bool IsAllowedPureMethod(MethodCallExpression mc)
+        {
+            var method = mc.Method;
+            var decl = method.DeclaringType;
+            if (decl == null) return false;
+
+            if (decl == typeof(Enumerable))
+            {
+                return PureEnumerableMethods.Contains(method.Name) &&
+                       mc.Arguments.Count > 0 &&
+                       !typeof(IQueryable).IsAssignableFrom(mc.Arguments[0].Type);
+            }
+
+            if (decl == typeof(string)) return PureStringMethods.Contains(method.Name);
+            if (decl == typeof(Math)) return PureMathMethods.Contains(method.Name);
+            if (decl == typeof(ExpressionUtils)) return method.Name == nameof(ExpressionUtils.CheckContains);
+
+            if (method.Name == "get_Item" && mc.Object != null && IsPureIndexerOwner(mc.Object.Type)) return true;
+            if ((method.Name == "Contains" || method.Name == "ContainsKey") && mc.Object != null && IsPureCollectionOwner(mc.Object.Type)) return true;
+
+            if (IsPureBclType(decl) && (method.Name == "Equals" || method.Name == "Compare" || method.Name == "CompareTo")) return true;
+
+            return false;
+        }
+
+        private static bool IsPureCollectionOwner(Type type)
+        {
+            if (!type.IsGenericType) return false;
+            var def = type.GetGenericTypeDefinition();
+            return def == typeof(List<>) || def == typeof(IList<>) || def == typeof(IReadOnlyList<>) ||
+                   def == typeof(HashSet<>) || def == typeof(ICollection<>) ||
+                   def == typeof(Dictionary<,>) || def == typeof(IDictionary<,>) || def == typeof(IReadOnlyDictionary<,>);
+        }
+    }
+
+    /// <summary>Value-based structural key over pure expression subtrees, canonicalizing lambda parameter names.</summary>
+    internal sealed class StructuralExpressionKey : IEquatable<StructuralExpressionKey>
+    {
+        private readonly Expression _expr;
+        private readonly int _hash;
+
+        public StructuralExpressionKey(Expression expr)
+        {
+            _expr = expr;
+            _hash = ComputeHash(expr, null);
+        }
+
+        public override int GetHashCode() => _hash;
+        public override bool Equals(object? obj) => obj is StructuralExpressionKey other && Equals(other);
+
+        public bool Equals(StructuralExpressionKey? other) =>
+            other != null && _hash == other._hash && StructurallyEqual(_expr, other._expr, null, null);
+
+        private static int ComputeHash(Expression? expr, List<ParameterExpression>? bound)
+        {
+            if (expr == null) return 0;
+            unchecked
+            {
+                var h = ((int)expr.NodeType * 397) ^ expr.Type.GetHashCode();
+                switch (expr)
+                {
+                    case ConstantExpression c:
+                        return (h * 397) ^ (c.Value?.GetHashCode() ?? 0);
+                    case ParameterExpression p:
+                        if (bound != null)
+                        {
+                            for (var i = bound.Count - 1; i >= 0; i--)
+                            {
+                                if (ReferenceEquals(bound[i], p)) return (h * 397) ^ (bound.Count - i);
+                            }
+                        }
+
+                        return (h * 397) ^ RuntimeHelpers.GetHashCode(p);
+                    case MemberExpression m:
+                        h = (h * 397) ^ m.Member.GetHashCode();
+                        return (h * 397) ^ ComputeHash(m.Expression, bound);
+                    case UnaryExpression u:
+                        h = (h * 397) ^ (u.Method?.GetHashCode() ?? 0);
+                        h = (h * 397) ^ (u.IsLifted ? 1 : 0) ^ (u.IsLiftedToNull ? 2 : 0);
+                        return (h * 397) ^ ComputeHash(u.Operand, bound);
+                    case BinaryExpression b:
+                        h = (h * 397) ^ (b.Method?.GetHashCode() ?? 0);
+                        h = (h * 397) ^ (b.IsLifted ? 1 : 0) ^ (b.IsLiftedToNull ? 2 : 0);
+                        h = (h * 397) ^ ComputeHash(b.Left, bound);
+                        h = (h * 397) ^ ComputeHash(b.Right, bound);
+                        return (h * 397) ^ ComputeHash(b.Conversion, bound);
+                    case MethodCallExpression mc:
+                        h = (h * 397) ^ mc.Method.GetHashCode();
+                        h = (h * 397) ^ ComputeHash(mc.Object, bound);
+                        for (var i = 0; i < mc.Arguments.Count; i++) h = (h * 397) ^ ComputeHash(mc.Arguments[i], bound);
+                        return h;
+                    case LambdaExpression lam:
+                        bound ??= new List<ParameterExpression>();
+                        var prev = bound.Count;
+                        for (var i = 0; i < lam.Parameters.Count; i++)
+                        {
+                            h = (h * 397) ^ lam.Parameters[i].Type.GetHashCode();
+                            bound.Add(lam.Parameters[i]);
+                        }
+
+                        h = (h * 397) ^ ComputeHash(lam.Body, bound);
+                        bound.RemoveRange(prev, bound.Count - prev);
+                        return h;
+                    case ConditionalExpression cond:
+                        h = (h * 397) ^ ComputeHash(cond.Test, bound);
+                        h = (h * 397) ^ ComputeHash(cond.IfTrue, bound);
+                        return (h * 397) ^ ComputeHash(cond.IfFalse, bound);
+                    case TypeBinaryExpression tb:
+                        h = (h * 397) ^ tb.TypeOperand.GetHashCode();
+                        return (h * 397) ^ ComputeHash(tb.Expression, bound);
+                    case IndexExpression idx:
+                        h = (h * 397) ^ (idx.Indexer?.GetHashCode() ?? 0);
+                        h = (h * 397) ^ ComputeHash(idx.Object, bound);
+                        for (var i = 0; i < idx.Arguments.Count; i++) h = (h * 397) ^ ComputeHash(idx.Arguments[i], bound);
+                        return h;
+                    default:
+                        return h;
+                }
+            }
+        }
+
+        private static bool StructurallyEqual(Expression? a, Expression? b, List<ParameterExpression>? boundA, List<ParameterExpression>? boundB)
+        {
+            if (a == null || b == null) return a == null && b == null;
+            if (ReferenceEquals(a, b) && (boundA == null || boundA.Count == 0)) return true;
+            if (a.NodeType != b.NodeType || a.Type != b.Type) return false;
+
+            switch (a)
+            {
+                case ConstantExpression ca:
+                    return Equals(ca.Value, ((ConstantExpression)b).Value);
+                case DefaultExpression _:
+                    return true;
+                case ParameterExpression pa:
+                    var pb = (ParameterExpression)b;
+                    var idxA = FindBound(boundA, pa);
+                    var idxB = FindBound(boundB, pb);
+                    if (idxA >= 0 || idxB >= 0) return idxA == idxB;
+                    return ReferenceEquals(pa, pb);
+                case MemberExpression ma:
+                    var mb = (MemberExpression)b;
+                    return Equals(ma.Member, mb.Member) && StructurallyEqual(ma.Expression, mb.Expression, boundA, boundB);
+                case UnaryExpression ua:
+                    var ub = (UnaryExpression)b;
+                    return Equals(ua.Method, ub.Method) && ua.IsLifted == ub.IsLifted && ua.IsLiftedToNull == ub.IsLiftedToNull &&
+                           StructurallyEqual(ua.Operand, ub.Operand, boundA, boundB);
+                case BinaryExpression ba:
+                    var bb = (BinaryExpression)b;
+                    return Equals(ba.Method, bb.Method) && ba.IsLifted == bb.IsLifted && ba.IsLiftedToNull == bb.IsLiftedToNull &&
+                           StructurallyEqual(ba.Left, bb.Left, boundA, boundB) &&
+                           StructurallyEqual(ba.Right, bb.Right, boundA, boundB) &&
+                           StructurallyEqual(ba.Conversion, bb.Conversion, boundA, boundB);
+                case MethodCallExpression mca:
+                    var mcb = (MethodCallExpression)b;
+                    if (!Equals(mca.Method, mcb.Method) || mca.Arguments.Count != mcb.Arguments.Count) return false;
+                    if (!StructurallyEqual(mca.Object, mcb.Object, boundA, boundB)) return false;
+                    for (var i = 0; i < mca.Arguments.Count; i++)
+                    {
+                        if (!StructurallyEqual(mca.Arguments[i], mcb.Arguments[i], boundA, boundB)) return false;
+                    }
+
+                    return true;
+                case LambdaExpression la:
+                    var lb = (LambdaExpression)b;
+                    if (la.Parameters.Count != lb.Parameters.Count) return false;
+                    boundA ??= new List<ParameterExpression>();
+                    boundB ??= new List<ParameterExpression>();
+                    var prev = boundA.Count;
+                    for (var i = 0; i < la.Parameters.Count; i++)
+                    {
+                        if (la.Parameters[i].Type != lb.Parameters[i].Type)
+                        {
+                            boundA.RemoveRange(prev, boundA.Count - prev);
+                            boundB.RemoveRange(prev, boundB.Count - prev);
+                            return false;
+                        }
+
+                        boundA.Add(la.Parameters[i]);
+                        boundB.Add(lb.Parameters[i]);
+                    }
+
+                    var eq = StructurallyEqual(la.Body, lb.Body, boundA, boundB);
+                    boundA.RemoveRange(prev, boundA.Count - prev);
+                    boundB.RemoveRange(prev, boundB.Count - prev);
+                    return eq;
+                case ConditionalExpression ca2:
+                    var cb2 = (ConditionalExpression)b;
+                    return StructurallyEqual(ca2.Test, cb2.Test, boundA, boundB) &&
+                           StructurallyEqual(ca2.IfTrue, cb2.IfTrue, boundA, boundB) &&
+                           StructurallyEqual(ca2.IfFalse, cb2.IfFalse, boundA, boundB);
+                case TypeBinaryExpression tba:
+                    var tbb = (TypeBinaryExpression)b;
+                    return tba.TypeOperand == tbb.TypeOperand && StructurallyEqual(tba.Expression, tbb.Expression, boundA, boundB);
+                case IndexExpression idxa:
+                    var idxb = (IndexExpression)b;
+                    if (!Equals(idxa.Indexer, idxb.Indexer) || idxa.Arguments.Count != idxb.Arguments.Count) return false;
+                    if (!StructurallyEqual(idxa.Object, idxb.Object, boundA, boundB)) return false;
+                    for (var i = 0; i < idxa.Arguments.Count; i++)
+                    {
+                        if (!StructurallyEqual(idxa.Arguments[i], idxb.Arguments[i], boundA, boundB)) return false;
+                    }
+
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private static int FindBound(List<ParameterExpression>? bound, ParameterExpression p)
+        {
+            if (bound == null) return -1;
+            for (var i = bound.Count - 1; i >= 0; i--)
+            {
+                if (ReferenceEquals(bound[i], p)) return bound.Count - i;
+            }
+
+            return -1;
+        }
     }
 }

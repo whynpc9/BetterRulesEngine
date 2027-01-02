@@ -26,14 +26,22 @@ namespace BetterRulesEngine
         private static readonly MethodInfo TypeFromHandle = typeof(Type).GetMethod(nameof(Type.GetTypeFromHandle))!;
         private static readonly MethodInfo ObjectGetType = typeof(object).GetMethod(nameof(object.GetType))!;
         private static readonly MethodInfo ThrowSourceNull = typeof(FrameLinq).GetMethod(nameof(FrameLinq.ThrowSourceNull))!;
+        private static readonly MethodInfo ThrowNoElements = typeof(FrameLinq).GetMethod(nameof(FrameLinq.ThrowNoElements))!;
+        private static readonly MethodInfo ThrowNoMatch = typeof(FrameLinq).GetMethod(nameof(FrameLinq.ThrowNoMatch))!;
         private static readonly ConstructorInfo DecimalFromInt = typeof(decimal).GetConstructor(new[] { typeof(int) })!;
         private static readonly ConstructorInfo DecimalFromBits = typeof(decimal).GetConstructor(new[] { typeof(int), typeof(int), typeof(int), typeof(bool), typeof(byte) })!;
         private static readonly MethodInfo FallbackAny = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.Any))!;
         private static readonly MethodInfo FallbackAll = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.All))!;
         private static readonly MethodInfo FallbackCount = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.Count))!;
+        private static readonly MethodInfo FallbackFirst = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.First))!;
+        private static readonly MethodInfo FallbackFirstOrDefault = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.FirstOrDefault))!;
         private static readonly MethodInfo FallbackAnyOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.AnyOuter))!;
         private static readonly MethodInfo FallbackAllOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.AllOuter))!;
         private static readonly MethodInfo FallbackCountOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.CountOuter))!;
+        private static readonly MethodInfo FallbackFirstOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.FirstOuter))!;
+        private static readonly MethodInfo FallbackFirstOrDefaultOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.FirstOrDefaultOuter))!;
+        private static readonly MethodInfo NoPredFirst = typeof(FrameLinq).GetMethod(nameof(FrameLinq.FirstNoPredicate), BindingFlags.NonPublic | BindingFlags.Static)!;
+        private static readonly MethodInfo NoPredFirstOrDefault = typeof(FrameLinq).GetMethod(nameof(FrameLinq.FirstOrDefaultNoPredicate), BindingFlags.NonPublic | BindingFlags.Static)!;
         private static readonly MethodInfo FallbackSumInt = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.SumInt))!;
         private static readonly MethodInfo FallbackSumLong = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.SumLong))!;
         private static readonly MethodInfo FallbackSumFloat = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.SumFloat))!;
@@ -54,7 +62,75 @@ namespace BetterRulesEngine
         private static readonly MethodInfo FallbackSumNullableFloatOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.SumNullableFloatOuter))!;
         private static readonly MethodInfo FallbackSumNullableDoubleOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.SumNullableDoubleOuter))!;
         private static readonly MethodInfo FallbackSumNullableDecimalOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.SumNullableDecimalOuter))!;
+        private static readonly MethodInfo FallbackMinInt = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MinInt))!;
+        private static readonly MethodInfo FallbackMinLong = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MinLong))!;
+        private static readonly MethodInfo FallbackMinFloat = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MinFloat))!;
+        private static readonly MethodInfo FallbackMinDouble = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MinDouble))!;
+        private static readonly MethodInfo FallbackMinDecimal = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MinDecimal))!;
+        private static readonly MethodInfo FallbackMinNullableInt = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MinNullableInt))!;
+        private static readonly MethodInfo FallbackMinNullableLong = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MinNullableLong))!;
+        private static readonly MethodInfo FallbackMinNullableFloat = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MinNullableFloat))!;
+        private static readonly MethodInfo FallbackMinNullableDouble = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MinNullableDouble))!;
+        private static readonly MethodInfo FallbackMinNullableDecimal = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MinNullableDecimal))!;
+        private static readonly MethodInfo FallbackMinGeneric = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MinGeneric))!;
+        private static readonly MethodInfo FallbackMinIntOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MinIntOuter))!;
+        private static readonly MethodInfo FallbackMinLongOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MinLongOuter))!;
+        private static readonly MethodInfo FallbackMinFloatOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MinFloatOuter))!;
+        private static readonly MethodInfo FallbackMinDoubleOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MinDoubleOuter))!;
+        private static readonly MethodInfo FallbackMinDecimalOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MinDecimalOuter))!;
+        private static readonly MethodInfo FallbackMinNullableIntOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MinNullableIntOuter))!;
+        private static readonly MethodInfo FallbackMinNullableLongOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MinNullableLongOuter))!;
+        private static readonly MethodInfo FallbackMinNullableFloatOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MinNullableFloatOuter))!;
+        private static readonly MethodInfo FallbackMinNullableDoubleOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MinNullableDoubleOuter))!;
+        private static readonly MethodInfo FallbackMinNullableDecimalOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MinNullableDecimalOuter))!;
+        private static readonly MethodInfo FallbackMinGenericOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MinGenericOuter))!;
+        private static readonly MethodInfo FallbackMaxInt = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MaxInt))!;
+        private static readonly MethodInfo FallbackMaxLong = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MaxLong))!;
+        private static readonly MethodInfo FallbackMaxFloat = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MaxFloat))!;
+        private static readonly MethodInfo FallbackMaxDouble = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MaxDouble))!;
+        private static readonly MethodInfo FallbackMaxDecimal = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MaxDecimal))!;
+        private static readonly MethodInfo FallbackMaxNullableInt = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MaxNullableInt))!;
+        private static readonly MethodInfo FallbackMaxNullableLong = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MaxNullableLong))!;
+        private static readonly MethodInfo FallbackMaxNullableFloat = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MaxNullableFloat))!;
+        private static readonly MethodInfo FallbackMaxNullableDouble = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MaxNullableDouble))!;
+        private static readonly MethodInfo FallbackMaxNullableDecimal = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MaxNullableDecimal))!;
+        private static readonly MethodInfo FallbackMaxGeneric = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MaxGeneric))!;
+        private static readonly MethodInfo FallbackMaxIntOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MaxIntOuter))!;
+        private static readonly MethodInfo FallbackMaxLongOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MaxLongOuter))!;
+        private static readonly MethodInfo FallbackMaxFloatOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MaxFloatOuter))!;
+        private static readonly MethodInfo FallbackMaxDoubleOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MaxDoubleOuter))!;
+        private static readonly MethodInfo FallbackMaxDecimalOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MaxDecimalOuter))!;
+        private static readonly MethodInfo FallbackMaxNullableIntOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MaxNullableIntOuter))!;
+        private static readonly MethodInfo FallbackMaxNullableLongOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MaxNullableLongOuter))!;
+        private static readonly MethodInfo FallbackMaxNullableFloatOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MaxNullableFloatOuter))!;
+        private static readonly MethodInfo FallbackMaxNullableDoubleOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MaxNullableDoubleOuter))!;
+        private static readonly MethodInfo FallbackMaxNullableDecimalOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MaxNullableDecimalOuter))!;
+        private static readonly MethodInfo FallbackMaxGenericOuter = typeof(FrameLinq.LazyFallback).GetMethod(nameof(FrameLinq.LazyFallback.MaxGenericOuter))!;
+        private static readonly MethodInfo NoSelMinInt = typeof(FrameLinq).GetMethod(nameof(FrameLinq.MinInt), BindingFlags.NonPublic | BindingFlags.Static)!;
+        private static readonly MethodInfo NoSelMinLong = typeof(FrameLinq).GetMethod(nameof(FrameLinq.MinLong), BindingFlags.NonPublic | BindingFlags.Static)!;
+        private static readonly MethodInfo NoSelMinFloat = typeof(FrameLinq).GetMethod(nameof(FrameLinq.MinFloat), BindingFlags.NonPublic | BindingFlags.Static)!;
+        private static readonly MethodInfo NoSelMinDouble = typeof(FrameLinq).GetMethod(nameof(FrameLinq.MinDouble), BindingFlags.NonPublic | BindingFlags.Static)!;
+        private static readonly MethodInfo NoSelMinDecimal = typeof(FrameLinq).GetMethod(nameof(FrameLinq.MinDecimal), BindingFlags.NonPublic | BindingFlags.Static)!;
+        private static readonly MethodInfo NoSelMinNullableInt = typeof(FrameLinq).GetMethod(nameof(FrameLinq.MinNullableInt), BindingFlags.NonPublic | BindingFlags.Static)!;
+        private static readonly MethodInfo NoSelMinNullableLong = typeof(FrameLinq).GetMethod(nameof(FrameLinq.MinNullableLong), BindingFlags.NonPublic | BindingFlags.Static)!;
+        private static readonly MethodInfo NoSelMinNullableFloat = typeof(FrameLinq).GetMethod(nameof(FrameLinq.MinNullableFloat), BindingFlags.NonPublic | BindingFlags.Static)!;
+        private static readonly MethodInfo NoSelMinNullableDouble = typeof(FrameLinq).GetMethod(nameof(FrameLinq.MinNullableDouble), BindingFlags.NonPublic | BindingFlags.Static)!;
+        private static readonly MethodInfo NoSelMinNullableDecimal = typeof(FrameLinq).GetMethod(nameof(FrameLinq.MinNullableDecimal), BindingFlags.NonPublic | BindingFlags.Static)!;
+        private static readonly MethodInfo NoSelMinGeneric = typeof(FrameLinq).GetMethod(nameof(FrameLinq.MinGeneric), BindingFlags.NonPublic | BindingFlags.Static)!;
+        private static readonly MethodInfo NoSelMaxInt = typeof(FrameLinq).GetMethod(nameof(FrameLinq.MaxInt), BindingFlags.NonPublic | BindingFlags.Static)!;
+        private static readonly MethodInfo NoSelMaxLong = typeof(FrameLinq).GetMethod(nameof(FrameLinq.MaxLong), BindingFlags.NonPublic | BindingFlags.Static)!;
+        private static readonly MethodInfo NoSelMaxFloat = typeof(FrameLinq).GetMethod(nameof(FrameLinq.MaxFloat), BindingFlags.NonPublic | BindingFlags.Static)!;
+        private static readonly MethodInfo NoSelMaxDouble = typeof(FrameLinq).GetMethod(nameof(FrameLinq.MaxDouble), BindingFlags.NonPublic | BindingFlags.Static)!;
+        private static readonly MethodInfo NoSelMaxDecimal = typeof(FrameLinq).GetMethod(nameof(FrameLinq.MaxDecimal), BindingFlags.NonPublic | BindingFlags.Static)!;
+        private static readonly MethodInfo NoSelMaxNullableInt = typeof(FrameLinq).GetMethod(nameof(FrameLinq.MaxNullableInt), BindingFlags.NonPublic | BindingFlags.Static)!;
+        private static readonly MethodInfo NoSelMaxNullableLong = typeof(FrameLinq).GetMethod(nameof(FrameLinq.MaxNullableLong), BindingFlags.NonPublic | BindingFlags.Static)!;
+        private static readonly MethodInfo NoSelMaxNullableFloat = typeof(FrameLinq).GetMethod(nameof(FrameLinq.MaxNullableFloat), BindingFlags.NonPublic | BindingFlags.Static)!;
+        private static readonly MethodInfo NoSelMaxNullableDouble = typeof(FrameLinq).GetMethod(nameof(FrameLinq.MaxNullableDouble), BindingFlags.NonPublic | BindingFlags.Static)!;
+        private static readonly MethodInfo NoSelMaxNullableDecimal = typeof(FrameLinq).GetMethod(nameof(FrameLinq.MaxNullableDecimal), BindingFlags.NonPublic | BindingFlags.Static)!;
+        private static readonly MethodInfo NoSelMaxGeneric = typeof(FrameLinq).GetMethod(nameof(FrameLinq.MaxGeneric), BindingFlags.NonPublic | BindingFlags.Static)!;
         private static readonly MethodInfo AddDecimals = typeof(decimal).GetMethod("op_Addition", new[] { typeof(decimal), typeof(decimal) })!;
+        private static readonly MethodInfo DecimalLessThan = typeof(decimal).GetMethod("op_LessThan", new[] { typeof(decimal), typeof(decimal) })!;
+        private static readonly MethodInfo DecimalGreaterThan = typeof(decimal).GetMethod("op_GreaterThan", new[] { typeof(decimal), typeof(decimal) })!;
 
         // CollectionsMarshal.AsSpan, which netstandard2.1 does not have but .NET 5 and later do; null on older runtimes.
         private static readonly MethodInfo? ListAsSpan = typeof(List<>).Assembly
@@ -378,6 +454,7 @@ namespace BetterRulesEngine
                 case ExpressionType.Not:
                 case ExpressionType.OnesComplement:
                 case ExpressionType.Negate:
+                case ExpressionType.NegateChecked:
                 case ExpressionType.UnaryPlus:
                 case ExpressionType.ArrayLength:
                 case ExpressionType.Convert:
@@ -738,22 +815,68 @@ namespace BetterRulesEngine
             return true;
         }
 
-        private static bool IsInlinableLinq(MethodCallExpression node)
+        private enum LinqLoopKind
         {
-            if (node.Method.DeclaringType != typeof(Enumerable) || node.Arguments.Count != 2) return false;
-            if (!(node.Arguments[1] is LambdaExpression lambda) || lambda.Parameters.Count != 1) return false;
+            None,
+            Any,
+            All,
+            Count,
+            Sum,
+            First,
+            FirstOrDefault,
+            Min,
+            Max,
+        }
+
+        private static bool IsInlinableLinq(MethodCallExpression node) => GetLinqLoopKind(node) != LinqLoopKind.None;
+
+        private static LinqLoopKind GetLinqLoopKind(MethodCallExpression node)
+        {
+            if (node.Method.DeclaringType != typeof(Enumerable)) return LinqLoopKind.None;
+            if (node.Arguments.Count == 1)
+            {
+                switch (node.Method.Name)
+                {
+                    case nameof(Enumerable.First): return LinqLoopKind.First;
+                    case nameof(Enumerable.FirstOrDefault): return LinqLoopKind.FirstOrDefault;
+                    case nameof(Enumerable.Min): return LinqLoopKind.Min;
+                    case nameof(Enumerable.Max): return LinqLoopKind.Max;
+                    default: return LinqLoopKind.None;
+                }
+            }
+
+            if (node.Arguments.Count != 2 || !(node.Arguments[1] is LambdaExpression lambda) || lambda.Parameters.Count != 1)
+            {
+                return LinqLoopKind.None;
+            }
+
             switch (node.Method.Name)
             {
-                case "Any":
-                case "All":
-                case "Count":
-                    return lambda.ReturnType == typeof(bool);
-                case "Sum":
-                    return GetSumType(lambda.ReturnType) != null;
+                case nameof(Enumerable.Any):
+                    return lambda.ReturnType == typeof(bool) ? LinqLoopKind.Any : LinqLoopKind.None;
+                case nameof(Enumerable.All):
+                    return lambda.ReturnType == typeof(bool) ? LinqLoopKind.All : LinqLoopKind.None;
+                case nameof(Enumerable.Count):
+                    return lambda.ReturnType == typeof(bool) ? LinqLoopKind.Count : LinqLoopKind.None;
+                case nameof(Enumerable.First):
+                    return lambda.ReturnType == typeof(bool) ? LinqLoopKind.First : LinqLoopKind.None;
+                case nameof(Enumerable.FirstOrDefault):
+                    return lambda.ReturnType == typeof(bool) ? LinqLoopKind.FirstOrDefault : LinqLoopKind.None;
+                case nameof(Enumerable.Sum):
+                    return GetSumType(lambda.ReturnType) != null ? LinqLoopKind.Sum : LinqLoopKind.None;
+                case nameof(Enumerable.Min):
+                    return LinqLoopKind.Min;
+                case nameof(Enumerable.Max):
+                    return LinqLoopKind.Max;
                 default:
-                    return false;
+                    return LinqLoopKind.None;
             }
         }
+
+        private static Type GetLinqItemType(MethodCallExpression node) =>
+            node.Method.IsGenericMethod
+                ? node.Method.GetGenericArguments()[0]
+                : node.Method.GetParameters()[0].ParameterType.GetGenericArguments()[0];
 
         /// <summary>The type in which LINQ adds up values of the given type, or null if it has no Sum for them.</summary>
         private static Type? GetSumType(Type valueType)
@@ -761,6 +884,13 @@ namespace BetterRulesEngine
             var type = Nullable.GetUnderlyingType(valueType) ?? valueType;
             if (type == typeof(float)) return typeof(double);
             return type == typeof(int) || type == typeof(long) || type == typeof(double) || type == typeof(decimal) ? type : null;
+        }
+
+        private static bool IsDirectMinMaxType(Type valueType)
+        {
+            var u = Nullable.GetUnderlyingType(valueType) ?? valueType;
+            return (u.IsPrimitive && u != typeof(bool) && u != typeof(IntPtr) && u != typeof(UIntPtr)) ||
+                u.IsEnum || u == typeof(decimal);
         }
 
         private static MethodInfo GetFallbackSumMethod(Type valueType, bool hasOuter)
@@ -778,18 +908,394 @@ namespace BetterRulesEngine
             throw new NotSupportedException($"Cannot sum {valueType}.");
         }
 
+        private static MethodInfo GetFallbackMinMaxMethod(Type valueType, bool isMin, bool hasOuter, Type itemType, Type? outerType)
+        {
+            MethodInfo def;
+            if (valueType == typeof(int)) def = isMin ? (hasOuter ? FallbackMinIntOuter : FallbackMinInt) : (hasOuter ? FallbackMaxIntOuter : FallbackMaxInt);
+            else if (valueType == typeof(long)) def = isMin ? (hasOuter ? FallbackMinLongOuter : FallbackMinLong) : (hasOuter ? FallbackMaxLongOuter : FallbackMaxLong);
+            else if (valueType == typeof(float)) def = isMin ? (hasOuter ? FallbackMinFloatOuter : FallbackMinFloat) : (hasOuter ? FallbackMaxFloatOuter : FallbackMaxFloat);
+            else if (valueType == typeof(double)) def = isMin ? (hasOuter ? FallbackMinDoubleOuter : FallbackMinDouble) : (hasOuter ? FallbackMaxDoubleOuter : FallbackMaxDouble);
+            else if (valueType == typeof(decimal)) def = isMin ? (hasOuter ? FallbackMinDecimalOuter : FallbackMinDecimal) : (hasOuter ? FallbackMaxDecimalOuter : FallbackMaxDecimal);
+            else if (valueType == typeof(int?)) def = isMin ? (hasOuter ? FallbackMinNullableIntOuter : FallbackMinNullableInt) : (hasOuter ? FallbackMaxNullableIntOuter : FallbackMaxNullableInt);
+            else if (valueType == typeof(long?)) def = isMin ? (hasOuter ? FallbackMinNullableLongOuter : FallbackMinNullableLong) : (hasOuter ? FallbackMaxNullableLongOuter : FallbackMaxNullableLong);
+            else if (valueType == typeof(float?)) def = isMin ? (hasOuter ? FallbackMinNullableFloatOuter : FallbackMinNullableFloat) : (hasOuter ? FallbackMaxNullableFloatOuter : FallbackMaxNullableFloat);
+            else if (valueType == typeof(double?)) def = isMin ? (hasOuter ? FallbackMinNullableDoubleOuter : FallbackMinNullableDouble) : (hasOuter ? FallbackMaxNullableDoubleOuter : FallbackMaxNullableDouble);
+            else if (valueType == typeof(decimal?)) def = isMin ? (hasOuter ? FallbackMinNullableDecimalOuter : FallbackMinNullableDecimal) : (hasOuter ? FallbackMaxNullableDecimalOuter : FallbackMaxNullableDecimal);
+            else
+            {
+                def = isMin ? (hasOuter ? FallbackMinGenericOuter : FallbackMinGeneric) : (hasOuter ? FallbackMaxGenericOuter : FallbackMaxGeneric);
+                return hasOuter ? def.MakeGenericMethod(outerType!, itemType, valueType) : def.MakeGenericMethod(itemType, valueType);
+            }
+
+            return hasOuter ? def.MakeGenericMethod(outerType!, itemType) : def.MakeGenericMethod(itemType);
+        }
+
+        private static MethodInfo GetNoSelectorMinMaxMethod(Type valueType, bool isMin)
+        {
+            if (valueType == typeof(int)) return isMin ? NoSelMinInt : NoSelMaxInt;
+            if (valueType == typeof(long)) return isMin ? NoSelMinLong : NoSelMaxLong;
+            if (valueType == typeof(float)) return isMin ? NoSelMinFloat : NoSelMaxFloat;
+            if (valueType == typeof(double)) return isMin ? NoSelMinDouble : NoSelMaxDouble;
+            if (valueType == typeof(decimal)) return isMin ? NoSelMinDecimal : NoSelMaxDecimal;
+            if (valueType == typeof(int?)) return isMin ? NoSelMinNullableInt : NoSelMaxNullableInt;
+            if (valueType == typeof(long?)) return isMin ? NoSelMinNullableLong : NoSelMaxNullableLong;
+            if (valueType == typeof(float?)) return isMin ? NoSelMinNullableFloat : NoSelMaxNullableFloat;
+            if (valueType == typeof(double?)) return isMin ? NoSelMinNullableDouble : NoSelMaxNullableDouble;
+            if (valueType == typeof(decimal?)) return isMin ? NoSelMinNullableDecimal : NoSelMaxNullableDecimal;
+            return (isMin ? NoSelMinGeneric : NoSelMaxGeneric).MakeGenericMethod(valueType);
+        }
+
+        private bool TryEmitFirstNoPredicate(MethodCallExpression node, bool throwIfEmpty)
+        {
+            var sourceExpr = node.Arguments[0];
+            var itemType = GetLinqItemType(node);
+            var sourceType = sourceExpr.Type;
+            if (sourceType.IsValueType) return false;
+
+            if (sourceType == itemType.MakeArrayType())
+            {
+                if (!Emit(sourceExpr)) return false;
+                var arrLocal = _il.DeclareLocal(sourceType);
+                _il.Emit(OpCodes.Stloc, arrLocal);
+
+                var notNullLabel = _il.DefineLabel();
+                _il.Emit(OpCodes.Ldloc, arrLocal);
+                _il.Emit(OpCodes.Brtrue_S, notNullLabel);
+                _il.Emit(OpCodes.Call, ThrowSourceNull);
+                _il.MarkLabel(notNullLabel);
+
+                var hasElem = _il.DefineLabel();
+                _il.Emit(OpCodes.Ldloc, arrLocal);
+                _il.Emit(OpCodes.Ldlen);
+                _il.Emit(OpCodes.Conv_I4);
+                _il.Emit(OpCodes.Brtrue_S, hasElem);
+
+                if (throwIfEmpty)
+                {
+                    _il.Emit(OpCodes.Call, ThrowNoElements);
+                    _il.MarkLabel(hasElem);
+                    _il.Emit(OpCodes.Ldloc, arrLocal);
+                    _il.Emit(OpCodes.Ldc_I4_0);
+                    EmitLoadElement(itemType);
+                    return true;
+                }
+
+                var done = _il.DefineLabel();
+                EmitDefault(itemType);
+                _il.Emit(OpCodes.Br_S, done);
+                _il.MarkLabel(hasElem);
+                _il.Emit(OpCodes.Ldloc, arrLocal);
+                _il.Emit(OpCodes.Ldc_I4_0);
+                EmitLoadElement(itemType);
+                _il.MarkLabel(done);
+                return true;
+            }
+
+            if (!Emit(sourceExpr)) return false;
+            var srcLocal = _il.DeclareLocal(sourceType);
+            _il.Emit(OpCodes.Stloc, srcLocal);
+
+            var notNull = _il.DefineLabel();
+            _il.Emit(OpCodes.Ldloc, srcLocal);
+            _il.Emit(OpCodes.Brtrue_S, notNull);
+            _il.Emit(OpCodes.Call, ThrowSourceNull);
+            _il.MarkLabel(notNull);
+
+            var listType = typeof(List<>).MakeGenericType(itemType);
+            var arrayType = itemType.MakeArrayType();
+            var canBeArray = sourceType.IsAssignableFrom(arrayType);
+            var resLocal = _il.DeclareLocal(itemType);
+            var slowPath = _il.DefineLabel();
+            var checkArray = canBeArray ? _il.DefineLabel() : slowPath;
+            var emptyLabel = _il.DefineLabel();
+            var endLabel = _il.DefineLabel();
+
+            _il.Emit(OpCodes.Ldloc, srcLocal);
+            _il.Emit(OpCodes.Callvirt, ObjectGetType);
+            _il.Emit(OpCodes.Ldtoken, listType);
+            _il.Emit(OpCodes.Call, TypeFromHandle);
+            _il.Emit(OpCodes.Bne_Un, checkArray);
+
+            var listLocal = _il.DeclareLocal(listType);
+            _il.Emit(OpCodes.Ldloc, srcLocal);
+            if (sourceType != listType) _il.Emit(OpCodes.Castclass, listType);
+            _il.Emit(OpCodes.Stloc, listLocal);
+            _il.Emit(OpCodes.Ldloc, listLocal);
+            _il.Emit(OpCodes.Callvirt, listType.GetProperty("Count")!.GetGetMethod()!);
+            _il.Emit(OpCodes.Brfalse, emptyLabel);
+            _il.Emit(OpCodes.Ldloc, listLocal);
+            _il.Emit(OpCodes.Ldc_I4_0);
+            _il.Emit(OpCodes.Callvirt, listType.GetProperty("Item")!.GetGetMethod()!);
+            _il.Emit(OpCodes.Stloc, resLocal);
+            _il.Emit(OpCodes.Br, endLabel);
+
+            if (canBeArray)
+            {
+                _il.MarkLabel(checkArray);
+                _il.Emit(OpCodes.Ldloc, srcLocal);
+                _il.Emit(OpCodes.Callvirt, ObjectGetType);
+                _il.Emit(OpCodes.Ldtoken, arrayType);
+                _il.Emit(OpCodes.Call, TypeFromHandle);
+                _il.Emit(OpCodes.Bne_Un, slowPath);
+
+                var runtimeArrLocal = _il.DeclareLocal(arrayType);
+                _il.Emit(OpCodes.Ldloc, srcLocal);
+                _il.Emit(OpCodes.Castclass, arrayType);
+                _il.Emit(OpCodes.Stloc, runtimeArrLocal);
+                _il.Emit(OpCodes.Ldloc, runtimeArrLocal);
+                _il.Emit(OpCodes.Ldlen);
+                _il.Emit(OpCodes.Conv_I4);
+                _il.Emit(OpCodes.Brfalse, emptyLabel);
+                _il.Emit(OpCodes.Ldloc, runtimeArrLocal);
+                _il.Emit(OpCodes.Ldc_I4_0);
+                EmitLoadElement(itemType);
+                _il.Emit(OpCodes.Stloc, resLocal);
+                _il.Emit(OpCodes.Br, endLabel);
+            }
+
+            _il.MarkLabel(emptyLabel);
+            if (throwIfEmpty)
+            {
+                _il.Emit(OpCodes.Call, ThrowNoElements);
+            }
+            else
+            {
+                EmitDefault(itemType);
+                _il.Emit(OpCodes.Stloc, resLocal);
+            }
+            _il.Emit(OpCodes.Br, endLabel);
+
+            _il.MarkLabel(slowPath);
+            _il.Emit(OpCodes.Ldloc, srcLocal);
+            _il.Emit(OpCodes.Call, (throwIfEmpty ? NoPredFirst : NoPredFirstOrDefault).MakeGenericMethod(itemType));
+            _il.Emit(OpCodes.Stloc, resLocal);
+
+            _il.MarkLabel(endLabel);
+            _il.Emit(OpCodes.Ldloc, resLocal);
+            return true;
+        }
+
+        private readonly struct MinMaxState
+        {
+            public readonly bool IsMin;
+            public readonly Type ValueType;
+            public readonly Type BestType;
+            public readonly bool IsDirect;
+            public readonly bool ThrowOnEmpty;
+            public readonly LocalBuilder HasValueLocal;
+            public readonly LocalBuilder BestLocal;
+            public readonly LocalBuilder? ComparerLocal;
+
+            public MinMaxState(bool isMin, Type valueType, Type bestType, bool isDirect, bool throwOnEmpty,
+                LocalBuilder hasValueLocal, LocalBuilder bestLocal, LocalBuilder? comparerLocal)
+            {
+                IsMin = isMin;
+                ValueType = valueType;
+                BestType = bestType;
+                IsDirect = isDirect;
+                ThrowOnEmpty = throwOnEmpty;
+                HasValueLocal = hasValueLocal;
+                BestLocal = bestLocal;
+                ComparerLocal = comparerLocal;
+            }
+        }
+
+        private MinMaxState InitMinMaxState(bool isMin, Type valueType, LocalBuilder resLocal)
+        {
+            var isDirect = IsDirectMinMaxType(valueType);
+            var underlying = Nullable.GetUnderlyingType(valueType);
+            var bestType = isDirect && underlying != null ? underlying : valueType;
+            var throwOnEmpty = valueType.IsValueType && underlying == null;
+            var hasValueLocal = _il.DeclareLocal(typeof(bool));
+            _il.Emit(OpCodes.Ldc_I4_0);
+            _il.Emit(OpCodes.Stloc, hasValueLocal);
+
+            var bestLocal = bestType == valueType ? resLocal : _il.DeclareLocal(bestType);
+            LocalBuilder? comparerLocal = null;
+            if (!isDirect)
+            {
+                var comparerType = typeof(Comparer<>).MakeGenericType(valueType);
+                comparerLocal = _il.DeclareLocal(comparerType);
+                _il.Emit(OpCodes.Call, comparerType.GetProperty("Default")!.GetGetMethod()!);
+                _il.Emit(OpCodes.Stloc, comparerLocal);
+            }
+
+            return new MinMaxState(isMin, valueType, bestType, isDirect, throwOnEmpty, hasValueLocal, bestLocal, comparerLocal);
+        }
+
+        private bool EmitMinMaxStep(Expression? selectorBody, LocalBuilder itemLocal, in MinMaxState state, Label nextLabel)
+        {
+            if (selectorBody == null)
+            {
+                _il.Emit(OpCodes.Ldloc, itemLocal);
+            }
+            else
+            {
+                if (!Emit(selectorBody)) return false;
+            }
+
+            var valLocal = _il.DeclareLocal(state.ValueType);
+            _il.Emit(OpCodes.Stloc, valLocal);
+
+            LocalBuilder candLocal;
+            var underlying = Nullable.GetUnderlyingType(state.ValueType);
+            if (underlying != null)
+            {
+                _il.Emit(OpCodes.Ldloca, valLocal);
+                _il.Emit(OpCodes.Call, state.ValueType.GetProperty("HasValue")!.GetGetMethod()!);
+                _il.Emit(OpCodes.Brfalse, nextLabel);
+                if (state.IsDirect)
+                {
+                    candLocal = _il.DeclareLocal(underlying);
+                    _il.Emit(OpCodes.Ldloca, valLocal);
+                    _il.Emit(OpCodes.Call, state.ValueType.GetMethod("GetValueOrDefault", Type.EmptyTypes)!);
+                    _il.Emit(OpCodes.Stloc, candLocal);
+                }
+                else
+                {
+                    candLocal = valLocal;
+                }
+            }
+            else if (!state.ValueType.IsValueType)
+            {
+                _il.Emit(OpCodes.Ldloc, valLocal);
+                _il.Emit(OpCodes.Brfalse, nextLabel);
+                candLocal = valLocal;
+            }
+            else
+            {
+                candLocal = valLocal;
+            }
+
+            var compareLabel = _il.DefineLabel();
+            _il.Emit(OpCodes.Ldloc, state.HasValueLocal);
+            _il.Emit(OpCodes.Brtrue, compareLabel);
+
+            _il.Emit(OpCodes.Ldloc, candLocal);
+            _il.Emit(OpCodes.Stloc, state.BestLocal);
+            _il.Emit(OpCodes.Ldc_I4_1);
+            _il.Emit(OpCodes.Stloc, state.HasValueLocal);
+            _il.Emit(OpCodes.Br, nextLabel);
+
+            _il.MarkLabel(compareLabel);
+            if (!state.IsDirect)
+            {
+                var comparerType = state.ComparerLocal!.LocalType;
+                _il.Emit(OpCodes.Ldloc, state.ComparerLocal);
+                _il.Emit(OpCodes.Ldloc, candLocal);
+                _il.Emit(OpCodes.Ldloc, state.BestLocal);
+                _il.Emit(OpCodes.Callvirt, comparerType.GetMethod("Compare", new[] { state.ValueType, state.ValueType })!);
+                _il.Emit(OpCodes.Ldc_I4_0);
+                _il.Emit(state.IsMin ? OpCodes.Bge : OpCodes.Ble, nextLabel);
+                _il.Emit(OpCodes.Ldloc, candLocal);
+                _il.Emit(OpCodes.Stloc, state.BestLocal);
+            }
+            else if (state.BestType == typeof(decimal))
+            {
+                _il.Emit(OpCodes.Ldloc, candLocal);
+                _il.Emit(OpCodes.Ldloc, state.BestLocal);
+                _il.Emit(OpCodes.Call, state.IsMin ? DecimalLessThan : DecimalGreaterThan);
+                _il.Emit(OpCodes.Brfalse, nextLabel);
+                _il.Emit(OpCodes.Ldloc, candLocal);
+                _il.Emit(OpCodes.Stloc, state.BestLocal);
+            }
+            else if (state.BestType == typeof(float) || state.BestType == typeof(double))
+            {
+                var updateLabel = _il.DefineLabel();
+                if (state.IsMin)
+                {
+                    _il.Emit(OpCodes.Ldloc, candLocal);
+                    _il.Emit(OpCodes.Ldloc, state.BestLocal);
+                    _il.Emit(OpCodes.Blt, updateLabel);
+                    _il.Emit(OpCodes.Ldloc, candLocal);
+                    _il.Emit(OpCodes.Ldloc, candLocal);
+                    _il.Emit(OpCodes.Beq, nextLabel);
+                }
+                else
+                {
+                    _il.Emit(OpCodes.Ldloc, candLocal);
+                    _il.Emit(OpCodes.Ldloc, state.BestLocal);
+                    _il.Emit(OpCodes.Bgt, updateLabel);
+                    _il.Emit(OpCodes.Ldloc, state.BestLocal);
+                    _il.Emit(OpCodes.Ldloc, state.BestLocal);
+                    _il.Emit(OpCodes.Beq, nextLabel);
+                }
+
+                _il.MarkLabel(updateLabel);
+                _il.Emit(OpCodes.Ldloc, candLocal);
+                _il.Emit(OpCodes.Stloc, state.BestLocal);
+            }
+            else
+            {
+                var isUnsigned = IsUnsigned(state.BestType);
+                _il.Emit(OpCodes.Ldloc, candLocal);
+                _il.Emit(OpCodes.Ldloc, state.BestLocal);
+                _il.Emit(state.IsMin ? (isUnsigned ? OpCodes.Bge_Un : OpCodes.Bge) : (isUnsigned ? OpCodes.Ble_Un : OpCodes.Ble), nextLabel);
+                _il.Emit(OpCodes.Ldloc, candLocal);
+                _il.Emit(OpCodes.Stloc, state.BestLocal);
+            }
+
+            return true;
+        }
+
+        private void EmitMinMaxFinalize(in MinMaxState state, LocalBuilder resLocal, Label endLabel)
+        {
+            if (state.ThrowOnEmpty)
+            {
+                _il.Emit(OpCodes.Ldloc, state.HasValueLocal);
+                _il.Emit(OpCodes.Brtrue, endLabel);
+                _il.Emit(OpCodes.Call, ThrowNoElements);
+                _il.Emit(OpCodes.Br, endLabel);
+                return;
+            }
+
+            if (state.IsDirect && Nullable.GetUnderlyingType(state.ValueType) is { } underlying)
+            {
+                var emptyNull = _il.DefineLabel();
+                _il.Emit(OpCodes.Ldloc, state.HasValueLocal);
+                _il.Emit(OpCodes.Brfalse, emptyNull);
+                _il.Emit(OpCodes.Ldloc, state.BestLocal);
+                _il.Emit(OpCodes.Newobj, state.ValueType.GetConstructor(new[] { underlying })!);
+                _il.Emit(OpCodes.Stloc, resLocal);
+                _il.Emit(OpCodes.Br, endLabel);
+                _il.MarkLabel(emptyNull);
+                EmitDefault(state.ValueType);
+                _il.Emit(OpCodes.Stloc, resLocal);
+                _il.Emit(OpCodes.Br, endLabel);
+                return;
+            }
+
+            _il.Emit(OpCodes.Ldloc, state.HasValueLocal);
+            _il.Emit(OpCodes.Brtrue, endLabel);
+            EmitDefault(state.ValueType);
+            _il.Emit(OpCodes.Stloc, resLocal);
+            _il.Emit(OpCodes.Br, endLabel);
+        }
+
         private bool TryEmitLinqLoop(MethodCallExpression node)
         {
-            var name = node.Method.Name;
-            var isAny = name == "Any";
-            var isAll = name == "All";
-            var isSum = name == "Sum";
+            var kind = GetLinqLoopKind(node);
+            if (kind == LinqLoopKind.None) return false;
+            var hasLambda = node.Arguments.Count == 2;
+            if (!hasLambda && (kind == LinqLoopKind.First || kind == LinqLoopKind.FirstOrDefault))
+            {
+                return TryEmitFirstNoPredicate(node, throwIfEmpty: kind == LinqLoopKind.First);
+            }
+
+            var isMinMax = kind == LinqLoopKind.Min || kind == LinqLoopKind.Max;
             var sourceExpr = node.Arguments[0];
-            var predicate = (LambdaExpression)node.Arguments[1];
-            var resultType = isSum ? GetSumType(predicate.ReturnType)! : isAny || isAll ? typeof(bool) : typeof(int);
-            var itemParam = predicate.Parameters[0];
-            var itemType = node.Method.GetGenericArguments()[0];
+            var lambda = hasLambda ? (LambdaExpression)node.Arguments[1] : null;
+            var itemParam = lambda?.Parameters[0];
+            var itemType = GetLinqItemType(node);
             var sourceType = sourceExpr.Type;
+            if (sourceType.IsValueType) return false;
+            var resultType = kind == LinqLoopKind.Sum
+                ? GetSumType(lambda!.ReturnType)!
+                : kind == LinqLoopKind.Any || kind == LinqLoopKind.All
+                    ? typeof(bool)
+                    : kind == LinqLoopKind.Count
+                        ? typeof(int)
+                        : node.Type;
 
             // Sealed exact array T[]: single direct indexed loop, condition at top (ECMA-335 conformant stack height).
             if (sourceType == itemType.MakeArrayType())
@@ -808,6 +1314,7 @@ namespace BetterRulesEngine
                 var lenLocal = _il.DeclareLocal(typeof(int));
                 var itemLocal = _il.DeclareLocal(itemType);
                 var resultLocal = _il.DeclareLocal(resultType);
+                MinMaxState minMax = default;
 
                 _il.Emit(OpCodes.Ldc_I4_0);
                 _il.Emit(OpCodes.Stloc, idxLocal);
@@ -815,25 +1322,26 @@ namespace BetterRulesEngine
                 _il.Emit(OpCodes.Ldlen);
                 _il.Emit(OpCodes.Conv_I4);
                 _il.Emit(OpCodes.Stloc, lenLocal);
-                if (isAll) _il.Emit(OpCodes.Ldc_I4_1);
-                else EmitDefault(resultType);
-                _il.Emit(OpCodes.Stloc, resultLocal);
+                if (isMinMax) minMax = InitMinMaxState(kind == LinqLoopKind.Min, resultType, resultLocal);
+                else if (kind == LinqLoopKind.All) { _il.Emit(OpCodes.Ldc_I4_1); _il.Emit(OpCodes.Stloc, resultLocal); }
+                else if (kind != LinqLoopKind.First) { EmitDefault(resultType); _il.Emit(OpCodes.Stloc, resultLocal); }
 
                 var loopHead = _il.DefineLabel();
                 var loopNext = _il.DefineLabel();
+                var loopExhausted = _il.DefineLabel();
                 var done = _il.DefineLabel();
 
                 _il.MarkLabel(loopHead);
                 _il.Emit(OpCodes.Ldloc, idxLocal);
                 _il.Emit(OpCodes.Ldloc, lenLocal);
-                _il.Emit(OpCodes.Bge, done);
+                _il.Emit(OpCodes.Bge, loopExhausted);
 
                 _il.Emit(OpCodes.Ldloc, arrLocal);
                 _il.Emit(OpCodes.Ldloc, idxLocal);
                 EmitLoadElement(itemType);
                 _il.Emit(OpCodes.Stloc, itemLocal);
 
-                if (!EmitLoopBody(itemParam, itemLocal, predicate.Body, isAny, isAll, isSum, resultLocal, loopNext, done)) return false;
+                if (!EmitLoopBody(kind, itemParam, itemLocal, lambda?.Body, resultLocal, in minMax, loopNext, done)) return false;
 
                 _il.MarkLabel(loopNext);
                 _il.Emit(OpCodes.Ldloc, idxLocal);
@@ -842,15 +1350,19 @@ namespace BetterRulesEngine
                 _il.Emit(OpCodes.Stloc, idxLocal);
                 _il.Emit(OpCodes.Br, loopHead);
 
+                _il.MarkLabel(loopExhausted);
+                if (kind == LinqLoopKind.First) _il.Emit(OpCodes.Call, ThrowNoMatch);
+                else if (isMinMax) EmitMinMaxFinalize(in minMax, resultLocal, done);
+
                 _il.MarkLabel(done);
                 _il.Emit(OpCodes.Ldloc, resultLocal);
-                if (isSum) EmitFromSumType(predicate.ReturnType);
+                if (kind == LinqLoopKind.Sum) EmitFromSumType(lambda!.ReturnType);
                 return true;
             }
 
             // List<T> (and exact runtime T[] via Span<T>) fast path + lazy fallback for subclasses (e.g. Doubled : List<T>) or other IEnumerable<T>.
-            var freeOuter = FindFreeOuterLocalParams(predicate, _outerLocalParams);
-            if (freeOuter == null) return false;
+            var freeOuter = hasLambda ? FindFreeOuterLocalParams(lambda!, _outerLocalParams) : null;
+            if (hasLambda && freeOuter == null) return false;
 
             var listType = typeof(List<>).MakeGenericType(itemType);
             var arrayType = itemType.MakeArrayType();
@@ -867,9 +1379,11 @@ namespace BetterRulesEngine
             _il.MarkLabel(notNull);
 
             var slowPath = _il.DefineLabel();
+            var loopExhaustedLabel = _il.DefineLabel();
             var endLabel = _il.DefineLabel();
             var listItemLocal = _il.DeclareLocal(itemType);
             var resLocal = _il.DeclareLocal(resultType);
+            MinMaxState listMinMax = default;
 
             // Condition at loop head so forward entry and back-edge share the exact same evaluation stack height.
             var listHead = _il.DefineLabel();
@@ -914,9 +1428,9 @@ namespace BetterRulesEngine
                     _il.MarkLabel(spanReady);
                 }
 
-                if (isAll) _il.Emit(OpCodes.Ldc_I4_1);
-                else EmitDefault(resultType);
-                _il.Emit(OpCodes.Stloc, resLocal);
+                if (isMinMax) listMinMax = InitMinMaxState(kind == LinqLoopKind.Min, resultType, resLocal);
+                else if (kind == LinqLoopKind.All) { _il.Emit(OpCodes.Ldc_I4_1); _il.Emit(OpCodes.Stloc, resLocal); }
+                else if (kind != LinqLoopKind.First) { EmitDefault(resultType); _il.Emit(OpCodes.Stloc, resLocal); }
                 _il.Emit(OpCodes.Ldc_I4_0);
                 _il.Emit(OpCodes.Stloc, spanIndexLocal);
 
@@ -924,7 +1438,7 @@ namespace BetterRulesEngine
                 _il.Emit(OpCodes.Ldloc, spanIndexLocal);
                 _il.Emit(OpCodes.Ldloca, spanLocal);
                 _il.Emit(OpCodes.Call, spanType.GetProperty("Length")!.GetGetMethod()!);
-                _il.Emit(OpCodes.Bge, endLabel);
+                _il.Emit(OpCodes.Bge, loopExhaustedLabel);
 
                 _il.Emit(OpCodes.Ldloca, spanLocal);
                 _il.Emit(OpCodes.Ldloc, spanIndexLocal);
@@ -933,7 +1447,7 @@ namespace BetterRulesEngine
                 _il.Emit(OpCodes.Stloc, listItemLocal);
 
                 var listNext = _il.DefineLabel();
-                if (!EmitLoopBody(itemParam, listItemLocal, predicate.Body, isAny, isAll, isSum, resLocal, listNext, endLabel)) return false;
+                if (!EmitLoopBody(kind, itemParam, listItemLocal, lambda?.Body, resLocal, in listMinMax, listNext, endLabel)) return false;
 
                 _il.MarkLabel(listNext);
                 _il.Emit(OpCodes.Ldloc, spanIndexLocal);
@@ -949,9 +1463,9 @@ namespace BetterRulesEngine
                 _il.Emit(OpCodes.Call, TypeFromHandle);
                 _il.Emit(OpCodes.Bne_Un, slowPath);
 
-                if (isAll) _il.Emit(OpCodes.Ldc_I4_1);
-                else EmitDefault(resultType);
-                _il.Emit(OpCodes.Stloc, resLocal);
+                if (isMinMax) listMinMax = InitMinMaxState(kind == LinqLoopKind.Min, resultType, resLocal);
+                else if (kind == LinqLoopKind.All) { _il.Emit(OpCodes.Ldc_I4_1); _il.Emit(OpCodes.Stloc, resLocal); }
+                else if (kind != LinqLoopKind.First) { EmitDefault(resultType); _il.Emit(OpCodes.Stloc, resLocal); }
 
                 _il.Emit(OpCodes.Ldloc, srcLocal);
                 if (sourceType != listType) _il.Emit(OpCodes.Castclass, listType);
@@ -964,50 +1478,99 @@ namespace BetterRulesEngine
                 _il.MarkLabel(listHead);
                 _il.Emit(OpCodes.Ldloca, enumLocal);
                 _il.Emit(OpCodes.Call, enumType.GetMethod("MoveNext", Type.EmptyTypes)!);
-                _il.Emit(OpCodes.Brfalse, endLabel);
+                _il.Emit(OpCodes.Brfalse, loopExhaustedLabel);
 
                 _il.Emit(OpCodes.Ldloca, enumLocal);
                 _il.Emit(OpCodes.Call, enumType.GetProperty("Current")!.GetGetMethod()!);
                 _il.Emit(OpCodes.Stloc, listItemLocal);
 
-                if (!EmitLoopBody(itemParam, listItemLocal, predicate.Body, isAny, isAll, isSum, resLocal, listHead, endLabel)) return false;
+                if (!EmitLoopBody(kind, itemParam, listItemLocal, lambda?.Body, resLocal, in listMinMax, listHead, endLabel)) return false;
             }
 
             _il.Emit(OpCodes.Br, listHead);
 
-            // Cold slow path: reads LazyFallback from closure slot populated by PreScan.
-            _il.MarkLabel(slowPath);
-            if (freeOuter.Count == 0)
+            _il.MarkLabel(loopExhaustedLabel);
+            if (kind == LinqLoopKind.First)
             {
-                var runMethod = (isSum
-                    ? GetFallbackSumMethod(predicate.ReturnType, hasOuter: false)
-                    : (isAny ? FallbackAny : isAll ? FallbackAll : FallbackCount)).MakeGenericMethod(itemType);
+                _il.Emit(OpCodes.Call, ThrowNoMatch);
+                _il.Emit(OpCodes.Br, endLabel);
+            }
+            else if (isMinMax)
+            {
+                EmitMinMaxFinalize(in listMinMax, resLocal, endLabel);
+            }
+            else
+            {
+                _il.Emit(OpCodes.Br, endLabel);
+            }
+
+            // Cold slow path: 1-arg Min/Max calls FrameLinq directly; 2-arg reads LazyFallback from closure slot populated by PreScan.
+            _il.MarkLabel(slowPath);
+            if (!hasLambda)
+            {
+                _il.Emit(OpCodes.Ldloc, srcLocal);
+                _il.Emit(OpCodes.Call, GetNoSelectorMinMaxMethod(resultType, kind == LinqLoopKind.Min));
+                _il.Emit(OpCodes.Stloc, resLocal);
+            }
+            else if (freeOuter!.Count == 0)
+            {
+                MethodInfo runMethod;
+                if (kind == LinqLoopKind.Sum) runMethod = GetFallbackSumMethod(lambda!.ReturnType, hasOuter: false).MakeGenericMethod(itemType);
+                else if (isMinMax) runMethod = GetFallbackMinMaxMethod(resultType, kind == LinqLoopKind.Min, hasOuter: false, itemType, null);
+                else
+                {
+                    var def = kind switch
+                    {
+                        LinqLoopKind.Any => FallbackAny,
+                        LinqLoopKind.All => FallbackAll,
+                        LinqLoopKind.Count => FallbackCount,
+                        LinqLoopKind.First => FallbackFirst,
+                        LinqLoopKind.FirstOrDefault => FallbackFirstOrDefault,
+                        _ => throw new NotSupportedException(),
+                    };
+                    runMethod = def.MakeGenericMethod(itemType);
+                }
+
                 if (!EmitIndexedClosureSlot(typeof(FrameLinq.LazyFallback))) return false;
                 _il.Emit(OpCodes.Ldloc, srcLocal);
                 EmitFallbackFrame();
                 _il.Emit(OpCodes.Callvirt, runMethod);
-                if (isSum) EmitToSumType(predicate.ReturnType);
+                if (kind == LinqLoopKind.Sum) EmitToSumType(lambda!.ReturnType);
                 _il.Emit(OpCodes.Stloc, resLocal);
             }
             else
             {
                 var outerParam = freeOuter[0];
                 if (!_locals.TryGetValue(outerParam, out var outerLocal)) return false;
-                var runMethod = (isSum
-                    ? GetFallbackSumMethod(predicate.ReturnType, hasOuter: true)
-                    : (isAny ? FallbackAnyOuter : isAll ? FallbackAllOuter : FallbackCountOuter)).MakeGenericMethod(outerParam.Type, itemType);
+                MethodInfo runMethod;
+                if (kind == LinqLoopKind.Sum) runMethod = GetFallbackSumMethod(lambda!.ReturnType, hasOuter: true).MakeGenericMethod(outerParam.Type, itemType);
+                else if (isMinMax) runMethod = GetFallbackMinMaxMethod(resultType, kind == LinqLoopKind.Min, hasOuter: true, itemType, outerParam.Type);
+                else
+                {
+                    var def = kind switch
+                    {
+                        LinqLoopKind.Any => FallbackAnyOuter,
+                        LinqLoopKind.All => FallbackAllOuter,
+                        LinqLoopKind.Count => FallbackCountOuter,
+                        LinqLoopKind.First => FallbackFirstOuter,
+                        LinqLoopKind.FirstOrDefault => FallbackFirstOrDefaultOuter,
+                        _ => throw new NotSupportedException(),
+                    };
+                    runMethod = def.MakeGenericMethod(outerParam.Type, itemType);
+                }
+
                 if (!EmitIndexedClosureSlot(typeof(FrameLinq.LazyFallback))) return false;
                 _il.Emit(OpCodes.Ldloc, srcLocal);
                 EmitFallbackFrame();
                 _il.Emit(OpCodes.Ldloc, outerLocal);
                 _il.Emit(OpCodes.Callvirt, runMethod);
-                if (isSum) EmitToSumType(predicate.ReturnType);
+                if (kind == LinqLoopKind.Sum) EmitToSumType(lambda!.ReturnType);
                 _il.Emit(OpCodes.Stloc, resLocal);
             }
 
             _il.MarkLabel(endLabel);
             _il.Emit(OpCodes.Ldloc, resLocal);
-            if (isSum) EmitFromSumType(predicate.ReturnType);
+            if (kind == LinqLoopKind.Sum) EmitFromSumType(lambda!.ReturnType);
             return true;
         }
 
@@ -1052,16 +1615,20 @@ namespace BetterRulesEngine
         }
 
         private bool EmitLoopBody(
-            ParameterExpression itemParam,
+            LinqLoopKind kind,
+            ParameterExpression? itemParam,
             LocalBuilder itemLocal,
-            Expression predicateBody,
-            bool isAny,
-            bool isAll,
-            bool isSum,
+            Expression? bodyExpr,
             LocalBuilder resultLocal,
+            in MinMaxState minMax,
             Label nextLabel,
             Label doneLabel)
         {
+            if (itemParam == null)
+            {
+                return EmitMinMaxStep(null, itemLocal, in minMax, nextLabel);
+            }
+
             var hadPrevious = _locals.TryGetValue(itemParam, out var previousLocal);
             _locals[itemParam] = itemLocal;
             List<(ParameterExpression Param, bool HadPrev, LocalBuilder? Prev)>? savedLoopLocals = null;
@@ -1069,39 +1636,47 @@ namespace BetterRulesEngine
             {
                 // Unpack loop-only non-nullable value-type slots and fresh copies of any mutable value-type
                 // slots or outer variables used directly in this predicate, once per invocation.
-                savedLoopLocals = PrepareLoopBodyLocals(predicateBody);
+                savedLoopLocals = PrepareLoopBodyLocals(bodyExpr!);
 
                 _outerLocalParams.Add(itemParam);
                 try
                 {
-                    if (isAny)
+                    switch (kind)
                     {
-                        if (!EmitBranchIfFalse(predicateBody, nextLabel)) return false;
-                        _il.Emit(OpCodes.Ldc_I4_1);
-                        _il.Emit(OpCodes.Stloc, resultLocal);
-                        _il.Emit(OpCodes.Br, doneLabel);
+                        case LinqLoopKind.Any:
+                            if (!EmitBranchIfFalse(bodyExpr!, nextLabel)) return false;
+                            _il.Emit(OpCodes.Ldc_I4_1);
+                            _il.Emit(OpCodes.Stloc, resultLocal);
+                            _il.Emit(OpCodes.Br, doneLabel);
+                            return true;
+                        case LinqLoopKind.All:
+                            if (!EmitBranchIfTrue(bodyExpr!, nextLabel)) return false;
+                            _il.Emit(OpCodes.Ldc_I4_0);
+                            _il.Emit(OpCodes.Stloc, resultLocal);
+                            _il.Emit(OpCodes.Br, doneLabel);
+                            return true;
+                        case LinqLoopKind.Sum:
+                            return EmitAddToSum(bodyExpr!, resultLocal, nextLabel);
+                        case LinqLoopKind.Count:
+                            if (!EmitBranchIfFalse(bodyExpr!, nextLabel)) return false;
+                            _il.Emit(OpCodes.Ldloc, resultLocal);
+                            _il.Emit(OpCodes.Ldc_I4_1);
+                            _il.Emit(OpCodes.Add);
+                            _il.Emit(OpCodes.Stloc, resultLocal);
+                            return true;
+                        case LinqLoopKind.First:
+                        case LinqLoopKind.FirstOrDefault:
+                            if (!EmitBranchIfFalse(bodyExpr!, nextLabel)) return false;
+                            _il.Emit(OpCodes.Ldloc, itemLocal);
+                            _il.Emit(OpCodes.Stloc, resultLocal);
+                            _il.Emit(OpCodes.Br, doneLabel);
+                            return true;
+                        case LinqLoopKind.Min:
+                        case LinqLoopKind.Max:
+                            return EmitMinMaxStep(bodyExpr, itemLocal, in minMax, nextLabel);
+                        default:
+                            return false;
                     }
-                    else if (isAll)
-                    {
-                        if (!EmitBranchIfTrue(predicateBody, nextLabel)) return false;
-                        _il.Emit(OpCodes.Ldc_I4_0);
-                        _il.Emit(OpCodes.Stloc, resultLocal);
-                        _il.Emit(OpCodes.Br, doneLabel);
-                    }
-                    else if (isSum)
-                    {
-                        if (!EmitAddToSum(predicateBody, resultLocal, nextLabel)) return false;
-                    }
-                    else
-                    {
-                        if (!EmitBranchIfFalse(predicateBody, nextLabel)) return false;
-                        _il.Emit(OpCodes.Ldloc, resultLocal);
-                        _il.Emit(OpCodes.Ldc_I4_1);
-                        _il.Emit(OpCodes.Add);
-                        _il.Emit(OpCodes.Stloc, resultLocal);
-                    }
-
-                    return true;
                 }
                 finally
                 {
@@ -1505,13 +2080,16 @@ namespace BetterRulesEngine
                 return true;
             }
 
-            var leftType = node.Left.Type;
+            if (!Emit(node.Left) || !Emit(node.Right)) return false;
+            return EmitBinaryOpcode(node.NodeType, node.Left.Type, node.Type);
+        }
+
+        private bool EmitBinaryOpcode(ExpressionType kind, Type leftType, Type resultType)
+        {
             var isFloat = leftType == typeof(float) || leftType == typeof(double);
             var isUnsigned = IsUnsigned(leftType);
 
-            if (!Emit(node.Left) || !Emit(node.Right)) return false;
-
-            switch (node.NodeType)
+            switch (kind)
             {
                 case ExpressionType.Equal: _il.Emit(OpCodes.Ceq); return true;
                 case ExpressionType.NotEqual: _il.Emit(OpCodes.Ceq); _il.Emit(OpCodes.Ldc_I4_0); _il.Emit(OpCodes.Ceq); return true;
@@ -1521,35 +2099,35 @@ namespace BetterRulesEngine
                 case ExpressionType.GreaterThanOrEqual: _il.Emit(isUnsigned || isFloat ? OpCodes.Clt_Un : OpCodes.Clt); _il.Emit(OpCodes.Ldc_I4_0); _il.Emit(OpCodes.Ceq); return true;
                 case ExpressionType.Add:
                     _il.Emit(OpCodes.Add);
-                    EmitNarrowSubInt(node.Type, isChecked: false);
+                    EmitNarrowSubInt(resultType, isChecked: false);
                     return true;
                 case ExpressionType.AddChecked:
                     _il.Emit(isFloat ? OpCodes.Add : isUnsigned ? OpCodes.Add_Ovf_Un : OpCodes.Add_Ovf);
-                    EmitNarrowSubInt(node.Type, isChecked: true);
+                    EmitNarrowSubInt(resultType, isChecked: true);
                     return true;
                 case ExpressionType.Subtract:
                     _il.Emit(OpCodes.Sub);
-                    EmitNarrowSubInt(node.Type, isChecked: false);
+                    EmitNarrowSubInt(resultType, isChecked: false);
                     return true;
                 case ExpressionType.SubtractChecked:
                     _il.Emit(isFloat ? OpCodes.Sub : isUnsigned ? OpCodes.Sub_Ovf_Un : OpCodes.Sub_Ovf);
-                    EmitNarrowSubInt(node.Type, isChecked: true);
+                    EmitNarrowSubInt(resultType, isChecked: true);
                     return true;
                 case ExpressionType.Multiply:
                     _il.Emit(OpCodes.Mul);
-                    EmitNarrowSubInt(node.Type, isChecked: false);
+                    EmitNarrowSubInt(resultType, isChecked: false);
                     return true;
                 case ExpressionType.MultiplyChecked:
                     _il.Emit(isFloat ? OpCodes.Mul : isUnsigned ? OpCodes.Mul_Ovf_Un : OpCodes.Mul_Ovf);
-                    EmitNarrowSubInt(node.Type, isChecked: true);
+                    EmitNarrowSubInt(resultType, isChecked: true);
                     return true;
                 case ExpressionType.Divide:
                     _il.Emit(isUnsigned ? OpCodes.Div_Un : OpCodes.Div);
-                    EmitNarrowSubInt(node.Type, isChecked: false);
+                    EmitNarrowSubInt(resultType, isChecked: false);
                     return true;
                 case ExpressionType.Modulo:
                     _il.Emit(isUnsigned ? OpCodes.Rem_Un : OpCodes.Rem);
-                    EmitNarrowSubInt(node.Type, isChecked: false);
+                    EmitNarrowSubInt(resultType, isChecked: false);
                     return true;
                 case ExpressionType.And:
                     _il.Emit(OpCodes.And);
@@ -1563,7 +2141,7 @@ namespace BetterRulesEngine
                 case ExpressionType.LeftShift:
                     EmitShiftMask(leftType);
                     _il.Emit(OpCodes.Shl);
-                    EmitNarrowSubInt(node.Type, isChecked: false);
+                    EmitNarrowSubInt(resultType, isChecked: false);
                     return true;
                 case ExpressionType.RightShift:
                     EmitShiftMask(leftType);
@@ -1592,7 +2170,8 @@ namespace BetterRulesEngine
 
         private bool EmitLiftedBinary(BinaryExpression node)
         {
-            if (node.IsLiftedToNull || node.Type != typeof(bool)) return false;
+            if (node.IsLiftedToNull) return EmitLiftedToNullBinary(node);
+            if (node.Type != typeof(bool)) return false;
             var kind = node.NodeType;
             if (kind != ExpressionType.Equal && kind != ExpressionType.NotEqual &&
                 kind != ExpressionType.LessThan && kind != ExpressionType.LessThanOrEqual &&
@@ -1747,6 +2326,140 @@ namespace BetterRulesEngine
             }
         }
 
+        private bool EmitLiftedToNullBinary(BinaryExpression node)
+        {
+            var resultUnder = Nullable.GetUnderlyingType(node.Type);
+            if (resultUnder == null) return false;
+            var leftUnder = Nullable.GetUnderlyingType(node.Left.Type);
+            var rightUnder = Nullable.GetUnderlyingType(node.Right.Type);
+            if (leftUnder == null && rightUnder == null) return false;
+
+            if (node.Method != null)
+            {
+                var ps = node.Method.GetParameters();
+                if (ps.Length != 2 || ps[0].ParameterType.IsByRef || ps[1].ParameterType.IsByRef ||
+                    ps[0].ParameterType != (leftUnder ?? node.Left.Type) ||
+                    ps[1].ParameterType != (rightUnder ?? node.Right.Type) ||
+                    node.Method.ReturnType != resultUnder)
+                {
+                    return false;
+                }
+            }
+
+            // Three-valued logic for nullable bool & and | (e.g. false & null == false, true | null == true).
+            if (node.Method == null && resultUnder == typeof(bool) &&
+                (node.NodeType == ExpressionType.And || node.NodeType == ExpressionType.Or))
+            {
+                if (leftUnder != typeof(bool) || rightUnder != typeof(bool)) return false;
+                if (!Emit(node.Left)) return false;
+                var leftBool = _il.DeclareLocal(typeof(bool?));
+                _il.Emit(OpCodes.Stloc, leftBool);
+                if (!Emit(node.Right)) return false;
+                var rightBool = _il.DeclareLocal(typeof(bool?));
+                _il.Emit(OpCodes.Stloc, rightBool);
+
+                var hasVal = typeof(bool?).GetProperty("HasValue")!.GetGetMethod()!;
+                var getVal = typeof(bool?).GetMethod("GetValueOrDefault", Type.EmptyTypes)!;
+                var ctor = typeof(bool?).GetConstructor(new[] { typeof(bool) })!;
+                var leftIsNull = _il.DefineLabel();
+                var shortResult = _il.DefineLabel();
+                var retNull = _il.DefineLabel();
+                var done = _il.DefineLabel();
+                var isAnd = node.NodeType == ExpressionType.And;
+
+                _il.Emit(OpCodes.Ldloca, leftBool);
+                _il.Emit(OpCodes.Call, hasVal);
+                _il.Emit(OpCodes.Brfalse, leftIsNull);
+                _il.Emit(OpCodes.Ldloca, leftBool);
+                _il.Emit(OpCodes.Call, getVal);
+                _il.Emit(isAnd ? OpCodes.Brfalse : OpCodes.Brtrue, shortResult);
+                _il.Emit(OpCodes.Ldloc, rightBool);
+                _il.Emit(OpCodes.Br, done);
+
+                _il.MarkLabel(leftIsNull);
+                _il.Emit(OpCodes.Ldloca, rightBool);
+                _il.Emit(OpCodes.Call, hasVal);
+                _il.Emit(OpCodes.Brfalse, retNull);
+                _il.Emit(OpCodes.Ldloca, rightBool);
+                _il.Emit(OpCodes.Call, getVal);
+                _il.Emit(isAnd ? OpCodes.Brfalse : OpCodes.Brtrue, shortResult);
+
+                _il.MarkLabel(retNull);
+                EmitDefault(typeof(bool?));
+                _il.Emit(OpCodes.Br, done);
+
+                _il.MarkLabel(shortResult);
+                _il.Emit(isAnd ? OpCodes.Ldc_I4_0 : OpCodes.Ldc_I4_1);
+                _il.Emit(OpCodes.Newobj, ctor);
+
+                _il.MarkLabel(done);
+                return true;
+            }
+
+            // Always evaluate BOTH Left and Right before checking HasValue so side effects and exceptions match C#.
+            if (!Emit(node.Left)) return false;
+            var leftLocal = _il.DeclareLocal(node.Left.Type);
+            _il.Emit(OpCodes.Stloc, leftLocal);
+
+            if (!Emit(node.Right)) return false;
+            var rightLocal = _il.DeclareLocal(node.Right.Type);
+            _il.Emit(OpCodes.Stloc, rightLocal);
+
+            var nullLabel = _il.DefineLabel();
+            var endLabel = _il.DefineLabel();
+            if (leftUnder != null)
+            {
+                _il.Emit(OpCodes.Ldloca, leftLocal);
+                _il.Emit(OpCodes.Call, node.Left.Type.GetProperty("HasValue")!.GetGetMethod()!);
+                _il.Emit(OpCodes.Brfalse, nullLabel);
+            }
+
+            if (rightUnder != null)
+            {
+                _il.Emit(OpCodes.Ldloca, rightLocal);
+                _il.Emit(OpCodes.Call, node.Right.Type.GetProperty("HasValue")!.GetGetMethod()!);
+                _il.Emit(OpCodes.Brfalse, nullLabel);
+            }
+
+            if (leftUnder != null)
+            {
+                _il.Emit(OpCodes.Ldloca, leftLocal);
+                _il.Emit(OpCodes.Call, node.Left.Type.GetMethod("GetValueOrDefault", Type.EmptyTypes)!);
+            }
+            else
+            {
+                _il.Emit(OpCodes.Ldloc, leftLocal);
+            }
+
+            if (rightUnder != null)
+            {
+                _il.Emit(OpCodes.Ldloca, rightLocal);
+                _il.Emit(OpCodes.Call, node.Right.Type.GetMethod("GetValueOrDefault", Type.EmptyTypes)!);
+            }
+            else
+            {
+                _il.Emit(OpCodes.Ldloc, rightLocal);
+            }
+
+            if (node.Method != null)
+            {
+                _il.Emit(OpCodes.Call, node.Method);
+            }
+            else if (!EmitBinaryOpcode(node.NodeType, leftUnder ?? node.Left.Type, resultUnder))
+            {
+                return false;
+            }
+
+            _il.Emit(OpCodes.Newobj, node.Type.GetConstructor(new[] { resultUnder })!);
+            _il.Emit(OpCodes.Br, endLabel);
+
+            _il.MarkLabel(nullLabel);
+            EmitDefault(node.Type);
+
+            _il.MarkLabel(endLabel);
+            return true;
+        }
+
         private bool EmitUnary(UnaryExpression node)
         {
             if (node.NodeType == ExpressionType.Convert || node.NodeType == ExpressionType.ConvertChecked)
@@ -1754,7 +2467,7 @@ namespace BetterRulesEngine
                 return EmitConvert(node, node.NodeType == ExpressionType.ConvertChecked);
             }
 
-            if (node.IsLifted) return false;
+            if (node.IsLifted) return EmitLiftedUnary(node);
             switch (node.NodeType)
             {
                 case ExpressionType.Not:
@@ -1773,6 +2486,39 @@ namespace BetterRulesEngine
                     if (node.Method != null) _il.Emit(OpCodes.Call, node.Method);
                     else { _il.Emit(OpCodes.Neg); EmitNarrowSubInt(node.Type, isChecked: false); }
                     return true;
+                case ExpressionType.NegateChecked:
+                    if (node.Method != null)
+                    {
+                        if (!Emit(node.Operand)) return false;
+                        _il.Emit(OpCodes.Call, node.Method);
+                        return true;
+                    }
+
+                    if (node.Type == typeof(float) || node.Type == typeof(double))
+                    {
+                        if (!Emit(node.Operand)) return false;
+                        _il.Emit(OpCodes.Neg);
+                        return true;
+                    }
+
+                    if (node.Type == typeof(long))
+                    {
+                        _il.Emit(OpCodes.Ldc_I8, 0L);
+                        if (!Emit(node.Operand)) return false;
+                        _il.Emit(OpCodes.Sub_Ovf);
+                        return true;
+                    }
+
+                    if (node.Type == typeof(int) || node.Type == typeof(short) || node.Type == typeof(sbyte))
+                    {
+                        _il.Emit(OpCodes.Ldc_I4_0);
+                        if (!Emit(node.Operand)) return false;
+                        _il.Emit(OpCodes.Sub_Ovf);
+                        EmitNarrowSubInt(node.Type, isChecked: true);
+                        return true;
+                    }
+
+                    return false;
                 case ExpressionType.UnaryPlus:
                     if (!Emit(node.Operand)) return false;
                     if (node.Method != null) _il.Emit(OpCodes.Call, node.Method);
@@ -1793,6 +2539,114 @@ namespace BetterRulesEngine
             }
         }
 
+        private bool EmitLiftedUnary(UnaryExpression node)
+        {
+            var opUnder = Nullable.GetUnderlyingType(node.Operand.Type);
+            var resUnder = Nullable.GetUnderlyingType(node.Type);
+            if (opUnder == null || resUnder == null) return false;
+
+            if (node.Method != null)
+            {
+                var ps = node.Method.GetParameters();
+                if (ps.Length != 1 || ps[0].ParameterType.IsByRef ||
+                    ps[0].ParameterType != opUnder || node.Method.ReturnType != resUnder)
+                {
+                    return false;
+                }
+            }
+
+            if (node.NodeType != ExpressionType.Not && node.NodeType != ExpressionType.OnesComplement &&
+                node.NodeType != ExpressionType.Negate && node.NodeType != ExpressionType.NegateChecked &&
+                node.NodeType != ExpressionType.UnaryPlus)
+            {
+                return false;
+            }
+
+            if (!Emit(node.Operand)) return false;
+            var opLocal = _il.DeclareLocal(node.Operand.Type);
+            _il.Emit(OpCodes.Stloc, opLocal);
+
+            var nullLabel = _il.DefineLabel();
+            var endLabel = _il.DefineLabel();
+            _il.Emit(OpCodes.Ldloca, opLocal);
+            _il.Emit(OpCodes.Call, node.Operand.Type.GetProperty("HasValue")!.GetGetMethod()!);
+            _il.Emit(OpCodes.Brfalse, nullLabel);
+
+            var getVal = node.Operand.Type.GetMethod("GetValueOrDefault", Type.EmptyTypes)!;
+            if (node.Method != null)
+            {
+                _il.Emit(OpCodes.Ldloca, opLocal);
+                _il.Emit(OpCodes.Call, getVal);
+                _il.Emit(OpCodes.Call, node.Method);
+            }
+            else
+            {
+                switch (node.NodeType)
+                {
+                    case ExpressionType.Not:
+                        _il.Emit(OpCodes.Ldloca, opLocal);
+                        _il.Emit(OpCodes.Call, getVal);
+                        if (resUnder == typeof(bool)) { _il.Emit(OpCodes.Ldc_I4_0); _il.Emit(OpCodes.Ceq); }
+                        else { _il.Emit(OpCodes.Not); EmitNarrowSubInt(resUnder, isChecked: false); }
+                        break;
+                    case ExpressionType.OnesComplement:
+                        _il.Emit(OpCodes.Ldloca, opLocal);
+                        _il.Emit(OpCodes.Call, getVal);
+                        _il.Emit(OpCodes.Not);
+                        EmitNarrowSubInt(resUnder, isChecked: false);
+                        break;
+                    case ExpressionType.Negate:
+                        _il.Emit(OpCodes.Ldloca, opLocal);
+                        _il.Emit(OpCodes.Call, getVal);
+                        _il.Emit(OpCodes.Neg);
+                        EmitNarrowSubInt(resUnder, isChecked: false);
+                        break;
+                    case ExpressionType.NegateChecked:
+                        if (resUnder == typeof(float) || resUnder == typeof(double))
+                        {
+                            _il.Emit(OpCodes.Ldloca, opLocal);
+                            _il.Emit(OpCodes.Call, getVal);
+                            _il.Emit(OpCodes.Neg);
+                        }
+                        else if (resUnder == typeof(long))
+                        {
+                            _il.Emit(OpCodes.Ldc_I8, 0L);
+                            _il.Emit(OpCodes.Ldloca, opLocal);
+                            _il.Emit(OpCodes.Call, getVal);
+                            _il.Emit(OpCodes.Sub_Ovf);
+                        }
+                        else if (resUnder == typeof(int) || resUnder == typeof(short) || resUnder == typeof(sbyte))
+                        {
+                            _il.Emit(OpCodes.Ldc_I4_0);
+                            _il.Emit(OpCodes.Ldloca, opLocal);
+                            _il.Emit(OpCodes.Call, getVal);
+                            _il.Emit(OpCodes.Sub_Ovf);
+                            EmitNarrowSubInt(resUnder, isChecked: true);
+                        }
+                        else
+                        {
+                            return false;
+                        }
+                        break;
+                    case ExpressionType.UnaryPlus:
+                        _il.Emit(OpCodes.Ldloca, opLocal);
+                        _il.Emit(OpCodes.Call, getVal);
+                        break;
+                    default:
+                        return false;
+                }
+            }
+
+            _il.Emit(OpCodes.Newobj, node.Type.GetConstructor(new[] { resUnder })!);
+            _il.Emit(OpCodes.Br, endLabel);
+
+            _il.MarkLabel(nullLabel);
+            EmitDefault(node.Type);
+
+            _il.MarkLabel(endLabel);
+            return true;
+        }
+
         private bool EmitConvert(UnaryExpression node, bool isChecked)
         {
             var from = node.Operand.Type;
@@ -1802,14 +2656,55 @@ namespace BetterRulesEngine
 
             if (node.Method != null)
             {
+                var ps = node.Method.GetParameters();
+                if (ps.Length != 1 || ps[0].ParameterType.IsByRef) return false;
+                var paramType = ps[0].ParameterType;
+
                 if (node.IsLifted)
                 {
                     // Non-nullable -> Nullable<T> via user-defined conversion (e.g. int -> decimal? via Decimal.op_Implicit).
-                    if (fromUnder == null && toUnder != null && node.Method.ReturnType == toUnder)
+                    if (fromUnder == null && toUnder != null)
                     {
                         if (!Emit(node.Operand)) return false;
+                        if (from != paramType && !EmitPrimitiveConversion(from, paramType, isChecked)) return false;
                         _il.Emit(OpCodes.Call, node.Method);
+                        if (node.Method.ReturnType != toUnder && !EmitPrimitiveConversion(node.Method.ReturnType, toUnder, isChecked)) return false;
                         _il.Emit(OpCodes.Newobj, to.GetConstructor(new[] { toUnder })!);
+                        return true;
+                    }
+
+                    // Nullable<T1> -> Nullable<T2> via user-defined conversion (e.g. int? -> decimal?, double? -> decimal?, decimal? -> int?).
+                    if (fromUnder != null && toUnder != null)
+                    {
+                        if (!Emit(node.Operand)) return false;
+                        var fromLocal = _il.DeclareLocal(from);
+                        _il.Emit(OpCodes.Stloc, fromLocal);
+                        var nullLabel = _il.DefineLabel();
+                        var endLabel = _il.DefineLabel();
+                        _il.Emit(OpCodes.Ldloca, fromLocal);
+                        _il.Emit(OpCodes.Call, from.GetProperty("HasValue")!.GetGetMethod()!);
+                        _il.Emit(OpCodes.Brfalse, nullLabel);
+                        _il.Emit(OpCodes.Ldloca, fromLocal);
+                        _il.Emit(OpCodes.Call, from.GetMethod("GetValueOrDefault", Type.EmptyTypes)!);
+                        if (fromUnder != paramType && !EmitPrimitiveConversion(fromUnder, paramType, isChecked)) return false;
+                        _il.Emit(OpCodes.Call, node.Method);
+                        if (node.Method.ReturnType != toUnder && !EmitPrimitiveConversion(node.Method.ReturnType, toUnder, isChecked)) return false;
+                        _il.Emit(OpCodes.Newobj, to.GetConstructor(new[] { toUnder })!);
+                        _il.Emit(OpCodes.Br, endLabel);
+                        _il.MarkLabel(nullLabel);
+                        EmitDefault(to);
+                        _il.MarkLabel(endLabel);
+                        return true;
+                    }
+
+                    // Nullable<T1> -> non-nullable T2 via user-defined conversion (e.g. (decimal)nullableInt).
+                    if (fromUnder != null && toUnder == null)
+                    {
+                        if (!EmitAddress(node.Operand)) return false;
+                        _il.Emit(OpCodes.Call, from.GetProperty("Value")!.GetGetMethod()!);
+                        if (fromUnder != paramType && !EmitPrimitiveConversion(fromUnder, paramType, isChecked)) return false;
+                        _il.Emit(OpCodes.Call, node.Method);
+                        if (node.Method.ReturnType != to && !EmitPrimitiveConversion(node.Method.ReturnType, to, isChecked)) return false;
                         return true;
                     }
 
@@ -1817,7 +2712,9 @@ namespace BetterRulesEngine
                 }
 
                 if (!Emit(node.Operand)) return false;
+                if (from != paramType && !EmitPrimitiveConversion(from, paramType, isChecked)) return false;
                 _il.Emit(OpCodes.Call, node.Method);
+                if (node.Method.ReturnType != to && !EmitPrimitiveConversion(node.Method.ReturnType, to, isChecked)) return false;
                 return true;
             }
 
@@ -1840,7 +2737,27 @@ namespace BetterRulesEngine
 
             if (toUnder != null)
             {
-                if (fromUnder != null) return false;
+                if (fromUnder != null)
+                {
+                    if (!Emit(node.Operand)) return false;
+                    var fromLocal = _il.DeclareLocal(from);
+                    _il.Emit(OpCodes.Stloc, fromLocal);
+                    var nullLabel = _il.DefineLabel();
+                    var endLabel = _il.DefineLabel();
+                    _il.Emit(OpCodes.Ldloca, fromLocal);
+                    _il.Emit(OpCodes.Call, from.GetProperty("HasValue")!.GetGetMethod()!);
+                    _il.Emit(OpCodes.Brfalse, nullLabel);
+                    _il.Emit(OpCodes.Ldloca, fromLocal);
+                    _il.Emit(OpCodes.Call, from.GetMethod("GetValueOrDefault", Type.EmptyTypes)!);
+                    if (fromUnder != toUnder && !EmitPrimitiveConversion(fromUnder, toUnder, isChecked)) return false;
+                    _il.Emit(OpCodes.Newobj, to.GetConstructor(new[] { toUnder })!);
+                    _il.Emit(OpCodes.Br, endLabel);
+                    _il.MarkLabel(nullLabel);
+                    EmitDefault(to);
+                    _il.MarkLabel(endLabel);
+                    return true;
+                }
+
                 if (!Emit(node.Operand)) return false;
                 if (from != toUnder && !EmitPrimitiveConversion(from, toUnder, isChecked)) return false;
                 _il.Emit(OpCodes.Newobj, to.GetConstructor(new[] { toUnder })!);
@@ -2417,11 +3334,10 @@ namespace BetterRulesEngine
                         var call = (MethodCallExpression)node;
                         if (IsInlinableLinq(call))
                         {
-                            HasInlinableLoop = true;
                             var source = call.Arguments[0];
-                            var lambda = (LambdaExpression)call.Arguments[1];
-                            var itemParam = lambda.Parameters[0];
-                            var itemType = call.Method.GetGenericArguments()[0];
+                            if (source.Type.IsValueType) return false;
+                            HasInlinableLoop = true;
+                            var itemType = GetLinqItemType(call);
                             var isArray = source.Type == itemType.MakeArrayType();
 
                             if (_parameterize)
@@ -2433,37 +3349,43 @@ namespace BetterRulesEngine
 
                             if (!Visit(source)) return false;
 
-                            var boundOrdinals = _boundOrdinals ??= new Dictionary<ParameterExpression, int>();
-                            var outerParams = _outerLocalParams ??= new List<ParameterExpression>();
-                            var hadPrev = boundOrdinals.TryGetValue(itemParam, out var prevOrd);
-                            var ord = _nextOrdinal++;
-                            boundOrdinals[itemParam] = ord;
-                            outerParams.Add(itemParam);
-                            _loopDepth++;
-                            var ok = Visit(lambda.Body);
-                            _loopDepth--;
-                            outerParams.RemoveAt(outerParams.Count - 1);
-                            if (hadPrev) boundOrdinals[itemParam] = prevOrd;
-                            else boundOrdinals.Remove(itemParam);
-                            if (!ok) return false;
-
-                            if (!isArray)
+                            if (call.Arguments.Count == 2)
                             {
-                                var freeOuter = FindFreeOuterLocalParams(lambda, outerParams);
-                                if (freeOuter == null) return false;
-                                if (freeOuter.Count == 0)
+                                var lambda = (LambdaExpression)call.Arguments[1];
+                                var itemParam = lambda.Parameters[0];
+
+                                var boundOrdinals = _boundOrdinals ??= new Dictionary<ParameterExpression, int>();
+                                var outerParams = _outerLocalParams ??= new List<ParameterExpression>();
+                                var hadPrev = boundOrdinals.TryGetValue(itemParam, out var prevOrd);
+                                var ord = _nextOrdinal++;
+                                boundOrdinals[itemParam] = ord;
+                                outerParams.Add(itemParam);
+                                _loopDepth++;
+                                var ok = Visit(lambda.Body);
+                                _loopDepth--;
+                                outerParams.RemoveAt(outerParams.Count - 1);
+                                if (hadPrev) boundOrdinals[itemParam] = prevOrd;
+                                else boundOrdinals.Remove(itemParam);
+                                if (!ok) return false;
+
+                                if (!isArray)
                                 {
-                                    if (_parameterize) AddInt(-1);
-                                    Constants.Add(new FrameLinq.LazyFallback(lambda, _slots));
-                                    ConstantTypes?.Add(null);
-                                }
-                                else
-                                {
-                                    var outerParam = freeOuter[0];
-                                    if (!boundOrdinals.TryGetValue(outerParam, out var outerOrd)) return false;
-                                    if (_parameterize) AddInt(outerOrd);
-                                    Constants.Add(new FrameLinq.LazyFallback(lambda, _slots, outerParam));
-                                    ConstantTypes?.Add(null);
+                                    var freeOuter = FindFreeOuterLocalParams(lambda, outerParams);
+                                    if (freeOuter == null) return false;
+                                    if (freeOuter.Count == 0)
+                                    {
+                                        if (_parameterize) AddInt(-1);
+                                        Constants.Add(new FrameLinq.LazyFallback(lambda, _slots));
+                                        ConstantTypes?.Add(null);
+                                    }
+                                    else
+                                    {
+                                        var outerParam = freeOuter[0];
+                                        if (!boundOrdinals.TryGetValue(outerParam, out var outerOrd)) return false;
+                                        if (_parameterize) AddInt(outerOrd);
+                                        Constants.Add(new FrameLinq.LazyFallback(lambda, _slots, outerParam));
+                                        ConstantTypes?.Add(null);
+                                    }
                                 }
                             }
 
@@ -2510,12 +3432,20 @@ namespace BetterRulesEngine
                     case ExpressionType.OrElse:
                     {
                         var bin = (BinaryExpression)node;
-                        if (bin.Conversion != null || bin.IsLiftedToNull) return false;
+                        if (bin.Conversion != null) return false;
+                        if ((bin.NodeType == ExpressionType.AndAlso || bin.NodeType == ExpressionType.OrElse) &&
+                            (bin.Method != null || bin.IsLifted || bin.IsLiftedToNull))
+                        {
+                            return false;
+                        }
+
                         if (_parameterize)
                         {
                             AddInt((int)bin.NodeType);
-                            AddInt(bin.IsLifted ? 1 : 0);
+                            AddInt((bin.IsLifted ? 1 : 0) | (bin.IsLiftedToNull ? 2 : 0));
                             AddRef(bin.Type);
+                            AddRef(bin.Left.Type);
+                            AddRef(bin.Right.Type);
                             AddRef(bin.Method);
                         }
 
@@ -2524,6 +3454,7 @@ namespace BetterRulesEngine
                     case ExpressionType.Not:
                     case ExpressionType.OnesComplement:
                     case ExpressionType.Negate:
+                    case ExpressionType.NegateChecked:
                     case ExpressionType.UnaryPlus:
                     case ExpressionType.ArrayLength:
                     case ExpressionType.Convert:
@@ -2531,7 +3462,7 @@ namespace BetterRulesEngine
                     case ExpressionType.TypeAs:
                     {
                         var un = (UnaryExpression)node;
-                        if (un.IsLifted && un.NodeType != ExpressionType.Convert && un.NodeType != ExpressionType.ConvertChecked)
+                        if (un.IsLifted && un.NodeType == ExpressionType.ArrayLength || un.IsLifted && un.NodeType == ExpressionType.TypeAs)
                         {
                             return false;
                         }
@@ -2539,8 +3470,9 @@ namespace BetterRulesEngine
                         if (_parameterize)
                         {
                             AddInt((int)un.NodeType);
-                            AddInt(un.IsLifted ? 1 : 0);
+                            AddInt((un.IsLifted ? 1 : 0) | (un.IsLiftedToNull ? 2 : 0));
                             AddRef(un.Type);
+                            AddRef(un.Operand.Type);
                             AddRef(un.Method);
                         }
 
