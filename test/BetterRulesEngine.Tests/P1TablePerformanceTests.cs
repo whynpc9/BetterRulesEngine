@@ -711,4 +711,91 @@ public class P1TablePerformanceTests
             Assert.Equal(["MutateCond", "SeeMutated"], hits.Select(h => h.Row));
         }
     }
+
+    public sealed class CountingGetterInput
+    {
+        public int X { get; set; }
+        public int ValueReads { get; private set; }
+        public int Value => ++ValueReads;
+    }
+
+    [Fact]
+    public void Throwing_constant_output_in_unreachable_row_does_not_fail_plan_creation()
+    {
+        var table = new DecisionTable
+        {
+            HitPolicy = HitPolicy.First,
+            Inputs = ["x"],
+            Outputs = ["Out"],
+            Rows =
+            [
+                new("Safe", [">= 0"], ["42"]),
+                new("DivZeroConst", ["< 0"], ["1 / 0"]),
+                new("BadDateConst", ["< -10"], ["DateTime(0, 0, 0)"]),
+            ],
+        };
+        var engine = new RuleEngine([new Workflow { WorkflowName = "TC", DecisionTable = table }]);
+
+        // Row 1 matches -> must succeed without touching row 2/3's throwing constant outputs.
+        var ok = Assert.Single(engine.EvaluateTable("TC", ("x", 5)));
+        Assert.Equal(42, ok.Get<int>("Out"));
+
+        // When row 2 IS reached, throws AggregateException wrapping DivideByZeroException.
+        var err = Assert.Throws<AggregateException>(() => engine.EvaluateTable("TC", ("x", -1)));
+        var inner = Assert.IsAssignableFrom<RuleException>(Assert.Single(err.InnerExceptions));
+        Assert.IsType<DivideByZeroException>(inner.InnerException);
+    }
+
+    [Fact]
+    public void Collect_and_Unique_do_not_replay_earlier_matched_row_outputs_when_later_row_faults()
+    {
+        foreach (var policy in new[] { HitPolicy.Collect, HitPolicy.Unique })
+        {
+            foreach (var padRows in new[] { 0, 80 })
+            {
+                // Case A: row 1 matches with getter-counted output, later row has compile-broken output.
+                var compileRows = new List<DecisionRow>
+                {
+                    new("First", [">= 0"], ["input.Value"]),
+                };
+                for (var i = 0; i < padRows; i++) compileRows.Add(new DecisionRow($"Pad{i}", [$"{i + 100}"], ["0"]));
+                compileRows.Add(new DecisionRow("BadOut", [">= 0"], ["input.NoSuchProp"]));
+
+                var compileTable = new DecisionTable
+                {
+                    HitPolicy = policy,
+                    Inputs = ["input.X"],
+                    Outputs = ["Out"],
+                    Rows = compileRows,
+                };
+                var compileEngine = new RuleEngine([new Workflow { WorkflowName = "C", DecisionTable = compileTable }]);
+                var inputA = new CountingGetterInput { X = 0 };
+                var errA = Assert.Throws<AggregateException>(() => compileEngine.EvaluateTable("C", ("input", inputA)));
+                Assert.Single(errA.InnerExceptions);
+                Assert.Equal(1, inputA.ValueReads);
+
+                // Case B: row 1 matches with getter-counted output, later row throws DivideByZeroException at runtime.
+                var runtimeRows = new List<DecisionRow>
+                {
+                    new("First", [">= 0"], ["input.Value"]),
+                };
+                for (var i = 0; i < padRows; i++) runtimeRows.Add(new DecisionRow($"Pad{i}", [$"{i + 100}"], ["0"]));
+                runtimeRows.Add(new DecisionRow("RuntimeFault", [">= 0"], ["10 / input.X"]));
+
+                var runtimeTable = new DecisionTable
+                {
+                    HitPolicy = policy,
+                    Inputs = ["input.X"],
+                    Outputs = ["Out"],
+                    Rows = runtimeRows,
+                };
+                var runtimeEngine = new RuleEngine([new Workflow { WorkflowName = "R", DecisionTable = runtimeTable }]);
+                var inputB = new CountingGetterInput { X = 0 };
+                var errB = Assert.Throws<AggregateException>(() => runtimeEngine.EvaluateTable("R", ("input", inputB)));
+                var cellErr = Assert.IsAssignableFrom<RuleException>(Assert.Single(errB.InnerExceptions));
+                Assert.IsType<DivideByZeroException>(cellErr.InnerException);
+                Assert.Equal(1, inputB.ValueReads);
+            }
+        }
+    }
 }

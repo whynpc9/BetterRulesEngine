@@ -726,7 +726,15 @@ namespace BetterRulesEngine
         {
             expr = null;
             if (!IsDirectColumnOrSafeConvert(colSide, column, underlying)) return false;
-            if (!CellReader.TryEvaluateConstant(constSide, out var value)) return false;
+            object? value;
+            try
+            {
+                if (!CellReader.TryEvaluateConstant(constSide, out value)) return false;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
             if (value == null)
             {
                 expr = new CellExpr.Compare(op, null);
@@ -1114,6 +1122,8 @@ namespace BetterRulesEngine
             {
                 if (rowHasCompileFault[r])
                 {
+                    // Collect/Unique evaluate all rows; bail out upfront so compile faults run sequentially with no partial hits.
+                    if (table.HitPolicy != HitPolicy.First) return null;
                     verifiers[r] = RowVerifier.CompileFault;
                 }
                 else if (rowVerifierCells[r] is { Count: > 0 } list)
@@ -1213,14 +1223,10 @@ namespace BetterRulesEngine
                 {
                     if (!verifier.TryEvaluate(frame, out var passed, out var condErr))
                     {
-                        if (condErr == null)
-                        {
-                            if (errors == null) return Fallback(frame, cancellationToken);
-                            errors.Add(CompileFallbackError(r, frame, false, cancellationToken));
-                            continue;
-                        }
-
-                        (errors ??= new List<RuleError>()).Add(BuildRowError(r, frame, false, condErr));
+                        var err = condErr == null
+                            ? CompileFallbackError(r, frame, false, cancellationToken)
+                            : BuildRowError(r, frame, false, condErr);
+                        (errors ??= new List<RuleError>()).Add(err);
                         continue;
                     }
 
@@ -1229,14 +1235,10 @@ namespace BetterRulesEngine
 
                 if (!_outputs[r].TryEvaluate(frame, out var outValues, out var outErr))
                 {
-                    if (outErr == null)
-                    {
-                        if (errors == null) return Fallback(frame, cancellationToken);
-                        errors.Add(CompileFallbackError(r, frame, true, cancellationToken));
-                        continue;
-                    }
-
-                    (errors ??= new List<RuleError>()).Add(BuildRowError(r, frame, true, outErr));
+                    var err = outErr == null
+                        ? CompileFallbackError(r, frame, true, cancellationToken)
+                        : BuildRowError(r, frame, true, outErr);
+                    (errors ??= new List<RuleError>()).Add(err);
                     continue;
                 }
 
@@ -1374,14 +1376,10 @@ namespace BetterRulesEngine
                     {
                         if (!verifier.TryEvaluate(frame, out var passed, out var condErr))
                         {
-                            if (condErr == null)
-                            {
-                                if (errors == null) return Fallback(frame, cancellationToken);
-                                errors.Add(CompileFallbackError(r, frame, false, cancellationToken));
-                                continue;
-                            }
-
-                            (errors ??= new List<RuleError>()).Add(BuildRowError(r, frame, false, condErr));
+                            var err = condErr == null
+                                ? CompileFallbackError(r, frame, false, cancellationToken)
+                                : BuildRowError(r, frame, false, condErr);
+                            (errors ??= new List<RuleError>()).Add(err);
                             continue;
                         }
 
@@ -1390,14 +1388,10 @@ namespace BetterRulesEngine
 
                     if (!_outputs[r].TryEvaluate(frame, out var outValues, out var outErr))
                     {
-                        if (outErr == null)
-                        {
-                            if (errors == null) return Fallback(frame, cancellationToken);
-                            errors.Add(CompileFallbackError(r, frame, true, cancellationToken));
-                            continue;
-                        }
-
-                        (errors ??= new List<RuleError>()).Add(BuildRowError(r, frame, true, outErr));
+                        var err = outErr == null
+                            ? CompileFallbackError(r, frame, true, cancellationToken)
+                            : BuildRowError(r, frame, true, outErr);
+                        (errors ??= new List<RuleError>()).Add(err);
                         continue;
                     }
 
@@ -1501,14 +1495,10 @@ namespace BetterRulesEngine
                 {
                     if (!verifier.TryEvaluate(frame, out var passed, out var condErr))
                     {
-                        if (condErr == null)
-                        {
-                            if (errors == null) return Fallback(frame, cancellationToken);
-                            errors.Add(CompileFallbackError(r, frame, false, cancellationToken));
-                            continue;
-                        }
-
-                        (errors ??= new List<RuleError>()).Add(BuildRowError(r, frame, false, condErr));
+                        var err = condErr == null
+                            ? CompileFallbackError(r, frame, false, cancellationToken)
+                            : BuildRowError(r, frame, false, condErr);
+                        (errors ??= new List<RuleError>()).Add(err);
                         continue;
                     }
 
@@ -1517,14 +1507,10 @@ namespace BetterRulesEngine
 
                 if (!_outputs[r].TryEvaluate(frame, out var outValues, out var outErr))
                 {
-                    if (outErr == null)
-                    {
-                        if (errors == null) return Fallback(frame, cancellationToken);
-                        errors.Add(CompileFallbackError(r, frame, true, cancellationToken));
-                        continue;
-                    }
-
-                    (errors ??= new List<RuleError>()).Add(BuildRowError(r, frame, true, outErr));
+                    var err = outErr == null
+                        ? CompileFallbackError(r, frame, true, cancellationToken)
+                        : BuildRowError(r, frame, true, outErr);
+                    (errors ??= new List<RuleError>()).Add(err);
                     continue;
                 }
 
@@ -1547,12 +1533,9 @@ namespace BetterRulesEngine
 
         private DecisionResult HandleFirstFault(int r, object?[] frame, bool isOutput, Exception? runtimeError, CancellationToken cancellationToken)
         {
-            if (runtimeError == null)
-            {
-                return Fallback(frame, cancellationToken);
-            }
-
-            var err = BuildRowError(r, frame, isOutput, runtimeError);
+            var err = runtimeError == null
+                ? CompileFallbackError(r, frame, isOutput, cancellationToken)
+                : BuildRowError(r, frame, isOutput, runtimeError);
             throw new AggregateException($"Workflow `{_workflowPlan.WorkflowName}`: {err}", new[] { err.Exception });
         }
 
@@ -1580,9 +1563,16 @@ namespace BetterRulesEngine
 
         private RuleError CompileFallbackError(int r, object?[] frame, bool isOutput, CancellationToken cancellationToken)
         {
+            if (isOutput)
+            {
+                var passed = new RuleResult(_rules[r], RuleStatus.Passed, frame, null, null);
+                _rules[r].PopulateOutput(passed);
+                return new RuleError(passed, passed.OutputException!, true);
+            }
+
             var res = _rules[r].Evaluate(frame, cancellationToken);
-            var ex = (isOutput ? res.OutputException : res.Exception) ?? res.Exception ?? res.OutputException!;
-            return new RuleError(res, ex, isOutput && res.OutputException != null);
+            var ex = res.Exception ?? res.OutputException!;
+            return new RuleError(res, ex, res.Exception == null && res.OutputException != null);
         }
 
         private DecisionCellException? FindFailedCell(RowNode row, object?[] frame, bool outputs, Exception error) =>
@@ -1920,12 +1910,22 @@ namespace BetterRulesEngine
                         var expr = scope.Parse(text, null);
                         if (requireNonMutatingOutputs && !IsProvablyNonMutating(expr)) return null;
                         var exprType = expr.Type == typeof(void) ? typeof(object) : expr.Type;
-                        if (IsPureConstantOutput(expr) && CellReader.TryEvaluateConstant(expr, out var folded))
+                        if (IsPureConstantOutput(expr))
                         {
-                            constantCache[text] = (true, folded, exprType);
-                            template[o] = folded;
-                            activeTypes[activePos++] = exprType;
-                            continue;
+                            try
+                            {
+                                if (CellReader.TryEvaluateConstant(expr, out var folded))
+                                {
+                                    constantCache[text] = (true, folded, exprType);
+                                    template[o] = folded;
+                                    activeTypes[activePos++] = exprType;
+                                    continue;
+                                }
+                            }
+                            catch (Exception)
+                            {
+                                // Defer runtime evaluation errors (e.g. 1 / 0) until this row is actually matched.
+                            }
                         }
 
                         constantCache[text] = (false, null, exprType);
@@ -1936,6 +1936,7 @@ namespace BetterRulesEngine
                     }
                     catch (RuleExpressionException)
                     {
+                        if (requireNonMutatingOutputs) return null;
                         dynamicGetterCache[text] = (null, typeof(object));
                         compileFault = true;
                         break;
@@ -1944,6 +1945,7 @@ namespace BetterRulesEngine
 
                 if (compileFault)
                 {
+                    if (requireNonMutatingOutputs) return null;
                     result[r] = RowOutput.CompileFault;
                 }
                 else
