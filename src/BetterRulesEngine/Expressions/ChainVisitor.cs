@@ -21,6 +21,11 @@ namespace BetterRulesEngine
 
         protected override Expression VisitBinary(BinaryExpression node)
         {
+            if (!(node.Left is BinaryExpression))
+            {
+                return node.Update(Visit(node.Left)!, VisitAndConvert(node.Conversion, nameof(VisitBinary)), Visit(node.Right)!);
+            }
+
             var chain = new Stack<BinaryExpression>();
             Expression left = node;
             while (left is BinaryExpression binary)

@@ -238,7 +238,8 @@ namespace BetterRulesEngine
         {
             if (!node.Type.IsGenericType || node.Type.GetGenericTypeDefinition() != typeof(Func<,>)) return null;
 
-            var free = FreeVariables.Of(node).Free;
+            var vars = FreeVariables.Of(node);
+            var free = vars.Free;
             var outer = free.Where(p => _slots.All(s => s.Parameter != p)).ToList();
             var usesFrame = free.Count > outer.Count;
             var item = node.Parameters[0];
@@ -251,6 +252,19 @@ namespace BetterRulesEngine
 
             if (outer.Count == 0)
             {
+                if (free.Count == 1 && !vars.HasNestedLambda)
+                {
+                    var single = free.First();
+                    // Hoist a single reference or nullable slot before the loop so each iteration skips frame indexing and casting.
+                    // Non-nullable value types stay inside Rewrite so an empty source never unboxes a null frame slot.
+                    // Nested lambdas stay on _frame so inner lambdas still hoist with FrameLinq(_frame, outer) instead of losing _frame.
+                    if ((!single.Type.IsValueType || Nullable.GetUnderlyingType(single.Type) != null) && !IsMutableValueType(single.Type))
+                    {
+                        var outerType = typeof(Func<,,>).MakeGenericType(single.Type, item.Type, result);
+                        return new Hoisted(_compiler(Expression.Lambda(outerType, Visit(node.Body)!, single, item)), outerType, false, single);
+                    }
+                }
+
                 var type = typeof(Func<,,>).MakeGenericType(typeof(object[]), item.Type, result);
                 return new Hoisted(_compiler(Expression.Lambda(type, Rewrite(node.Body), _frame, item)), type, true, null);
             }
@@ -313,11 +327,15 @@ namespace BetterRulesEngine
         internal sealed class FreeVariables : ExpressionVisitor
         {
             private readonly HashSet<ParameterExpression> _bound = new HashSet<ParameterExpression>();
+            private int _lambdaDepth;
 
             public HashSet<ParameterExpression> Free { get; } = new HashSet<ParameterExpression>();
 
             /// <summary>Capturing by value is only safe if nothing is reassigned. Only custom languages can do so.</summary>
             public bool HasAssignment { get; private set; }
+
+            /// <summary>True when a lambda contains a nested lambda inside its body.</summary>
+            public bool HasNestedLambda { get; private set; }
 
             public static FreeVariables Of(Expression expression)
             {
@@ -369,9 +387,12 @@ namespace BetterRulesEngine
 
             protected override Expression VisitLambda<T>(Expression<T> node)
             {
+                if (_lambdaDepth > 0) HasNestedLambda = true;
+                _lambdaDepth++;
                 var added = node.Parameters.Where(_bound.Add).ToList();
                 Visit(node.Body);
                 _bound.ExceptWith(added);
+                _lambdaDepth--;
                 return node;
             }
 

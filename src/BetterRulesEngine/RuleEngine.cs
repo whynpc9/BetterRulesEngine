@@ -14,6 +14,7 @@ namespace BetterRulesEngine
     public sealed class RuleEngine
     {
         private const int FastAdHocCacheLimit = 8;
+        private static readonly IInputAdapter[] DefaultAdapters = { ExpandoAdapter.Instance };
 
         private readonly RuleEngineOptions _options;
         private readonly IInputAdapter[] _adapters;
@@ -29,10 +30,29 @@ namespace BetterRulesEngine
 
         public RuleEngine(RuleEngineOptions? options = null)
         {
-            _options = (options ?? new RuleEngineOptions()).Clone();
-            _options.InputAdapters.Add(ExpandoAdapter.Instance);
-            _adapters = _options.InputAdapters.ToArray();
-            _hasCustomAdapters = _adapters.Length > 1;
+            if (options == null)
+            {
+                _options = RuleEngineOptions.Default;
+                _adapters = DefaultAdapters;
+                _hasCustomAdapters = false;
+                return;
+            }
+
+            _options = options.Clone();
+            var customCount = _options.InputAdapters.Count;
+            if (customCount == 0)
+            {
+                _adapters = DefaultAdapters;
+                _hasCustomAdapters = false;
+            }
+            else
+            {
+                var adapters = new IInputAdapter[customCount + 1];
+                for (var i = 0; i < customCount; i++) adapters[i] = _options.InputAdapters[i];
+                adapters[customCount] = ExpandoAdapter.Instance;
+                _adapters = adapters;
+                _hasCustomAdapters = true;
+            }
         }
 
         public RuleEngine(IEnumerable<Workflow> workflows, RuleEngineOptions? options = null) : this(options) =>
@@ -640,8 +660,17 @@ namespace BetterRulesEngine
         }
 
         // Plans of workflows that inject others may be outdated after any change.
-        private Dictionary<string, WorkflowEntry> CopyWorkflows() =>
-            _workflows.ToDictionary(p => p.Key, p => p.Value.Injected.Length == 0 ? p.Value : p.Value.WithoutPlans());
+        private Dictionary<string, WorkflowEntry> CopyWorkflows()
+        {
+            var current = _workflows;
+            var copy = new Dictionary<string, WorkflowEntry>(current.Count);
+            foreach (var pair in current)
+            {
+                copy.Add(pair.Key, pair.Value.Injected.Length == 0 ? pair.Value : pair.Value.WithoutPlans());
+            }
+
+            return copy;
+        }
 
         private static WorkflowEntry GetEntry(Dictionary<string, WorkflowEntry> workflows, string workflowName) =>
             workflows.TryGetValue(workflowName, out var entry) ? entry : throw new ArgumentException($"Workflow `{workflowName}` does not exist.");

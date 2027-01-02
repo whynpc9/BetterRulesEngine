@@ -40,6 +40,7 @@ namespace BetterRulesEngine
         private readonly int _cseSelfSlot = -1;
         private readonly int _cseClearStart;
         private readonly int _cseClearCount;
+        private Dictionary<string, RuleProgram>? _rulesByName;
         private volatile object? _tablePlan;
 
         public WorkflowPlan(string workflowName, RuleEngineOptions options, string globalsLanguage, ScopedParam[] globals, RuleNode[] rules,
@@ -277,12 +278,41 @@ namespace BetterRulesEngine
 
         public RuleResult? EvaluateRuleFrame(string ruleName, object?[] frame, CancellationToken cancellationToken)
         {
-            var rule = Array.Find(_rules, r => r.Node.Rule.RuleName == ruleName);
+            var rule = FindRule(ruleName);
             if (rule == null) return null;
             cancellationToken.ThrowIfCancellationRequested();
             if (_cseSelfSlot >= 0) frame[_cseSelfSlot] = frame;
             var fault = _hasGlobals ? RunGlobals(frame) : null;
             return Evaluate(rule, frame, fault, cancellationToken);
+        }
+
+        private RuleProgram? FindRule(string ruleName)
+        {
+            var rules = _rules;
+            if (rules.Length <= 8 || ruleName == null)
+            {
+                for (var i = 0; i < rules.Length; i++)
+                {
+                    if (string.Equals(rules[i].Node.Rule.RuleName, ruleName, StringComparison.Ordinal)) return rules[i];
+                }
+
+                return null;
+            }
+
+            var map = Volatile.Read(ref _rulesByName) ?? BuildRulesByNameMap(rules);
+            return map.TryGetValue(ruleName, out var found) ? found : null;
+        }
+
+        private Dictionary<string, RuleProgram> BuildRulesByNameMap(RuleProgram[] rules)
+        {
+            var map = new Dictionary<string, RuleProgram>(rules.Length, StringComparer.Ordinal);
+            for (var i = 0; i < rules.Length; i++)
+            {
+                var name = rules[i].Node.Rule.RuleName;
+                if (name != null && !map.ContainsKey(name)) map.Add(name, rules[i]);
+            }
+
+            return Interlocked.CompareExchange(ref _rulesByName, map, null) ?? map;
         }
 
         private RuleResult Evaluate(RuleProgram rule, object?[] frame, ErrorCause? globalsFault, CancellationToken cancellationToken)
@@ -347,10 +377,20 @@ namespace BetterRulesEngine
             }
 
             // Compiling is nearly all of the work, and this is where an application can do it ahead of time.
-            var perRule = new List<RuleException>[_rules.Length];
+            var perRule = new List<RuleException>?[_rules.Length];
             var threads = Math.Min(MaxThreads, Math.Min(Environment.ProcessorCount, _rules.Length / MinRulesPerThread));
-            Parallel.For(0, _rules.Length, new ParallelOptions { MaxDegreeOfParallelism = threads }, i => _rules[i].Validate(perRule[i] = new List<RuleException>(), invalidInputs));
-            foreach (var found in perRule) errors.AddRange(found);
+            Parallel.For(0, _rules.Length, new ParallelOptions { MaxDegreeOfParallelism = threads }, i =>
+            {
+                List<RuleException>? ruleErrors = null;
+                _rules[i].Validate(ref ruleErrors, invalidInputs);
+                if (ruleErrors != null) perRule[i] = ruleErrors;
+            });
+            for (var i = 0; i < perRule.Length; i++)
+            {
+                var found = perRule[i];
+                if (found != null) errors.AddRange(found);
+            }
+
             return errors;
         }
 
@@ -1141,6 +1181,7 @@ namespace BetterRulesEngine
             // The application may still change these two properties of its rule, so what is kept is only used for the same text.
             var message = _rule.Message;
             var output = _rule.Output;
+            var scope = _scope ?? ResolveScope();
             var invalidate = false;
             try
             {
@@ -1149,27 +1190,28 @@ namespace BetterRulesEngine
                     var template = _message;
                     if (template == null || !ReferenceEquals(template.Text, message))
                     {
-                        template = Scope.GetTemplate(message);
-                        if (_plan.HasCse) _messageMayMutate = TemplateMayMutate(Scope, template);
+                        template = scope.GetTemplate(message);
+                        if (_plan.HasCse) _messageMayMutate = TemplateMayMutate(scope, template);
                         _message = template;
                     }
 
                     if (_messageMayMutate) invalidate = true;
-                    result.Message = template.Format(Scope, result.Frame);
+                    result.Message = template.Format(scope, result.Frame);
                 }
 
-                if (!string.IsNullOrWhiteSpace(output))
+                if (output != null)
                 {
                     var expression = _output;
                     if (expression == null || !ReferenceEquals(expression.Text, output))
                     {
-                        expression = new LateExpression(output!);
-                        if (_plan.HasCse) _outputMayMutate = ExpressionMayMutate(Scope, output!);
+                        if (string.IsNullOrWhiteSpace(output)) return;
+                        expression = new LateExpression(output);
+                        if (_plan.HasCse) _outputMayMutate = ExpressionMayMutate(scope, output);
                         _output = expression;
                     }
 
                     if (_outputMayMutate) invalidate = true;
-                    result.Output = expression.Evaluate(Scope, result.Frame, explain: Node.Row == null);
+                    result.Output = expression.Evaluate(scope, result.Frame, explain: Node.Row == null);
                 }
             }
             catch (Exception ex)
@@ -1229,13 +1271,20 @@ namespace BetterRulesEngine
 
         public void Validate(List<RuleException> errors, ICollection<int>? invalidInputs = null)
         {
+            List<RuleException>? list = errors;
+            Validate(ref list, invalidInputs);
+        }
+
+        public void Validate(ref List<RuleException>? errors, ICollection<int>? invalidInputs = null)
+        {
             if (_hasProblems)
             {
-                errors.Add(InvalidDefinition());
+                (errors ??= new List<RuleException>()).Add(InvalidDefinition());
                 return;
             }
 
-            void Add(RuleExpressionException ex) => errors.Add(CompileError(ex));
+            List<RuleException>? localErrors = errors;
+            void Add(RuleExpressionException ex) => (localErrors ??= new List<RuleException>()).Add(CompileError(ex));
 
             try
             {
@@ -1246,14 +1295,20 @@ namespace BetterRulesEngine
             catch (RuleExpressionException ex)
             {
                 if (Node.Row == null) Add(ex);
-                else AddCellErrors(errors, ex, false, invalidInputs);
+                else AddCellErrors(localErrors ??= new List<RuleException>(), ex, false, invalidInputs);
+                errors = localErrors;
                 return;
             }
 
-            foreach (var child in _children) child.Validate(errors);
+            foreach (var child in _children) child.Validate(ref localErrors);
 
             var scope = Scope;
-            if (scope.HasUntypedSlots) return; // only an execution can tell the types action expressions will see
+            if (scope.HasUntypedSlots)
+            {
+                errors = localErrors;
+                return; // only an execution can tell the types action expressions will see
+            }
+
             if (_rule.Message != null)
             {
                 foreach (var expression in scope.GetTemplate(_rule.Message).Expressions) Check(expression);
@@ -1262,10 +1317,11 @@ namespace BetterRulesEngine
             if (!string.IsNullOrWhiteSpace(_rule.Output))
             {
                 if (Node.Row == null) Check(_rule.Output!);
-                else if (scope.Check<object?>(_rule.Output!) is { } error) AddCellErrors(errors, error, true, null);
+                else if (scope.Check<object?>(_rule.Output!) is { } error) AddCellErrors(localErrors ??= new List<RuleException>(), error, true, null);
             }
 
-            CheckActions(errors, action => new ActionValidationContext(action.Arguments, scope, Add));
+            CheckActions(ref localErrors, action => new ActionValidationContext(action.Arguments, scope, Add));
+            errors = localErrors;
 
             void Check(string expression)
             {
@@ -1330,18 +1386,28 @@ namespace BetterRulesEngine
 
         private void CheckActions(List<RuleException> errors, Func<ActionNode, ActionValidationContext> createContext)
         {
-            foreach (var action in new[] { Node.OnSuccess, Node.OnFailure })
+            List<RuleException>? list = errors;
+            CheckActions(ref list, createContext);
+        }
+
+        private void CheckActions(ref List<RuleException>? errors, Func<ActionNode, ActionValidationContext> createContext)
+        {
+            CheckAction(Node.OnSuccess, ref errors, createContext);
+            CheckAction(Node.OnFailure, ref errors, createContext);
+        }
+
+        private void CheckAction(ActionNode? action, ref List<RuleException>? errors, Func<ActionNode, ActionValidationContext> createContext)
+        {
+            if (action == null) return;
+            try
             {
-                if (action == null) continue;
-                try
-                {
-                    action.Action.Validate(createContext(action));
-                }
-                catch (Exception ex)
-                {
-                    errors.Add(new RuleException($"Error in action `{action.Arguments.ActionName}` of rule `{_rule.RuleName}` - {ex.Message}",
-                        _rule.RuleName, null, ex));
-                }
+                action.Action.Validate(createContext(action));
+            }
+            catch (Exception ex)
+            {
+                (errors ??= new List<RuleException>()).Add(new RuleException(
+                    $"Error in action `{action.Arguments.ActionName}` of rule `{_rule.RuleName}` - {ex.Message}",
+                    _rule.RuleName, null, ex));
             }
         }
 
@@ -1349,22 +1415,55 @@ namespace BetterRulesEngine
         {
             var isAnd = _operator == RuleOperator.And;
             var children = _children;
-            var passed = isAnd && children.Length > 0;
-            var results = new RuleResult[children.Length];
-            var stopEarly = _isPerformanceMode;
-            for (var i = 0; i < children.Length; i++)
+            if (children.Length == 0)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                var result = results[i] = children[i].Evaluate(frame, cancellationToken);
-                passed = isAnd ? passed && result.IsSuccess : passed || result.IsSuccess;
-                if (passed != isAnd && stopEarly)
-                {
-                    Array.Resize(ref results, i + 1);
-                    break;
-                }
+                return new RuleResult(this, RuleStatus.Failed, frame, null, Array.Empty<RuleResult>());
             }
 
-            return new RuleResult(this, passed ? RuleStatus.Passed : RuleStatus.Failed, frame, null, results);
+            if (!_isPerformanceMode || children.Length == 1)
+            {
+                var passed = isAnd;
+                var results = new RuleResult[children.Length];
+                for (var i = 0; i < children.Length; i++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var result = results[i] = children[i].Evaluate(frame, cancellationToken);
+                    passed = isAnd ? passed && result.IsSuccess : passed || result.IsSuccess;
+                }
+
+                return new RuleResult(this, passed ? RuleStatus.Passed : RuleStatus.Failed, frame, null, results);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            var first = children[0].Evaluate(frame, cancellationToken);
+            var passedFast = first.IsSuccess;
+            if (passedFast != isAnd)
+            {
+                return new RuleResult(this, passedFast ? RuleStatus.Passed : RuleStatus.Failed, frame, null, new[] { first });
+            }
+
+            var rented = ArrayPool<RuleResult>.Shared.Rent(children.Length);
+            var count = 0;
+            try
+            {
+                rented[count++] = first;
+                for (var i = 1; i < children.Length; i++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var result = rented[count++] = children[i].Evaluate(frame, cancellationToken);
+                    passedFast = isAnd ? passedFast && result.IsSuccess : passedFast || result.IsSuccess;
+                    if (passedFast != isAnd) break;
+                }
+
+                var exact = new RuleResult[count];
+                Array.Copy(rented, 0, exact, 0, count);
+                return new RuleResult(this, passedFast ? RuleStatus.Passed : RuleStatus.Failed, frame, null, exact);
+            }
+            finally
+            {
+                Array.Clear(rented, 0, count);
+                ArrayPool<RuleResult>.Shared.Return(rented);
+            }
         }
 
         /// <summary>Reports the cells of a table row that cause <paramref name="error"/>, or the error itself if none does.</summary>

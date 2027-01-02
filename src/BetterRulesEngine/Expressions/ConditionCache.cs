@@ -1,5 +1,11 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Linq;
+using System.Linq.Dynamic.Core;
+using System.Linq.Expressions;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Threading;
 
 namespace BetterRulesEngine
@@ -19,29 +25,227 @@ namespace BetterRulesEngine
 #endif
 
         /// <exception cref="RuleExpressionException">The expression is invalid. It is not parsed again next time.</exception>
-        public Func<object?[], bool> Get(ExpressionScope scope, string text)
+        public Func<object?[], bool> Get(ExpressionScope scope, string text) =>
+            GetEntry(scope, text).GetCondition();
+
+        /// <summary>
+        /// Parses and validates <paramref name="text"/> without compiling a delegate. If the condition is later
+        /// evaluated via <see cref="Get"/>, the parsed AST is reused and then released.
+        /// </summary>
+        public RuleExpressionException? Check(ExpressionScope scope, string text, out bool isPure)
         {
-            var entry = _entries.GetOrAdd((scope.Language, text),
+            var entry = GetEntry(scope, text);
+            isPure = entry.IsPure;
+            return entry.Error;
+        }
+
+        private Entry GetEntry(ExpressionScope scope, string text)
+        {
+            var key = (scope.Language, text);
+            if (_entries.TryGetValue(key, out var existing)) return existing.Value;
+            return _entries.GetOrAdd(key,
                 _ => new Lazy<Entry>(() => new Entry(scope, text), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
-            return entry.Condition ?? throw new RuleExpressionException(text, entry.Error!.InnerException!);
+        }
+
+        private static bool IsPureExpression(Expression? node)
+        {
+            if (node == null) return true;
+            RuntimeHelpers.EnsureSufficientExecutionStack();
+
+            switch (node)
+            {
+                case ConstantExpression _:
+                case ParameterExpression _:
+                case DefaultExpression _:
+                    return true;
+                case UnaryExpression u:
+                    if (u.NodeType == ExpressionType.Throw || FrameLambda.FreeVariables.IsAssignment(u.NodeType)) return false;
+                    if (u.Method != null && !IsPureOperatorType(u.Method.DeclaringType)) return false;
+                    return IsPureExpression(u.Operand);
+                case BinaryExpression b:
+                    if (b.Conversion != null || FrameLambda.FreeVariables.IsAssignment(b.NodeType)) return false;
+                    if (b.Method != null && !IsPureOperatorType(b.Method.DeclaringType)) return false;
+                    return IsPureExpression(b.Left) && IsPureExpression(b.Right);
+                case ConditionalExpression c:
+                    return IsPureExpression(c.Test) && IsPureExpression(c.IfTrue) && IsPureExpression(c.IfFalse);
+                case TypeBinaryExpression tb:
+                    return IsPureExpression(tb.Expression);
+                case NewArrayExpression na:
+                    for (var i = 0; i < na.Expressions.Count; i++)
+                    {
+                        if (!IsPureExpression(na.Expressions[i])) return false;
+                    }
+                    return true;
+                case MemberExpression m:
+                    if (!IsPureExpression(m.Expression)) return false;
+                    if (m.Member is FieldInfo) return true;
+                    if (m.Member is PropertyInfo prop) return IsPureProperty(prop, m.Expression?.Type);
+                    return false;
+                case IndexExpression idx:
+                    if (!IsPureExpression(idx.Object)) return false;
+                    if (idx.Indexer != null && !IsPureIndexer(idx.Indexer, idx.Object?.Type)) return false;
+                    for (var i = 0; i < idx.Arguments.Count; i++)
+                    {
+                        if (!IsPureExpression(idx.Arguments[i])) return false;
+                    }
+                    return true;
+                case MethodCallExpression call:
+                    if (!IsPureCall(call)) return false;
+                    if (!IsPureExpression(call.Object)) return false;
+                    for (var i = 0; i < call.Arguments.Count; i++)
+                    {
+                        if (!IsPureExpression(call.Arguments[i])) return false;
+                    }
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private static bool IsPureOperatorType(Type? type) =>
+            type != null && (type.IsPrimitive || type == typeof(string) || type == typeof(decimal) ||
+                type == typeof(DateTime) || type == typeof(DateTimeOffset) || type == typeof(TimeSpan) || type == typeof(Guid));
+
+        private static bool IsPureProperty(PropertyInfo prop, Type? receiverType)
+        {
+            var declaring = prop.DeclaringType;
+            if (declaring == null) return false;
+            var getter = prop.GetGetMethod(true);
+            if (getter == null) return false;
+
+            // Static properties (e.g. DateTime.Now, custom static counters) are treated as impure except known constants.
+            if (getter.IsStatic)
+            {
+                return declaring == typeof(string) && prop.Name == nameof(string.Empty);
+            }
+
+            if (declaring == typeof(string) || declaring == typeof(Array) ||
+                declaring == typeof(DateTime) || declaring == typeof(DateTimeOffset) ||
+                declaring == typeof(TimeSpan) || declaring == typeof(Guid))
+            {
+                return true;
+            }
+
+            if (declaring.IsGenericType)
+            {
+                var def = declaring.GetGenericTypeDefinition();
+                if (def == typeof(Nullable<>))
+                {
+                    return prop.Name == nameof(Nullable<int>.HasValue) || prop.Name == nameof(Nullable<int>.Value);
+                }
+
+                if (def == typeof(KeyValuePair<,>))
+                {
+                    return prop.Name == nameof(KeyValuePair<int, int>.Key) || prop.Name == nameof(KeyValuePair<int, int>.Value);
+                }
+
+                if (def == typeof(List<>) || def == typeof(Dictionary<,>) || def == typeof(HashSet<>))
+                {
+                    return prop.Name == nameof(List<int>.Count) &&
+                        (!getter.IsVirtual || getter.IsFinal || (receiverType?.IsSealed ?? false));
+                }
+            }
+
+            if (typeof(DynamicClass).IsAssignableFrom(declaring) ||
+                (declaring.IsSealed && declaring.Assembly.IsDynamic))
+            {
+                return true;
+            }
+
+            // Auto-properties that cannot be overridden by a custom subclass.
+            if (getter.IsDefined(typeof(CompilerGeneratedAttribute), inherit: false) &&
+                (!getter.IsVirtual || getter.IsFinal || (receiverType?.IsSealed ?? false)))
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        private static bool IsPureIndexer(PropertyInfo indexer, Type? receiverType)
+        {
+            var declaring = indexer.DeclaringType;
+            if (declaring == typeof(string)) return true;
+            if (declaring != null && declaring.IsGenericType &&
+                declaring.GetGenericTypeDefinition() == typeof(List<>))
+            {
+                return receiverType != null && (receiverType.IsSealed || receiverType == declaring);
+            }
+
+            return false;
+        }
+
+        private static bool IsPureCall(MethodCallExpression call)
+        {
+            var method = call.Method;
+            var declaring = method.DeclaringType;
+            if (declaring == null) return false;
+            if (declaring == typeof(string) || declaring == typeof(Math) || declaring == typeof(ExpressionUtils)) return true;
+            if (declaring == typeof(decimal)) return true;
+            if (declaring == typeof(Enumerable) && method.Name == nameof(Enumerable.Contains) &&
+                method.IsGenericMethod &&
+                call.Arguments.Count == 2 && call.Arguments[0] is NewArrayExpression)
+            {
+                var elemType = method.GetGenericArguments()[0];
+                var underlying = Nullable.GetUnderlyingType(elemType) ?? elemType;
+                return IsPureOperatorType(underlying) || underlying.IsEnum;
+            }
+
+            return false;
         }
 
         private sealed class Entry
         {
+            private readonly ExpressionScope _scope;
+            private readonly string _text;
+            private readonly object _compileLock = new object();
+            private Expression? _parsed;
+            private Func<object?[], bool>? _condition;
+            private RuleExpressionException? _error;
+
             public Entry(ExpressionScope scope, string text)
             {
+                _scope = scope;
+                _text = text;
                 try
                 {
-                    Condition = scope.Compile<bool>(text);
+                    var body = scope.Parse(text, typeof(bool));
+                    IsPure = IsPureExpression(body);
+                    _parsed = body;
                 }
                 catch (RuleExpressionException ex)
                 {
-                    Error = ex;
+                    _error = ex;
                 }
             }
 
-            public Func<object?[], bool>? Condition { get; }
-            public RuleExpressionException? Error { get; }
+            public bool IsPure { get; }
+            public RuleExpressionException? Error => Volatile.Read(ref _error);
+
+            public Func<object?[], bool> GetCondition()
+            {
+                if (Volatile.Read(ref _condition) is { } existing) return existing;
+                if (Volatile.Read(ref _error) is { } err) throw new RuleExpressionException(_text, err.InnerException!);
+
+                lock (_compileLock)
+                {
+                    if (_condition != null) return _condition;
+                    if (_error != null) throw new RuleExpressionException(_text, _error.InnerException!);
+                    try
+                    {
+                        var compiled = _scope.CompileExpression<bool>(_parsed!);
+                        Volatile.Write(ref _condition, compiled);
+                        _parsed = null;
+                        return compiled;
+                    }
+                    catch (RuleExpressionException ex)
+                    {
+                        Volatile.Write(ref _error, ex);
+                        _parsed = null;
+                        throw new RuleExpressionException(_text, ex.InnerException!);
+                    }
+                }
+            }
         }
     }
 }

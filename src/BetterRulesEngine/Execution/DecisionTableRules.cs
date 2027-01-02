@@ -122,18 +122,33 @@ namespace BetterRulesEngine
 
         public static RowExplanation Explain(this RowNode row, ExpressionScope scope, object?[] frame)
         {
-            var cells = new CellExplanation?[row.When.Length];
+            var count = row.When.Length;
+            var cells = new CellExplanation?[count];
+            var conditions = row.Conditions;
             var status = MatchStatus.Matched;
+            var explainErrors = scope.ExplainErrors;
+            var pureMask = 0UL;
+            bool[]? pureFlags = count > 64 ? new bool[count] : null;
 
             // A row is compiled as a whole, so an invalid cell counts even if one before it does not match.
-            for (var i = 0; i < cells.Length; i++)
+            for (var i = 0; i < count; i++)
             {
-                if (row.Conditions[i] == null || !(scope.Check<bool>(row.Conditions[i]!) is { } error)) continue;
-                cells[i] = Cell(row, i, MatchStatus.Faulted, DecisionTableRules.CellError(row.Name, row.Number, row.Table.Inputs[i], false, row.When[i], error));
-                status = MatchStatus.Faulted;
+                var condition = conditions[i];
+                if (condition == null) continue;
+                var error = scope.CheckCondition(condition, out var isPure);
+                if (error != null)
+                {
+                    cells[i] = Cell(row, i, MatchStatus.Faulted, DecisionTableRules.CellError(row.Name, row.Number, row.Table.Inputs[i], false, row.When[i], error));
+                    status = MatchStatus.Faulted;
+                }
+                else if (isPure)
+                {
+                    if (pureFlags != null) pureFlags[i] = true;
+                    else pureMask |= 1UL << i;
+                }
             }
 
-            for (var i = 0; i < cells.Length; i++)
+            for (var i = 0; i < count; i++)
             {
                 if (cells[i] != null) continue;
                 if (status != MatchStatus.Matched)
@@ -142,17 +157,42 @@ namespace BetterRulesEngine
                     continue;
                 }
 
-                cells[i] = Evaluate(row, i, scope, frame);
+                var isPure = pureFlags != null ? pureFlags[i] : ((pureMask >> i) & 1UL) != 0;
+                cells[i] = Evaluate(row, i, scope, frame, explainErrors, isPure);
                 status = cells[i]!.Status;
             }
 
             return new RowExplanation(row.Name, row.Number, status, cells!);
         }
 
-        private static CellExplanation Evaluate(RowNode row, int index, ExpressionScope scope, object?[] frame)
+        private static CellExplanation Evaluate(RowNode row, int index, ExpressionScope scope, object?[] frame, bool explainErrors, bool isPure)
         {
             var condition = row.Conditions[index];
             if (condition == null) return Cell(row, index, MatchStatus.Matched);
+
+            // Fast path: run the compiled condition delegate directly (avoids TracedExpression compilation on success).
+            // For impure expressions with ExplainErrors=true (e.g. side-effecting calls.Fail()), trace directly on the
+            // single run so a failing cell still executes once and is explained.
+            if (!explainErrors || isPure)
+            {
+                var compiled = scope.Conditions.Get(scope, condition);
+                try
+                {
+                    return Cell(row, index, compiled(frame) ? MatchStatus.Matched : MatchStatus.NotMatched);
+                }
+                catch (Exception ex)
+                {
+                    ExpressionFailure? failure = null;
+                    if (explainErrors && TracedExpression.IsWorthRepeating(ex))
+                    {
+                        var traced = scope.Trace<bool>(condition, frame);
+                        if (traced != null && traced.Repeats(ex)) failure = traced.Failure;
+                    }
+
+                    return Cell(row, index, MatchStatus.Faulted, DecisionTableRules.CellFailure(row, index, false, ex, failure));
+                }
+            }
+
             var run = scope.Trace<bool>(condition, frame) ?? RunUntraced();
             if (run.Error == null) return Cell(row, index, Equals(run.Value, true) ? MatchStatus.Matched : MatchStatus.NotMatched);
             return Cell(row, index, MatchStatus.Faulted, DecisionTableRules.CellFailure(row, index, false, run.Error, run.Failure));

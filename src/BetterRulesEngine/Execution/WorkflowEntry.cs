@@ -47,8 +47,33 @@ namespace BetterRulesEngine
             var errors = new List<string>();
             if (string.IsNullOrWhiteSpace(workflow.WorkflowName)) errors.Add("WorkflowName is required.");
 
-            var injected = workflow.WorkflowsToInject?.ToArray() ?? Array.Empty<string>();
-            var hasRules = workflow.Rules?.Any() == true;
+            var injected = SnapshotInjected(workflow.WorkflowsToInject);
+            IEnumerable<Rule>? rulesSource = workflow.Rules;
+            bool hasRules;
+            if (rulesSource == null)
+            {
+                hasRules = false;
+            }
+            else if (rulesSource is ICollection<Rule> ruleCol)
+            {
+                hasRules = ruleCol.Count > 0;
+            }
+            else if (rulesSource is IReadOnlyCollection<Rule> roRuleCol)
+            {
+                hasRules = roRuleCol.Count > 0;
+            }
+            else if (workflow.DecisionTable != null)
+            {
+                using var enumerator = rulesSource.GetEnumerator();
+                hasRules = enumerator.MoveNext();
+            }
+            else
+            {
+                var materialized = new List<Rule>(rulesSource);
+                rulesSource = materialized;
+                hasRules = materialized.Count > 0;
+            }
+
             if (workflow.DecisionTable != null)
             {
                 if (hasRules) errors.Add("Rules and DecisionTable cannot both be set; the table's rows are the rules.");
@@ -78,7 +103,7 @@ namespace BetterRulesEngine
             }
             else
             {
-                rules = RuleNode.CreateAll(workflow.Rules, options, errors, options.InvalidRules);
+                rules = hasRules ? RuleNode.CreateAll(rulesSource, options, errors, options.InvalidRules) : Array.Empty<RuleNode>();
             }
 
             if (errors.Count > 0) throw new WorkflowValidationException(workflow.WorkflowName, errors);
@@ -152,8 +177,8 @@ namespace BetterRulesEngine
             Collect(this, new Stack<string>());
 
             if (options.InvalidRules == InvalidRuleMode.Fault) return RuleNode.MarkRepeated(rules, RepeatedName);
-            var repeated = rules.GroupBy(r => r.Rule.RuleName).FirstOrDefault(g => g.Count() > 1);
-            if (repeated != null) throw new WorkflowValidationException(Name, new[] { RepeatedName(repeated.Key) });
+            var repeated = FindFirstRepeatedName(rules);
+            if (repeated != null) throw new WorkflowValidationException(Name, new[] { RepeatedName(repeated) });
             return rules.ToArray();
 
             static string RepeatedName(string name) => $"Rule name `{name}` is used more than once after injection.";
@@ -172,6 +197,76 @@ namespace BetterRulesEngine
 
                 path.Pop();
             }
+        }
+
+        private static string[] SnapshotInjected(IEnumerable<string>? injected)
+        {
+            if (injected == null) return Array.Empty<string>();
+            if (injected is ICollection<string> col)
+            {
+                if (col.Count == 0) return Array.Empty<string>();
+                var arr = new string[col.Count];
+                col.CopyTo(arr, 0);
+                return arr;
+            }
+
+            if (injected is IReadOnlyCollection<string> roCol)
+            {
+                if (roCol.Count == 0) return Array.Empty<string>();
+                var arr = new string[roCol.Count];
+                var i = 0;
+                foreach (var s in roCol) arr[i++] = s;
+                return arr;
+            }
+
+            List<string>? list = null;
+            foreach (var s in injected)
+            {
+                list ??= new List<string>();
+                list.Add(s);
+            }
+
+            return list == null ? Array.Empty<string>() : list.ToArray();
+        }
+
+        private static string? FindFirstRepeatedName(List<RuleNode> rules)
+        {
+            var count = rules.Count;
+            if (count <= 1) return null;
+            if (count <= 4)
+            {
+                for (var i = 0; i < count; i++)
+                {
+                    var name = rules[i].Rule.RuleName;
+                    for (var j = i + 1; j < count; j++)
+                    {
+                        if (string.Equals(rules[j].Rule.RuleName, name, StringComparison.Ordinal)) return name;
+                    }
+                }
+
+                return null;
+            }
+
+            var seen = new HashSet<string>();
+            HashSet<string>? duplicates = null;
+            for (var i = 0; i < count; i++)
+            {
+                var name = rules[i].Rule.RuleName;
+                if (!seen.Add(name))
+                {
+                    duplicates ??= new HashSet<string>();
+                    duplicates.Add(name);
+                }
+            }
+
+            if (duplicates == null) return null;
+            for (var i = 0; i < count; i++)
+            {
+                var name = rules[i].Rule.RuleName;
+                if (duplicates.Contains(name)) return name;
+            }
+
+            return null;
         }
     }
 }

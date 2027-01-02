@@ -239,6 +239,7 @@ namespace BetterRulesEngine
     public sealed class WorkflowResult : IReadOnlyList<RuleResult>
     {
         private readonly RuleResult[] _results;
+        private Dictionary<string, RuleResult>? _byName;
 
         internal WorkflowResult(string workflowName, RuleResult[] results)
         {
@@ -251,12 +252,69 @@ namespace BetterRulesEngine
         public RuleResult this[int index] => _results[index];
 
         /// <summary>Finds a top-level rule's result by name.</summary>
-        public RuleResult this[string ruleName] => Array.Find(_results, r => r.RuleName == ruleName) ??
-            throw new KeyNotFoundException($"Workflow `{WorkflowName}` has no result for rule `{ruleName}`.");
+        public RuleResult this[string ruleName]
+        {
+            get
+            {
+                var results = _results;
+                if (results.Length <= 8 || ruleName == null)
+                {
+                    for (var i = 0; i < results.Length; i++)
+                    {
+                        if (string.Equals(results[i].RuleName, ruleName, StringComparison.Ordinal)) return results[i];
+                    }
+                }
+                else
+                {
+                    var map = Volatile.Read(ref _byName) ?? BuildByNameMap(results);
+                    if (map.TryGetValue(ruleName, out var found)) return found;
+                }
+
+                throw new KeyNotFoundException($"Workflow `{WorkflowName}` has no result for rule `{ruleName}`.");
+            }
+        }
+
+        private Dictionary<string, RuleResult> BuildByNameMap(RuleResult[] results)
+        {
+            var map = new Dictionary<string, RuleResult>(results.Length, StringComparer.Ordinal);
+            for (var i = 0; i < results.Length; i++)
+            {
+                var name = results[i].RuleName;
+                if (name != null && !map.ContainsKey(name)) map.Add(name, results[i]);
+            }
+
+            return Interlocked.CompareExchange(ref _byName, map, null) ?? map;
+        }
 
         public bool AnyPassed => FirstPassed != null;
-        public bool AllPassed => Array.TrueForAll(_results, r => r.IsSuccess);
-        public RuleResult? FirstPassed => Array.Find(_results, r => r.IsSuccess);
+
+        public bool AllPassed
+        {
+            get
+            {
+                var results = _results;
+                for (var i = 0; i < results.Length; i++)
+                {
+                    if (!results[i].IsSuccess) return false;
+                }
+
+                return true;
+            }
+        }
+
+        public RuleResult? FirstPassed
+        {
+            get
+            {
+                var results = _results;
+                for (var i = 0; i < results.Length; i++)
+                {
+                    if (results[i].IsSuccess) return results[i];
+                }
+
+                return null;
+            }
+        }
         public IEnumerable<RuleResult> Passed => _results.Where(r => r.IsSuccess);
 
         /// <summary>Rules whose condition was not met. Skipped and faulted rules are not included.</summary>
