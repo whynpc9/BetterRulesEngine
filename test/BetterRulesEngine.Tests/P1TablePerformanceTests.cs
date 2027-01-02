@@ -838,4 +838,98 @@ public class P1TablePerformanceTests
             Assert.Equal(expected[i], hit.Result.Output!.GetType().GetProperty("Out")!.GetValue(hit.Result.Output));
         }
     }
+
+    public sealed class TransientColumnProbe
+    {
+        public int Calls;
+        public int Filter { get; set; }
+        public int Value => ++Calls == 1 ? throw new InvalidOperationException("transient column boom") : 5;
+    }
+
+    [Fact]
+    public void Transient_throwing_indexed_column_getter_is_not_retried_in_narrow_or_wide_tables()
+    {
+        // 1. Direct failure on col 0 (both <=64 and >64 rows): must fault with call #1 exception and Calls == 1!
+        foreach (var padRows in new[] { 0, 80 })
+        {
+            var rows = new List<DecisionRow>
+            {
+                new("Hit", ["5"], ["\"Matched\""]),
+            };
+            for (var i = 0; i < padRows; i++) rows.Add(new DecisionRow($"Pad{i}", [$"{i + 100}"], [$"\"P{i}\""]));
+
+            var table = new DecisionTable
+            {
+                HitPolicy = HitPolicy.First,
+                Inputs = ["probe.Value"],
+                Outputs = ["Tag"],
+                Rows = rows,
+            };
+            var engine = new RuleEngine([new Workflow { WorkflowName = "T1", DecisionTable = table }]);
+            var probe = new TransientColumnProbe();
+            var agg = Assert.Throws<AggregateException>(() => engine.EvaluateTable("T1", ("probe", probe)));
+            var inner = Assert.IsAssignableFrom<RuleException>(Assert.Single(agg.InnerExceptions));
+            Assert.Equal("transient column boom", inner.InnerException!.Message);
+            Assert.Equal(1, probe.Calls);
+        }
+
+        // 2. Earlier column c0 filters out row 0, matches row 1 -> row 1 faults with call #1 exception and Calls == 1!
+        foreach (var padRows in new[] { 0, 80 })
+        {
+            var rows = new List<DecisionRow>
+            {
+                new("Skipped", ["10", "5"], ["\"R0\""]),
+                new("FailsHere", ["5", "5"], ["\"R1\""]),
+            };
+            for (var i = 0; i < padRows; i++) rows.Add(new DecisionRow($"Pad{i}", [$"{i + 100}", "5"], [$"\"P{i}\""]));
+
+            var table = new DecisionTable
+            {
+                HitPolicy = HitPolicy.First,
+                Inputs = ["probe.Filter", "probe.Value"],
+                Outputs = ["Tag"],
+                Rows = rows,
+            };
+            var engine = new RuleEngine([new Workflow { WorkflowName = "T2", DecisionTable = table }]);
+
+            // Filter == 5: row 0 is skipped (Filter != 10), row 1 reaches probe.Value and faults with Calls == 1.
+            var probe1 = new TransientColumnProbe { Filter = 5 };
+            var agg = Assert.Throws<AggregateException>(() => engine.EvaluateTable("T2", ("probe", probe1)));
+            var inner = Assert.IsType<DecisionCellException>(Assert.Single(agg.InnerExceptions));
+            Assert.Equal("FailsHere", inner.RuleName);
+            Assert.Equal(2, inner.RowNumber);
+            Assert.Equal("transient column boom", inner.InnerException!.Message);
+            Assert.Equal(1, probe1.Calls);
+
+            // Filter == 999 (matches no row on col 0): col 1 (probe.Value) is NEVER called (Calls == 0)!
+            var probe2 = new TransientColumnProbe { Filter = 999 };
+            Assert.Empty(engine.EvaluateTable("T2", ("probe", probe2)));
+            Assert.Equal(0, probe2.Calls);
+        }
+
+        // 3. All surviving candidate rows are wildcards on col 1 -> col 1 (probe.Value) is NEVER even invoked!
+        foreach (var padRows in new[] { 0, 80 })
+        {
+            var rows = new List<DecisionRow>
+            {
+                new("Wild1", ["1", ""], ["\"W1\""]),
+                new("Wild2", ["1", ""], ["\"W2\""]),
+            };
+            for (var i = 0; i < padRows; i++) rows.Add(new DecisionRow($"Pad{i}", [$"{i + 100}", "5"], [$"\"P{i}\""]));
+
+            var table = new DecisionTable
+            {
+                HitPolicy = HitPolicy.Collect,
+                Inputs = ["probe.Filter", "probe.Value"],
+                Outputs = ["Tag"],
+                Rows = rows,
+            };
+            var engine = new RuleEngine([new Workflow { WorkflowName = "T3", DecisionTable = table }]);
+            var probe = new TransientColumnProbe { Filter = 1 };
+            var hits = engine.EvaluateTable("T3", ("probe", probe));
+            Assert.Equal(["Wild1", "Wild2"], hits.Select(h => h.Row));
+            Assert.Equal(["W1", "W2"], hits.Select(h => h.Get<string>("Tag")));
+            Assert.Equal(0, probe.Calls);
+        }
+    }
 }

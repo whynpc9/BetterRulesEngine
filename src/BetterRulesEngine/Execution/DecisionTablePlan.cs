@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq.Dynamic.Core;
 using System.Linq.Expressions;
 using System.Reflection;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 
 namespace BetterRulesEngine
@@ -985,7 +986,7 @@ namespace BetterRulesEngine
             var firstComplexCol = new int[rowCount];
             for (var r = 0; r < rowCount; r++) firstComplexCol[r] = -1;
 
-            var rowVerifierCells = new List<Func<object?[], bool>>?[rowCount];
+            var rowVerifierCells = new List<(int TableCol, Func<object?[], bool> Cell)>?[rowCount];
             var compiledCellCache = new Dictionary<(int Col, string Cond), Func<object?[], bool>?>();
             var parsedLiteralCache = new Dictionary<(int Col, string Cell), CellExpr?>();
 
@@ -1059,7 +1060,7 @@ namespace BetterRulesEngine
 
                     // Non-indexed cell: record earliest complex column for fault-barrier preservation.
                     if (firstComplexCol[r] < 0) firstComplexCol[r] = c;
-                    (rowVerifierCells[r] ??= new List<Func<object?[], bool>>()).Add(compiled);
+                    (rowVerifierCells[r] ??= new List<(int, Func<object?[], bool>)>()).Add((c, compiled));
                 }
             }
 
@@ -1076,8 +1077,19 @@ namespace BetterRulesEngine
                 var alwaysCount = 0;
                 var nonTrivialIndexed = false;
                 var always = new bool[rowCount];
+                ulong wildcardMask64 = 0;
+                var nonWildcardWords = rowCount > 64 ? new ulong[(rowCount + 63) / 64] : null;
                 for (var r = 0; r < rowCount; r++)
                 {
+                    if (rules[r].Node.Row!.Conditions[c] == null)
+                    {
+                        if (rowCount <= 64) wildcardMask64 |= 1UL << r;
+                    }
+                    else if (nonWildcardWords != null)
+                    {
+                        nonWildcardWords[r >> 6] |= 1UL << (r & 63);
+                    }
+
                     if (rowHasCompileFault[r] || (firstComplexCol[r] >= 0 && firstComplexCol[r] <= c))
                     {
                         always[r] = true;
@@ -1092,8 +1104,12 @@ namespace BetterRulesEngine
                 // Skip indexing a column that cannot filter out any row.
                 if (!nonTrivialIndexed || alwaysCount == rowCount) continue;
 
-                var index = BuildColumnIndex(colExprs[c]!, scope, options, preds, always, rowCount);
-                if (index != null) indexedColumns.Add(index);
+                var index = BuildColumnIndex(colExprs[c]!, scope, options, preds, always, rowCount, c, wildcardMask64);
+                if (index != null)
+                {
+                    index.NonWildcardWords = nonWildcardWords;
+                    indexedColumns.Add(index);
+                }
                 else
                 {
                     // Could not build index -> ensure non-wildcard cells of this column are verified per row.
@@ -1111,7 +1127,7 @@ namespace BetterRulesEngine
                         }
 
                         if (compiled == null) rowHasCompileFault[r] = true;
-                        else (rowVerifierCells[r] ??= new List<Func<object?[], bool>>()).Add(compiled);
+                        else (rowVerifierCells[r] ??= new List<(int, Func<object?[], bool>)>()).Add((c, compiled));
                     }
                 }
             }
@@ -1156,18 +1172,17 @@ namespace BetterRulesEngine
                 : EvaluateWide(frame, cancellationToken);
         }
 
-        private DecisionResult Fallback(object?[] frame, CancellationToken cancellationToken) =>
-            _workflowPlan.EvaluateTableFallback(frame, cancellationToken, _hasGlobals, null);
-
         private DecisionResult Evaluate64(object?[] frame, CancellationToken cancellationToken)
         {
             var mask = _allRowsMask64;
             var cols = _indexedColumns;
             for (var c = 0; c < cols.Length; c++)
             {
-                if (!cols[c].TryMatch64(frame, out var colMask))
+                // Skip evaluating column c if every surviving candidate row has a wildcard on column c.
+                if ((mask & ~cols[c].WildcardMask64) == 0) continue;
+                if (!cols[c].TryMatch64(frame, out var colMask, out var colErr))
                 {
-                    return Fallback(frame, cancellationToken);
+                    return HandleColumnFault64(frame, cols[c].TableColumnIndex, colErr!, mask, cancellationToken);
                 }
 
                 mask &= colMask;
@@ -1268,9 +1283,9 @@ namespace BetterRulesEngine
             }
 
             // Fast lookup on column 0: handles Empty and SingleRow buckets in O(1) without touching other words.
-            if (!cols[0].TryLookupWide(frame, out var b0))
+            if (!cols[0].TryLookupWide(frame, out var b0, out var b0Err))
             {
-                return Fallback(frame, cancellationToken);
+                return HandleColumnFaultWide(frame, cols[0].TableColumnIndex, b0Err!, null, 0, -1, cancellationToken);
             }
 
             if (b0.SingleRow == BucketRef.Empty)
@@ -1285,11 +1300,27 @@ namespace BetterRulesEngine
 
             var buckets = new BucketRef[cols.Length];
             buckets[0] = b0;
+            var bucketCount = 1;
             for (var c = 1; c < cols.Length; c++)
             {
-                if (!cols[c].TryLookupWide(frame, out var bc))
+                // Skip evaluating column c if every surviving candidate row has a wildcard on column c.
+                var nonWild = cols[c].NonWildcardWords;
+                if (nonWild != null)
                 {
-                    return Fallback(frame, cancellationToken);
+                    var needsCol = false;
+                    for (var w = 0; w < _wordCount; w++)
+                    {
+                        var word = buckets[0].GetWord(w) & nonWild[w];
+                        for (var p = 1; p < bucketCount && word != 0; p++) word &= buckets[p].GetWord(w);
+                        if (word != 0) { needsCol = true; break; }
+                    }
+
+                    if (!needsCol) continue;
+                }
+
+                if (!cols[c].TryLookupWide(frame, out var bc, out var bcErr))
+                {
+                    return HandleColumnFaultWide(frame, cols[c].TableColumnIndex, bcErr!, buckets, bucketCount, -1, cancellationToken);
                 }
 
                 if (bc.SingleRow == BucketRef.Empty)
@@ -1300,7 +1331,7 @@ namespace BetterRulesEngine
                 if (bc.SingleRow >= 0)
                 {
                     var r = bc.SingleRow;
-                    for (var prev = 0; prev < c; prev++)
+                    for (var prev = 0; prev < bucketCount; prev++)
                     {
                         if (!buckets[prev].Contains(r))
                         {
@@ -1311,7 +1342,7 @@ namespace BetterRulesEngine
                     return EvaluateSingleCandidateRow(r, c + 1, frame, cancellationToken);
                 }
 
-                buckets[c] = bc;
+                buckets[bucketCount++] = bc;
             }
 
             // Intersect bucket words on the fly in registers (zero heap allocation for candidate bitset).
@@ -1321,7 +1352,7 @@ namespace BetterRulesEngine
                 for (var w = 0; w < _wordCount; w++)
                 {
                     var word = buckets[0].GetWord(w);
-                    for (var c = 1; c < buckets.Length && word != 0; c++)
+                    for (var c = 1; c < bucketCount && word != 0; c++)
                     {
                         word &= buckets[c].GetWord(w);
                     }
@@ -1361,7 +1392,7 @@ namespace BetterRulesEngine
             for (var w = 0; w < _wordCount; w++)
             {
                 var word = buckets[0].GetWord(w);
-                for (var c = 1; c < buckets.Length && word != 0; c++)
+                for (var c = 1; c < bucketCount && word != 0; c++)
                 {
                     word &= buckets[c].GetWord(w);
                 }
@@ -1416,11 +1447,14 @@ namespace BetterRulesEngine
         private DecisionResult EvaluateSingleCandidateRow(int r, int startCol, object?[] frame, CancellationToken cancellationToken)
         {
             var cols = _indexedColumns;
+            var conditions = _rules[r].Node.Row!.Conditions;
             for (var c = startCol; c < cols.Length; c++)
             {
-                if (!cols[c].TryTestRow(frame, r, out var matched))
+                var tableCol = cols[c].TableColumnIndex;
+                if (conditions[tableCol] == null) continue;
+                if (!cols[c].TryTestRow(frame, r, out var matched, out var colErr))
                 {
-                    return Fallback(frame, cancellationToken);
+                    return HandleColumnFaultWide(frame, tableCol, colErr!, null, 0, r, cancellationToken);
                 }
 
                 if (!matched)
@@ -1531,6 +1565,199 @@ namespace BetterRulesEngine
             return new DecisionResult(_workflowPlan, frame, _rowCount, hits);
         }
 
+        private DecisionResult HandleColumnFault64(object?[] frame, int failedTableCol, Exception colEx, ulong candidateMask, CancellationToken cancellationToken)
+        {
+            if (colEx is OperationCanceledException && cancellationToken.IsCancellationRequested)
+            {
+                ExceptionDispatchInfo.Capture(colEx).Throw();
+            }
+
+            DecisionHit? firstHit = null;
+            List<DecisionHit>? multiHits = null;
+            List<RuleError>? errors = null;
+            var mask = candidateMask;
+            while (mask != 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var r = BitOps.TrailingZeroCount(mask);
+                mask &= mask - 1;
+                if (ProcessRowOnColumnFault(r, frame, failedTableCol, colEx, cancellationToken, ref firstHit, ref multiHits, ref errors, out var earlyResult))
+                {
+                    return earlyResult!;
+                }
+            }
+
+            return FinishColumnFault(frame, firstHit, multiHits, errors);
+        }
+
+        private DecisionResult HandleColumnFaultWide(object?[] frame, int failedTableCol, Exception colEx,
+            BucketRef[]? prevBuckets, int prevBucketCount, int singleRow, CancellationToken cancellationToken)
+        {
+            if (colEx is OperationCanceledException && cancellationToken.IsCancellationRequested)
+            {
+                ExceptionDispatchInfo.Capture(colEx).Throw();
+            }
+
+            DecisionHit? firstHit = null;
+            List<DecisionHit>? multiHits = null;
+            List<RuleError>? errors = null;
+
+            if (singleRow >= 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (ProcessRowOnColumnFault(singleRow, frame, failedTableCol, colEx, cancellationToken, ref firstHit, ref multiHits, ref errors, out var earlyResult))
+                {
+                    return earlyResult!;
+                }
+
+                return FinishColumnFault(frame, firstHit, multiHits, errors);
+            }
+
+            if (prevBuckets == null || prevBucketCount == 0)
+            {
+                for (var r = 0; r < _rowCount; r++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (ProcessRowOnColumnFault(r, frame, failedTableCol, colEx, cancellationToken, ref firstHit, ref multiHits, ref errors, out var earlyResult))
+                    {
+                        return earlyResult!;
+                    }
+                }
+            }
+            else
+            {
+                for (var w = 0; w < _wordCount; w++)
+                {
+                    var word = prevBuckets[0].GetWord(w);
+                    for (var c = 1; c < prevBucketCount && word != 0; c++)
+                    {
+                        word &= prevBuckets[c].GetWord(w);
+                    }
+
+                    while (word != 0)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        var r = (w << 6) + BitOps.TrailingZeroCount(word);
+                        word &= word - 1;
+                        if (ProcessRowOnColumnFault(r, frame, failedTableCol, colEx, cancellationToken, ref firstHit, ref multiHits, ref errors, out var earlyResult))
+                        {
+                            return earlyResult!;
+                        }
+                    }
+                }
+            }
+
+            return FinishColumnFault(frame, firstHit, multiHits, errors);
+        }
+
+        private bool ProcessRowOnColumnFault(int r, object?[] frame, int failedTableCol, Exception colEx, CancellationToken cancellationToken,
+            ref DecisionHit? firstHit, ref List<DecisionHit>? multiHits, ref List<RuleError>? errors, out DecisionResult? earlyResult)
+        {
+            earlyResult = null;
+            var program = _rules[r];
+            var row = program.Node.Row!;
+            var verifier = _verifiers[r];
+
+            // Compile-faulted row faults regardless of column runtime exceptions.
+            if (ReferenceEquals(verifier, RowVerifier.CompileFault))
+            {
+                var err = CompileFallbackError(r, frame, false, cancellationToken);
+                if (_hitPolicy == HitPolicy.First)
+                {
+                    throw new AggregateException($"Workflow `{_workflowPlan.WorkflowName}`: {err}", new[] { err.Exception });
+                }
+
+                (errors ??= new List<RuleError>()).Add(err);
+                return false;
+            }
+
+            // Wildcard on the failed column: evaluate row r normally without touching the failed column.
+            if (row.Conditions[failedTableCol] == null)
+            {
+                var res = program.Evaluate(frame, cancellationToken);
+                if (res.HasErrors)
+                {
+                    var ex = res.Exception ?? res.OutputException!;
+                    var err = new RuleError(res, ex, res.Exception == null && res.OutputException != null);
+                    if (_hitPolicy == HitPolicy.First)
+                    {
+                        throw new AggregateException($"Workflow `{_workflowPlan.WorkflowName}`: {err}", new[] { err.Exception });
+                    }
+
+                    (errors ??= new List<RuleError>()).Add(err);
+                    return false;
+                }
+
+                if (!res.IsSuccess) return false;
+                var hit = new DecisionHit(res, r + 1, _table);
+                if (_hitPolicy == HitPolicy.First)
+                {
+                    earlyResult = new DecisionResult(_workflowPlan, frame, r + 1, new[] { hit });
+                    return true;
+                }
+
+                if (firstHit == null) firstHit = hit;
+                else
+                {
+                    if (multiHits == null) multiHits = new List<DecisionHit>(4) { firstHit };
+                    multiHits.Add(hit);
+                }
+
+                return false;
+            }
+
+            // Non-wildcard on failedTableCol: first verify any non-indexed cells strictly before failedTableCol.
+            if (verifier != null)
+            {
+                if (!verifier.TryEvaluateBefore(frame, failedTableCol, out var passedBefore, out var earlierErr))
+                {
+                    var err = BuildRowError(r, frame, false, earlierErr!);
+                    if (_hitPolicy == HitPolicy.First)
+                    {
+                        throw new AggregateException($"Workflow `{_workflowPlan.WorkflowName}`: {err}", new[] { err.Exception });
+                    }
+
+                    (errors ??= new List<RuleError>()).Add(err);
+                    return false;
+                }
+
+                if (!passedBefore) return false;
+            }
+
+            // Row r reached failedTableCol: report captured colEx without re-invoking the column getter!
+            var colFault = BuildColumnFaultError(r, failedTableCol, frame, colEx);
+            if (_hitPolicy == HitPolicy.First)
+            {
+                throw new AggregateException($"Workflow `{_workflowPlan.WorkflowName}`: {colFault}", new[] { colFault.Exception });
+            }
+
+            (errors ??= new List<RuleError>()).Add(colFault);
+            return false;
+        }
+
+        private DecisionResult FinishColumnFault(object?[] frame, DecisionHit? firstHit, List<DecisionHit>? multiHits, List<RuleError>? errors)
+        {
+            if (errors != null) ThrowAggregate(errors);
+            if (firstHit == null) return new DecisionResult(_workflowPlan, frame, _rowCount, Array.Empty<DecisionHit>());
+            if (multiHits == null) return new DecisionResult(_workflowPlan, frame, _rowCount, new[] { firstHit });
+            var hits = multiHits.ToArray();
+            if (_hitPolicy == HitPolicy.Unique) throw new DecisionConflictException(_workflowPlan.WorkflowName, hits);
+            return new DecisionResult(_workflowPlan, frame, _rowCount, hits);
+        }
+
+        private RuleError BuildColumnFaultError(int r, int tableCol, object?[] frame, Exception colEx)
+        {
+            var program = _rules[r];
+            var row = program.Node.Row!;
+            var rule = program.Node.Rule;
+            RuleException condError = _options.ExplainErrors
+                ? (RuleException)DecisionTableRules.CellFailure(row, tableCol, false, colEx, null)
+                : new ErrorCause(colEx, rule.Expression, null).ToException($"Error while executing rule : {rule.RuleName}", rule.RuleName);
+            if (_options.ThrowOnError) throw condError;
+            var faulted = new RuleResult(program, RuleStatus.Faulted, frame, condError, null);
+            return new RuleError(faulted, condError, false);
+        }
+
         private DecisionResult HandleFirstFault(int r, object?[] frame, bool isOutput, Exception? runtimeError, CancellationToken cancellationToken)
         {
             var err = runtimeError == null
@@ -1623,7 +1850,7 @@ namespace BetterRulesEngine
         }
 
         private static IndexedColumn? BuildColumnIndex(Expression colExpr, ExpressionScope scope, RuleEngineOptions options,
-            CellExpr?[] preds, bool[] always, int rowCount)
+            CellExpr?[] preds, bool[] always, int rowCount, int tableCol, ulong wildcardMask64)
         {
             var type = colExpr.Type;
             var underlying = Nullable.GetUnderlyingType(type) ?? type;
@@ -1632,7 +1859,7 @@ namespace BetterRulesEngine
             if (underlying == typeof(string))
             {
                 var getter = CompileTyped<string?>(colExpr, scope, options);
-                return new StringEqualityIndex(getter, preds, always, rowCount);
+                return new StringEqualityIndex(getter, preds, always, rowCount, tableCol, wildcardMask64);
             }
 
             if (underlying == typeof(bool))
@@ -1640,44 +1867,44 @@ namespace BetterRulesEngine
                 if (isNullable)
                 {
                     var getter = CompileTyped<bool?>(colExpr, scope, options);
-                    return new NullableBoolIndex(getter, preds, always, rowCount);
+                    return new NullableBoolIndex(getter, preds, always, rowCount, tableCol, wildcardMask64);
                 }
                 else
                 {
                     var getter = CompileTyped<bool>(colExpr, scope, options);
-                    return new BoolIndex(getter, preds, always, rowCount);
+                    return new BoolIndex(getter, preds, always, rowCount, tableCol, wildcardMask64);
                 }
             }
 
-            if (underlying == typeof(decimal)) return CreateRangeIndex<decimal>(colExpr, isNullable, scope, options, preds, always, rowCount, false);
-            if (underlying == typeof(int)) return CreateRangeIndex<int>(colExpr, isNullable, scope, options, preds, always, rowCount, false);
-            if (underlying == typeof(long)) return CreateRangeIndex<long>(colExpr, isNullable, scope, options, preds, always, rowCount, false);
-            if (underlying == typeof(double)) return CreateRangeIndex<double>(colExpr, isNullable, scope, options, preds, always, rowCount, true);
-            if (underlying == typeof(float)) return CreateRangeIndex<float>(colExpr, isNullable, scope, options, preds, always, rowCount, true);
-            if (underlying == typeof(short)) return CreateRangeIndex<short>(colExpr, isNullable, scope, options, preds, always, rowCount, false);
-            if (underlying == typeof(ushort)) return CreateRangeIndex<ushort>(colExpr, isNullable, scope, options, preds, always, rowCount, false);
-            if (underlying == typeof(byte)) return CreateRangeIndex<byte>(colExpr, isNullable, scope, options, preds, always, rowCount, false);
-            if (underlying == typeof(sbyte)) return CreateRangeIndex<sbyte>(colExpr, isNullable, scope, options, preds, always, rowCount, false);
-            if (underlying == typeof(uint)) return CreateRangeIndex<uint>(colExpr, isNullable, scope, options, preds, always, rowCount, false);
-            if (underlying == typeof(ulong)) return CreateRangeIndex<ulong>(colExpr, isNullable, scope, options, preds, always, rowCount, false);
-            if (underlying == typeof(DateTime)) return CreateRangeIndex<DateTime>(colExpr, isNullable, scope, options, preds, always, rowCount, false);
-            if (underlying == typeof(DateTimeOffset)) return CreateRangeIndex<DateTimeOffset>(colExpr, isNullable, scope, options, preds, always, rowCount, false);
-            if (underlying == typeof(TimeSpan)) return CreateRangeIndex<TimeSpan>(colExpr, isNullable, scope, options, preds, always, rowCount, false);
+            if (underlying == typeof(decimal)) return CreateRangeIndex<decimal>(colExpr, isNullable, scope, options, preds, always, rowCount, false, tableCol, wildcardMask64);
+            if (underlying == typeof(int)) return CreateRangeIndex<int>(colExpr, isNullable, scope, options, preds, always, rowCount, false, tableCol, wildcardMask64);
+            if (underlying == typeof(long)) return CreateRangeIndex<long>(colExpr, isNullable, scope, options, preds, always, rowCount, false, tableCol, wildcardMask64);
+            if (underlying == typeof(double)) return CreateRangeIndex<double>(colExpr, isNullable, scope, options, preds, always, rowCount, true, tableCol, wildcardMask64);
+            if (underlying == typeof(float)) return CreateRangeIndex<float>(colExpr, isNullable, scope, options, preds, always, rowCount, true, tableCol, wildcardMask64);
+            if (underlying == typeof(short)) return CreateRangeIndex<short>(colExpr, isNullable, scope, options, preds, always, rowCount, false, tableCol, wildcardMask64);
+            if (underlying == typeof(ushort)) return CreateRangeIndex<ushort>(colExpr, isNullable, scope, options, preds, always, rowCount, false, tableCol, wildcardMask64);
+            if (underlying == typeof(byte)) return CreateRangeIndex<byte>(colExpr, isNullable, scope, options, preds, always, rowCount, false, tableCol, wildcardMask64);
+            if (underlying == typeof(sbyte)) return CreateRangeIndex<sbyte>(colExpr, isNullable, scope, options, preds, always, rowCount, false, tableCol, wildcardMask64);
+            if (underlying == typeof(uint)) return CreateRangeIndex<uint>(colExpr, isNullable, scope, options, preds, always, rowCount, false, tableCol, wildcardMask64);
+            if (underlying == typeof(ulong)) return CreateRangeIndex<ulong>(colExpr, isNullable, scope, options, preds, always, rowCount, false, tableCol, wildcardMask64);
+            if (underlying == typeof(DateTime)) return CreateRangeIndex<DateTime>(colExpr, isNullable, scope, options, preds, always, rowCount, false, tableCol, wildcardMask64);
+            if (underlying == typeof(DateTimeOffset)) return CreateRangeIndex<DateTimeOffset>(colExpr, isNullable, scope, options, preds, always, rowCount, false, tableCol, wildcardMask64);
+            if (underlying == typeof(TimeSpan)) return CreateRangeIndex<TimeSpan>(colExpr, isNullable, scope, options, preds, always, rowCount, false, tableCol, wildcardMask64);
             return null;
         }
 
         private static IndexedColumn CreateRangeIndex<T>(Expression colExpr, bool isNullable, ExpressionScope scope, RuleEngineOptions options,
-            CellExpr?[] preds, bool[] always, int rowCount, bool checkNaN) where T : struct, IComparable<T>
+            CellExpr?[] preds, bool[] always, int rowCount, bool checkNaN, int tableCol, ulong wildcardMask64) where T : struct, IComparable<T>
         {
             if (isNullable)
             {
                 var getter = CompileTyped<T?>(colExpr, scope, options);
-                return new NullableRangeIndex<T>(getter, preds, always, rowCount, checkNaN);
+                return new NullableRangeIndex<T>(getter, preds, always, rowCount, checkNaN, tableCol, wildcardMask64);
             }
             else
             {
                 var getter = CompileTyped<T>(colExpr, scope, options);
-                return new RangeIndex<T>(getter, preds, always, rowCount, checkNaN);
+                return new RangeIndex<T>(getter, preds, always, rowCount, checkNaN, tableCol, wildcardMask64);
             }
         }
 
@@ -2027,9 +2254,9 @@ namespace BetterRulesEngine
         private sealed class RowVerifier
         {
             public static readonly RowVerifier CompileFault = new RowVerifier(null);
-            private readonly Func<object?[], bool>[]? _cells;
+            private readonly (int TableCol, Func<object?[], bool> Cell)[]? _cells;
 
-            public RowVerifier(Func<object?[], bool>[]? cells) => _cells = cells;
+            public RowVerifier((int TableCol, Func<object?[], bool> Cell)[]? cells) => _cells = cells;
 
             public bool TryEvaluate(object?[] frame, out bool passed, out Exception? error)
             {
@@ -2045,7 +2272,39 @@ namespace BetterRulesEngine
                     var cells = _cells;
                     for (var i = 0; i < cells.Length; i++)
                     {
-                        if (!cells[i](frame))
+                        if (!cells[i].Cell(frame))
+                        {
+                            passed = false;
+                            return true;
+                        }
+                    }
+
+                    passed = true;
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    passed = false;
+                    error = ex;
+                    return false;
+                }
+            }
+
+            public bool TryEvaluateBefore(object?[] frame, int stopBeforeTableCol, out bool passed, out Exception? error)
+            {
+                error = null;
+                if (_cells == null)
+                {
+                    passed = false;
+                    return false;
+                }
+
+                try
+                {
+                    var cells = _cells;
+                    for (var i = 0; i < cells.Length && cells[i].TableCol < stopBeforeTableCol; i++)
+                    {
+                        if (!cells[i].Cell(frame))
                         {
                             passed = false;
                             return true;
@@ -2121,9 +2380,19 @@ namespace BetterRulesEngine
 
         private abstract class IndexedColumn
         {
-            public abstract bool TryMatch64(object?[] frame, out ulong mask);
-            public abstract bool TryLookupWide(object?[] frame, out BucketRef bucket);
-            public abstract bool TryTestRow(object?[] frame, int row, out bool matched);
+            protected IndexedColumn(int tableColumnIndex, ulong wildcardMask64)
+            {
+                TableColumnIndex = tableColumnIndex;
+                WildcardMask64 = wildcardMask64;
+            }
+
+            public int TableColumnIndex { get; }
+            public ulong WildcardMask64 { get; }
+            public ulong[]? NonWildcardWords { get; set; }
+
+            public abstract bool TryMatch64(object?[] frame, out ulong mask, out Exception? error);
+            public abstract bool TryLookupWide(object?[] frame, out BucketRef bucket, out Exception? error);
+            public abstract bool TryTestRow(object?[] frame, int row, out bool matched, out Exception? error);
 
             protected static int ClassifySingleRow(ulong[] words, int offset, int wordCount)
             {
@@ -2153,7 +2422,8 @@ namespace BetterRulesEngine
             private readonly int _wordCount;
             private readonly bool _checkNaN;
 
-            protected RangeIndexBase(CellExpr?[] preds, bool[] always, int rowCount, bool checkNaN)
+            protected RangeIndexBase(CellExpr?[] preds, bool[] always, int rowCount, bool checkNaN, int tableCol, ulong wildcardMask64)
+                : base(tableCol, wildcardMask64)
             {
                 _checkNaN = checkNaN;
                 _wordCount = (rowCount + 63) / 64;
@@ -2338,25 +2608,25 @@ namespace BetterRulesEngine
         {
             private readonly Func<object?[], T> _getter;
 
-            public RangeIndex(Func<object?[], T> getter, CellExpr?[] preds, bool[] always, int rowCount, bool checkNaN)
-                : base(preds, always, rowCount, checkNaN) => _getter = getter;
+            public RangeIndex(Func<object?[], T> getter, CellExpr?[] preds, bool[] always, int rowCount, bool checkNaN, int tableCol, ulong wildcardMask64)
+                : base(preds, always, rowCount, checkNaN, tableCol, wildcardMask64) => _getter = getter;
 
-            public override bool TryMatch64(object?[] frame, out ulong mask)
+            public override bool TryMatch64(object?[] frame, out ulong mask, out Exception? error)
             {
-                try { mask = MatchValue64(_getter(frame)); return true; }
-                catch (Exception) { mask = 0; return false; }
+                try { mask = MatchValue64(_getter(frame)); error = null; return true; }
+                catch (Exception ex) { mask = 0; error = ex; return false; }
             }
 
-            public override bool TryLookupWide(object?[] frame, out BucketRef bucket)
+            public override bool TryLookupWide(object?[] frame, out BucketRef bucket, out Exception? error)
             {
-                try { bucket = LookupValueWide(_getter(frame)); return true; }
-                catch (Exception) { bucket = default; return false; }
+                try { bucket = LookupValueWide(_getter(frame)); error = null; return true; }
+                catch (Exception ex) { bucket = default; error = ex; return false; }
             }
 
-            public override bool TryTestRow(object?[] frame, int row, out bool matched)
+            public override bool TryTestRow(object?[] frame, int row, out bool matched, out Exception? error)
             {
-                try { matched = TestValueRow(_getter(frame), row); return true; }
-                catch (Exception) { matched = false; return false; }
+                try { matched = TestValueRow(_getter(frame), row); error = null; return true; }
+                catch (Exception ex) { matched = false; error = ex; return false; }
             }
         }
 
@@ -2364,40 +2634,43 @@ namespace BetterRulesEngine
         {
             private readonly Func<object?[], T?> _getter;
 
-            public NullableRangeIndex(Func<object?[], T?> getter, CellExpr?[] preds, bool[] always, int rowCount, bool checkNaN)
-                : base(preds, always, rowCount, checkNaN) => _getter = getter;
+            public NullableRangeIndex(Func<object?[], T?> getter, CellExpr?[] preds, bool[] always, int rowCount, bool checkNaN, int tableCol, ulong wildcardMask64)
+                : base(preds, always, rowCount, checkNaN, tableCol, wildcardMask64) => _getter = getter;
 
-            public override bool TryMatch64(object?[] frame, out ulong mask)
+            public override bool TryMatch64(object?[] frame, out ulong mask, out Exception? error)
             {
                 try
                 {
                     var v = _getter(frame);
                     mask = v.HasValue ? MatchValue64(v.Value) : NullMask64;
+                    error = null;
                     return true;
                 }
-                catch (Exception) { mask = 0; return false; }
+                catch (Exception ex) { mask = 0; error = ex; return false; }
             }
 
-            public override bool TryLookupWide(object?[] frame, out BucketRef bucket)
+            public override bool TryLookupWide(object?[] frame, out BucketRef bucket, out Exception? error)
             {
                 try
                 {
                     var v = _getter(frame);
                     bucket = v.HasValue ? LookupValueWide(v.Value) : NullBucket;
+                    error = null;
                     return true;
                 }
-                catch (Exception) { bucket = default; return false; }
+                catch (Exception ex) { bucket = default; error = ex; return false; }
             }
 
-            public override bool TryTestRow(object?[] frame, int row, out bool matched)
+            public override bool TryTestRow(object?[] frame, int row, out bool matched, out Exception? error)
             {
                 try
                 {
                     var v = _getter(frame);
                     matched = v.HasValue ? TestValueRow(v.Value, row) : NullBucket.Contains(row);
+                    error = null;
                     return true;
                 }
-                catch (Exception) { matched = false; return false; }
+                catch (Exception ex) { matched = false; error = ex; return false; }
             }
         }
 
@@ -2411,7 +2684,8 @@ namespace BetterRulesEngine
             private readonly BucketRef _otherBucket;
             private readonly BucketRef _nullBucket;
 
-            public StringEqualityIndex(Func<object?[], string?> getter, CellExpr?[] preds, bool[] always, int rowCount)
+            public StringEqualityIndex(Func<object?[], string?> getter, CellExpr?[] preds, bool[] always, int rowCount, int tableCol, ulong wildcardMask64)
+                : base(tableCol, wildcardMask64)
             {
                 _getter = getter;
                 var keys = new List<string>();
@@ -2533,33 +2807,35 @@ namespace BetterRulesEngine
                 }
             }
 
-            public override bool TryMatch64(object?[] frame, out ulong mask)
+            public override bool TryMatch64(object?[] frame, out ulong mask, out Exception? error)
             {
                 try
                 {
                     var s = _getter(frame);
                     if (s == null) mask = _nullMask64;
                     else if (!_map64!.TryGetValue(s, out mask)) mask = _otherMask64;
+                    error = null;
                     return true;
                 }
-                catch (Exception) { mask = 0; return false; }
+                catch (Exception ex) { mask = 0; error = ex; return false; }
             }
 
-            public override bool TryLookupWide(object?[] frame, out BucketRef bucket)
+            public override bool TryLookupWide(object?[] frame, out BucketRef bucket, out Exception? error)
             {
                 try
                 {
                     var s = _getter(frame);
                     if (s == null) bucket = _nullBucket;
                     else if (!_mapWide!.TryGetValue(s, out bucket)) bucket = _otherBucket;
+                    error = null;
                     return true;
                 }
-                catch (Exception) { bucket = default; return false; }
+                catch (Exception ex) { bucket = default; error = ex; return false; }
             }
 
-            public override bool TryTestRow(object?[] frame, int row, out bool matched)
+            public override bool TryTestRow(object?[] frame, int row, out bool matched, out Exception? error)
             {
-                if (!TryLookupWide(frame, out var bucket)) { matched = false; return false; }
+                if (!TryLookupWide(frame, out var bucket, out error)) { matched = false; return false; }
                 matched = bucket.Contains(row);
                 return true;
             }
@@ -2574,7 +2850,8 @@ namespace BetterRulesEngine
             protected readonly BucketRef FalseBucket;
             protected readonly BucketRef NullBucket;
 
-            protected BoolIndexBase(CellExpr?[] preds, bool[] always, int rowCount)
+            protected BoolIndexBase(CellExpr?[] preds, bool[] always, int rowCount, int tableCol, ulong wildcardMask64)
+                : base(tableCol, wildcardMask64)
             {
                 if (rowCount <= 64)
                 {
@@ -2646,25 +2923,25 @@ namespace BetterRulesEngine
         {
             private readonly Func<object?[], bool> _getter;
 
-            public BoolIndex(Func<object?[], bool> getter, CellExpr?[] preds, bool[] always, int rowCount)
-                : base(preds, always, rowCount) => _getter = getter;
+            public BoolIndex(Func<object?[], bool> getter, CellExpr?[] preds, bool[] always, int rowCount, int tableCol, ulong wildcardMask64)
+                : base(preds, always, rowCount, tableCol, wildcardMask64) => _getter = getter;
 
-            public override bool TryMatch64(object?[] frame, out ulong mask)
+            public override bool TryMatch64(object?[] frame, out ulong mask, out Exception? error)
             {
-                try { mask = _getter(frame) ? TrueMask64 : FalseMask64; return true; }
-                catch (Exception) { mask = 0; return false; }
+                try { mask = _getter(frame) ? TrueMask64 : FalseMask64; error = null; return true; }
+                catch (Exception ex) { mask = 0; error = ex; return false; }
             }
 
-            public override bool TryLookupWide(object?[] frame, out BucketRef bucket)
+            public override bool TryLookupWide(object?[] frame, out BucketRef bucket, out Exception? error)
             {
-                try { bucket = _getter(frame) ? TrueBucket : FalseBucket; return true; }
-                catch (Exception) { bucket = default; return false; }
+                try { bucket = _getter(frame) ? TrueBucket : FalseBucket; error = null; return true; }
+                catch (Exception ex) { bucket = default; error = ex; return false; }
             }
 
-            public override bool TryTestRow(object?[] frame, int row, out bool matched)
+            public override bool TryTestRow(object?[] frame, int row, out bool matched, out Exception? error)
             {
-                try { matched = (_getter(frame) ? TrueBucket : FalseBucket).Contains(row); return true; }
-                catch (Exception) { matched = false; return false; }
+                try { matched = (_getter(frame) ? TrueBucket : FalseBucket).Contains(row); error = null; return true; }
+                catch (Exception ex) { matched = false; error = ex; return false; }
             }
         }
 
@@ -2672,40 +2949,43 @@ namespace BetterRulesEngine
         {
             private readonly Func<object?[], bool?> _getter;
 
-            public NullableBoolIndex(Func<object?[], bool?> getter, CellExpr?[] preds, bool[] always, int rowCount)
-                : base(preds, always, rowCount) => _getter = getter;
+            public NullableBoolIndex(Func<object?[], bool?> getter, CellExpr?[] preds, bool[] always, int rowCount, int tableCol, ulong wildcardMask64)
+                : base(preds, always, rowCount, tableCol, wildcardMask64) => _getter = getter;
 
-            public override bool TryMatch64(object?[] frame, out ulong mask)
+            public override bool TryMatch64(object?[] frame, out ulong mask, out Exception? error)
             {
                 try
                 {
                     var v = _getter(frame);
                     mask = v.HasValue ? (v.Value ? TrueMask64 : FalseMask64) : NullMask64;
+                    error = null;
                     return true;
                 }
-                catch (Exception) { mask = 0; return false; }
+                catch (Exception ex) { mask = 0; error = ex; return false; }
             }
 
-            public override bool TryLookupWide(object?[] frame, out BucketRef bucket)
+            public override bool TryLookupWide(object?[] frame, out BucketRef bucket, out Exception? error)
             {
                 try
                 {
                     var v = _getter(frame);
                     bucket = v.HasValue ? (v.Value ? TrueBucket : FalseBucket) : NullBucket;
+                    error = null;
                     return true;
                 }
-                catch (Exception) { bucket = default; return false; }
+                catch (Exception ex) { bucket = default; error = ex; return false; }
             }
 
-            public override bool TryTestRow(object?[] frame, int row, out bool matched)
+            public override bool TryTestRow(object?[] frame, int row, out bool matched, out Exception? error)
             {
                 try
                 {
                     var v = _getter(frame);
                     matched = (v.HasValue ? (v.Value ? TrueBucket : FalseBucket) : NullBucket).Contains(row);
+                    error = null;
                     return true;
                 }
-                catch (Exception) { matched = false; return false; }
+                catch (Exception ex) { matched = false; error = ex; return false; }
             }
         }
     }
