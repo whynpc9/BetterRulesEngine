@@ -1166,4 +1166,89 @@ public class P1TablePerformanceTests
             Assert.Equal(["Enumerate", "SeeMutated"], hits.Select(h => h.Row).ToArray());
         }
     }
+
+    [Fact]
+    public void Indexed_column_fault_explains_null_dereference_matching_evaluate()
+    {
+        foreach (var padRows in new[] { 0, 80 })
+        {
+            // 1. Direct indexed column fault on order.Number.Length (col 0) with order.Number == null.
+            var rows1 = new List<DecisionRow>
+            {
+                new("Long", ["> 3"], ["\"Long\""]),
+            };
+            for (var i = 0; i < padRows; i++) rows1.Add(new DecisionRow($"Pad{i}", [$"{i + 100}"], [$"\"P{i}\""]));
+
+            var table1 = new DecisionTable
+            {
+                HitPolicy = HitPolicy.First,
+                Inputs = ["order.Number.Length"],
+                Outputs = ["Tag"],
+                Rows = rows1,
+            };
+            var engine1 = new RuleEngine([new Workflow { WorkflowName = "N1", DecisionTable = table1 }]);
+            var broken = MakeOrder(10m, 5, number: null);
+
+            var evalFault1 = Assert.IsType<DecisionCellException>(engine1.Evaluate("N1", ("order", broken))[0].Exception);
+            var agg1 = Assert.Throws<AggregateException>(() => engine1.EvaluateTable("N1", ("order", broken)));
+            var cell1 = Assert.IsType<DecisionCellException>(Assert.Single(agg1.InnerExceptions));
+
+            Assert.NotNull(cell1.Failure);
+            Assert.Equal(evalFault1.Message, cell1.Message);
+            Assert.Equal(evalFault1.Failure!.Message, cell1.Failure!.Message);
+            Assert.Equal(evalFault1.Failure.Part, cell1.Failure.Part);
+            Assert.Equal("Row 1 `Long`, input `order.Number.Length`, cell `> 3`: `order.Number` is null, so `.Length` cannot be read.", cell1.Message);
+            Assert.IsType<NullReferenceException>(cell1.InnerException);
+
+            // 2. Trailing indexed column fault (col 0 = order.Quantity filters Row 0 out, col 1 = order.Number.Length faults Row 1).
+            var rows2 = new List<DecisionRow>
+            {
+                new("Skipped", ["10", "> 3"], ["\"R0\""]),
+                new("Target", ["5", "> 3"], ["\"R1\""]),
+            };
+            for (var i = 0; i < padRows; i++) rows2.Add(new DecisionRow($"Pad{i}", [$"{i + 100}", "> 3"], [$"\"P{i}\""]));
+
+            var table2 = new DecisionTable
+            {
+                HitPolicy = HitPolicy.First,
+                Inputs = ["order.Quantity", "order.Number.Length"],
+                Outputs = ["Tag"],
+                Rows = rows2,
+            };
+            var engine2 = new RuleEngine([new Workflow { WorkflowName = "N2", DecisionTable = table2 }]);
+            var evalFault2 = Assert.IsType<DecisionCellException>(engine2.Evaluate("N2", ("order", broken))[1].Exception);
+            var agg2 = Assert.Throws<AggregateException>(() => engine2.EvaluateTable("N2", ("order", broken)));
+            var cell2 = Assert.IsType<DecisionCellException>(Assert.Single(agg2.InnerExceptions));
+
+            Assert.NotNull(cell2.Failure);
+            Assert.Equal(evalFault2.Message, cell2.Message);
+            Assert.Equal(evalFault2.Failure!.Message, cell2.Failure!.Message);
+            Assert.Equal("Row 2 `Target`, input `order.Number.Length`, cell `> 3`: `order.Number` is null, so `.Length` cannot be read.", cell2.Message);
+
+            // 3. Collect with multiple faulting rows shares cached trace and explains every row identically to Evaluate.
+            var rows3 = new List<DecisionRow>
+            {
+                new("A", ["5", "> 3"], ["\"A\""]),
+                new("B", ["5", "< 10"], ["\"B\""]),
+            };
+            for (var i = 0; i < padRows; i++) rows3.Add(new DecisionRow($"Pad{i}", [$"{i + 100}", "> 3"], [$"\"P{i}\""]));
+
+            var table3 = new DecisionTable
+            {
+                HitPolicy = HitPolicy.Collect,
+                Inputs = ["order.Quantity", "order.Number.Length"],
+                Outputs = ["Tag"],
+                Rows = rows3,
+            };
+            var engine3 = new RuleEngine([new Workflow { WorkflowName = "N3", DecisionTable = table3 }]);
+            var agg3 = Assert.Throws<AggregateException>(() => engine3.EvaluateTable("N3", ("order", broken)));
+            Assert.Equal(2, agg3.InnerExceptions.Count);
+            var cA = Assert.IsType<DecisionCellException>(agg3.InnerExceptions[0]);
+            var cB = Assert.IsType<DecisionCellException>(agg3.InnerExceptions[1]);
+            Assert.Equal("Row 1 `A`, input `order.Number.Length`, cell `> 3`: `order.Number` is null, so `.Length` cannot be read.", cA.Message);
+            Assert.Equal("Row 2 `B`, input `order.Number.Length`, cell `< 10`: `order.Number` is null, so `.Length` cannot be read.", cB.Message);
+            Assert.NotNull(cA.Failure);
+            Assert.NotNull(cB.Failure);
+        }
+    }
 }

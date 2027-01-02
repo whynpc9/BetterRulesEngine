@@ -1583,6 +1583,8 @@ namespace BetterRulesEngine
             public ulong Mask64;
             public BucketRef Bucket;
             public Exception? Error;
+            public bool TraceComputed;
+            public TraceRun? Trace;
         }
 
         private DecisionResult HandleColumnFault64(object?[] frame, int failedIndexedCol, Exception colEx, ulong candidateMask, CancellationToken cancellationToken)
@@ -1593,6 +1595,8 @@ namespace BetterRulesEngine
             }
 
             var failedTableCol = _indexedColumns[failedIndexedCol].TableColumnIndex;
+            var failedTraceComputed = false;
+            TraceRun? failedTrace = null;
             LaterColState[]? laterCache = null;
             DecisionHit? firstHit = null;
             List<DecisionHit>? multiHits = null;
@@ -1603,7 +1607,8 @@ namespace BetterRulesEngine
                 cancellationToken.ThrowIfCancellationRequested();
                 var r = BitOps.TrailingZeroCount(mask);
                 mask &= mask - 1;
-                if (ProcessRowOnColumnFault(r, frame, failedIndexedCol, failedTableCol, colEx, cancellationToken, ref laterCache,
+                if (ProcessRowOnColumnFault(r, frame, failedIndexedCol, failedTableCol, colEx, cancellationToken,
+                        ref failedTraceComputed, ref failedTrace, ref laterCache,
                         ref firstHit, ref multiHits, ref errors, out var earlyResult))
                 {
                     return earlyResult!;
@@ -1622,6 +1627,8 @@ namespace BetterRulesEngine
             }
 
             var failedTableCol = _indexedColumns[failedIndexedCol].TableColumnIndex;
+            var failedTraceComputed = false;
+            TraceRun? failedTrace = null;
             LaterColState[]? laterCache = null;
             DecisionHit? firstHit = null;
             List<DecisionHit>? multiHits = null;
@@ -1630,7 +1637,8 @@ namespace BetterRulesEngine
             if (singleRow >= 0)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (ProcessRowOnColumnFault(singleRow, frame, failedIndexedCol, failedTableCol, colEx, cancellationToken, ref laterCache,
+                if (ProcessRowOnColumnFault(singleRow, frame, failedIndexedCol, failedTableCol, colEx, cancellationToken,
+                        ref failedTraceComputed, ref failedTrace, ref laterCache,
                         ref firstHit, ref multiHits, ref errors, out var earlyResult))
                 {
                     return earlyResult!;
@@ -1644,7 +1652,8 @@ namespace BetterRulesEngine
                 for (var r = 0; r < _rowCount; r++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (ProcessRowOnColumnFault(r, frame, failedIndexedCol, failedTableCol, colEx, cancellationToken, ref laterCache,
+                    if (ProcessRowOnColumnFault(r, frame, failedIndexedCol, failedTableCol, colEx, cancellationToken,
+                            ref failedTraceComputed, ref failedTrace, ref laterCache,
                             ref firstHit, ref multiHits, ref errors, out var earlyResult))
                     {
                         return earlyResult!;
@@ -1666,7 +1675,8 @@ namespace BetterRulesEngine
                         cancellationToken.ThrowIfCancellationRequested();
                         var r = (w << 6) + BitOps.TrailingZeroCount(word);
                         word &= word - 1;
-                        if (ProcessRowOnColumnFault(r, frame, failedIndexedCol, failedTableCol, colEx, cancellationToken, ref laterCache,
+                        if (ProcessRowOnColumnFault(r, frame, failedIndexedCol, failedTableCol, colEx, cancellationToken,
+                                ref failedTraceComputed, ref failedTrace, ref laterCache,
                                 ref firstHit, ref multiHits, ref errors, out var earlyResult))
                         {
                             return earlyResult!;
@@ -1679,7 +1689,7 @@ namespace BetterRulesEngine
         }
 
         private bool ProcessRowOnColumnFault(int r, object?[] frame, int failedIndexedCol, int failedTableCol, Exception colEx,
-            CancellationToken cancellationToken, ref LaterColState[]? laterCache,
+            CancellationToken cancellationToken, ref bool failedTraceComputed, ref TraceRun? failedTrace, ref LaterColState[]? laterCache,
             ref DecisionHit? firstHit, ref List<DecisionHit>? multiHits, ref List<RuleError>? errors, out DecisionResult? earlyResult)
         {
             earlyResult = null;
@@ -1710,7 +1720,7 @@ namespace BetterRulesEngine
 
                 if (row.Conditions[failedTableCol] != null)
                 {
-                    return RecordFaultError(BuildColumnFaultError(r, failedTableCol, frame, colEx), ref errors);
+                    return RecordFaultError(BuildColumnFaultError(r, failedTableCol, frame, colEx, ref failedTraceComputed, ref failedTrace), ref errors);
                 }
 
                 // Wildcard on failedTableCol: evaluate only verifier cells strictly after failedTableCol
@@ -1732,7 +1742,7 @@ namespace BetterRulesEngine
                 // All indexed columns strictly before failedIndexedCol already matched row r; never re-read them.
                 if (row.Conditions[failedTableCol] != null)
                 {
-                    return RecordFaultError(BuildColumnFaultError(r, failedTableCol, frame, colEx), ref errors);
+                    return RecordFaultError(BuildColumnFaultError(r, failedTableCol, frame, colEx, ref failedTraceComputed, ref failedTrace), ref errors);
                 }
 
                 // Wildcard on failedTableCol: check only later indexed columns (< verifierFirstCol) via cache,
@@ -1746,7 +1756,10 @@ namespace BetterRulesEngine
                     if (row.Conditions[laterTableCol] == null) continue;
                     if (!TryTestLaterIndexedColumn(j, failedIndexedCol, r, frame, cancellationToken, ref laterCache, out var matched, out var laterErr))
                     {
-                        return RecordFaultError(BuildColumnFaultError(r, laterTableCol, frame, laterErr!), ref errors);
+                        ref var laterState = ref laterCache![j - failedIndexedCol - 1];
+                        return RecordFaultError(
+                            BuildColumnFaultError(r, laterTableCol, frame, laterErr!, ref laterState.TraceComputed, ref laterState.Trace),
+                            ref errors);
                     }
 
                     if (!matched) return false;
@@ -1876,14 +1889,29 @@ namespace BetterRulesEngine
             return new DecisionResult(_workflowPlan, frame, _rowCount, hits);
         }
 
-        private RuleError BuildColumnFaultError(int r, int tableCol, object?[] frame, Exception colEx)
+        private RuleError BuildColumnFaultError(int r, int tableCol, object?[] frame, Exception colEx, ref bool traceComputed, ref TraceRun? cachedTrace)
         {
             var program = _rules[r];
             var row = program.Node.Row!;
             var rule = program.Node.Rule;
-            RuleException condError = _options.ExplainErrors
-                ? (RuleException)DecisionTableRules.CellFailure(row, tableCol, false, colEx, null)
-                : new ErrorCause(colEx, rule.Expression, null).ToException($"Error while executing rule : {rule.RuleName}", rule.RuleName);
+            RuleException condError;
+            if (_options.ExplainErrors && !(colEx is RuleExpressionException) && TracedExpression.IsWorthRepeating(colEx))
+            {
+                if (!traceComputed)
+                {
+                    traceComputed = true;
+                    cachedTrace = _scope.Trace<object?>(_table.Inputs[tableCol], frame);
+                }
+
+                condError = cachedTrace != null && cachedTrace.Repeats(colEx)
+                    ? (RuleException)DecisionTableRules.CellFailure(row, tableCol, false, colEx, cachedTrace.Failure)
+                    : new ErrorCause(colEx, rule.Expression, null).ToException($"Error while executing rule : {rule.RuleName}", rule.RuleName);
+            }
+            else
+            {
+                condError = new ErrorCause(colEx, rule.Expression, null).ToException($"Error while executing rule : {rule.RuleName}", rule.RuleName);
+            }
+
             if (_options.ThrowOnError) throw condError;
             var faulted = new RuleResult(program, RuleStatus.Faulted, frame, condError, null);
             return new RuleError(faulted, condError, false);
