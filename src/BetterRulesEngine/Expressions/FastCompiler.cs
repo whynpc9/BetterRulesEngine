@@ -3084,8 +3084,7 @@ namespace BetterRulesEngine
             if (to == typeof(object))
             {
                 if (!Emit(node.Operand)) return false;
-                if (from == typeof(bool)) _il.Emit(OpCodes.Call, BoxBoolMethod);
-                else if (from.IsValueType) _il.Emit(OpCodes.Box, from);
+                if (from.IsValueType) _il.Emit(OpCodes.Box, from);
                 return true;
             }
 

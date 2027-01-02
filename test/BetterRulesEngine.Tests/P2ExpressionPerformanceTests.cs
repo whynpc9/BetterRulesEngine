@@ -446,4 +446,62 @@ public class P2ExpressionPerformanceTests
         Assert.Equal([MatchStatus.Faulted, MatchStatus.NotEvaluated], explained.Select(r => r.Status));
         Assert.IsType<InvalidOperationException>(explained[0].Cells[0].Error?.InnerException);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Explicit_bool_boxing_preserves_distinct_reference_identity(bool otherCompiler)
+    {
+        var engine = CreateEngine(otherCompiler);
+        var box = engine.Compile<bool, object>("object(flag)", "flag");
+
+        var t1 = box(true);
+        var t2 = box(true);
+        var f1 = box(false);
+        var f2 = box(false);
+
+        Assert.Equal(true, t1);
+        Assert.Equal(true, t2);
+        Assert.False(ReferenceEquals(t1, t2));
+        Assert.Equal(false, f1);
+        Assert.Equal(false, f2);
+        Assert.False(ReferenceEquals(f1, f2));
+    }
+
+    [Fact]
+    public void ConditionCache_handles_long_flat_binary_chains_without_stack_overflow()
+    {
+        var chain1000 = string.Join(" || ", Enumerable.Range(100, 1000).Select(i => $"_ == {i}"));
+        var chain2500 = string.Join(" || ", Enumerable.Range(100, 2500).Select(i => $"_ == {i}"));
+
+        // ExplainTable checks all rows upfront via ConditionCache.Check (iterative IsPureExpression) on all TFMs.
+        var table = new DecisionTable
+        {
+            Inputs = ["x"],
+            Rows =
+            [
+                new("Short", ["_ == 1"], []),
+                new("Deep", [chain2500], []),
+            ],
+        };
+        var engine = new RuleEngine([new Workflow { WorkflowName = "T", DecisionTable = table }]);
+        var shortExplained = engine.ExplainTable("T", ("x", 1));
+        Assert.Equal([MatchStatus.Matched, MatchStatus.NotEvaluated], shortExplained.Select(r => r.Status));
+
+        // Full compile + evaluate on a 1,000-term chain across all TFMs (including net48).
+        var evalTable = new DecisionTable
+        {
+            Inputs = ["x"],
+            Rows = [new("Eval1000", [chain1000], [])],
+        };
+        var evalEngine = new RuleEngine([new Workflow { WorkflowName = "E", DecisionTable = evalTable }]);
+        Assert.Equal(MatchStatus.Matched, evalEngine.ExplainTable("E", ("x", 1099))[0].Status);
+        Assert.True(evalEngine.EvaluateExpression<bool>(chain1000.Replace("_", "x"), ("x", 1099)));
+
+#if !NETFRAMEWORK
+        // On .NET 8/10 (FastCompiler), also compile + evaluate the full 2,500-term chain end-to-end.
+        Assert.Equal(MatchStatus.Matched, engine.ExplainTable("T", ("x", 2599))[1].Status);
+        Assert.True(engine.EvaluateExpression<bool>(chain2500.Replace("_", "x"), ("x", 2599)));
+#endif
+    }
 }

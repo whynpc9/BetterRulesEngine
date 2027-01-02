@@ -48,59 +48,85 @@ namespace BetterRulesEngine
                 _ => new Lazy<Entry>(() => new Entry(scope, text), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
         }
 
-        private static bool IsPureExpression(Expression? node)
+        private static bool IsPureExpression(Expression? root)
         {
-            if (node == null) return true;
-            RuntimeHelpers.EnsureSufficientExecutionStack();
+            if (root == null) return true;
+            Stack<Expression>? stack = null;
+            var current = root;
 
-            switch (node)
+            while (true)
             {
-                case ConstantExpression _:
-                case ParameterExpression _:
-                case DefaultExpression _:
-                    return true;
-                case UnaryExpression u:
-                    if (u.NodeType == ExpressionType.Throw || FrameLambda.FreeVariables.IsAssignment(u.NodeType)) return false;
-                    if (u.Method != null && !IsPureOperatorMethod(u.Method)) return false;
-                    return IsPureExpression(u.Operand);
-                case BinaryExpression b:
-                    if (b.Conversion != null || FrameLambda.FreeVariables.IsAssignment(b.NodeType)) return false;
-                    if (b.Method != null && !IsPureOperatorMethod(b.Method)) return false;
-                    return IsPureExpression(b.Left) && IsPureExpression(b.Right);
-                case ConditionalExpression c:
-                    return IsPureExpression(c.Test) && IsPureExpression(c.IfTrue) && IsPureExpression(c.IfFalse);
-                case TypeBinaryExpression tb:
-                    return IsPureExpression(tb.Expression);
-                case NewArrayExpression na:
-                    for (var i = 0; i < na.Expressions.Count; i++)
-                    {
-                        if (!IsPureExpression(na.Expressions[i])) return false;
-                    }
-                    return true;
-                case MemberExpression m:
-                    if (!IsPureExpression(m.Expression)) return false;
-                    if (m.Member is FieldInfo) return true;
-                    if (m.Member is PropertyInfo prop) return IsPureProperty(prop, m.Expression?.Type);
-                    return false;
-                case IndexExpression idx:
-                    if (!IsPureExpression(idx.Object)) return false;
-                    if (idx.Indexer != null && !IsPureIndexer(idx.Indexer, idx.Object?.Type)) return false;
-                    for (var i = 0; i < idx.Arguments.Count; i++)
-                    {
-                        if (!IsPureExpression(idx.Arguments[i])) return false;
-                    }
-                    return true;
-                case MethodCallExpression call:
-                    if (!IsPureCall(call)) return false;
-                    if (!IsPureExpression(call.Object)) return false;
-                    for (var i = 0; i < call.Arguments.Count; i++)
-                    {
-                        if (!IsPureExpression(call.Arguments[i])) return false;
-                    }
-                    return true;
-                default:
-                    return false;
+                Expression? next = null;
+                switch (current)
+                {
+                    case ConstantExpression _:
+                    case ParameterExpression _:
+                    case DefaultExpression _:
+                        break;
+                    case UnaryExpression u:
+                        if (u.NodeType == ExpressionType.Throw || FrameLambda.FreeVariables.IsAssignment(u.NodeType)) return false;
+                        if (u.Method != null && !IsPureOperatorMethod(u.Method)) return false;
+                        next = u.Operand;
+                        break;
+                    case BinaryExpression b:
+                        if (b.Conversion != null || FrameLambda.FreeVariables.IsAssignment(b.NodeType)) return false;
+                        if (b.Method != null && !IsPureOperatorMethod(b.Method)) return false;
+                        Push(ref stack, b.Right);
+                        next = b.Left;
+                        break;
+                    case ConditionalExpression c:
+                        Push(ref stack, c.IfFalse);
+                        Push(ref stack, c.IfTrue);
+                        next = c.Test;
+                        break;
+                    case TypeBinaryExpression tb:
+                        next = tb.Expression;
+                        break;
+                    case NewArrayExpression na:
+                        for (var i = na.Expressions.Count - 1; i >= 1; i--) Push(ref stack, na.Expressions[i]);
+                        if (na.Expressions.Count > 0) next = na.Expressions[0];
+                        break;
+                    case MemberExpression m:
+                        if (m.Member is PropertyInfo prop)
+                        {
+                            if (!IsPureProperty(prop, m.Expression?.Type)) return false;
+                        }
+                        else if (!(m.Member is FieldInfo))
+                        {
+                            return false;
+                        }
+
+                        next = m.Expression;
+                        break;
+                    case IndexExpression idx:
+                        if (idx.Indexer != null && !IsPureIndexer(idx.Indexer, idx.Object?.Type)) return false;
+                        for (var i = idx.Arguments.Count - 1; i >= 0; i--) Push(ref stack, idx.Arguments[i]);
+                        next = idx.Object;
+                        break;
+                    case MethodCallExpression call:
+                        if (!IsPureCall(call)) return false;
+                        for (var i = call.Arguments.Count - 1; i >= 0; i--) Push(ref stack, call.Arguments[i]);
+                        next = call.Object;
+                        break;
+                    default:
+                        return false;
+                }
+
+                if (next != null)
+                {
+                    current = next;
+                    continue;
+                }
+
+                if (stack == null || stack.Count == 0) return true;
+                current = stack.Pop();
             }
+        }
+
+        private static void Push(ref Stack<Expression>? stack, Expression? node)
+        {
+            if (node == null || node is ConstantExpression || node is ParameterExpression || node is DefaultExpression) return;
+            (stack ??= new Stack<Expression>()).Push(node);
         }
 
         private static bool IsPureOperatorType(Type? type) =>
