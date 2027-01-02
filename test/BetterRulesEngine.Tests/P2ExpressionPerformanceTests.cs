@@ -555,4 +555,45 @@ public class P2ExpressionPerformanceTests
         Assert.Equal(MatchStatus.Faulted, rowExplained[0].Status);
         Assert.NotNull(rowExplained[0].Cells[0].Error?.Failure);
     }
+
+    public sealed class ExpandoListUserProbe
+    {
+        public int ValueCalls { get; private set; }
+        public string Name { get; set; }
+        public int BadValue
+        {
+            get
+            {
+                ValueCalls++;
+                throw new InvalidOperationException("User probe getter side effect");
+            }
+        }
+    }
+
+    [Fact]
+    public void ExpandoAdapter_ConvertList_does_not_mark_user_class_as_generated_pure_type()
+    {
+        // Trigger ExpandoAdapter.ConvertList -> AdaptExpandoToType -> new DynamicObjectBinder(typeof(ExpandoListUserProbe)).
+        dynamic nested = new ExpandoObject();
+        nested.Name = "second";
+        dynamic root = new ExpandoObject();
+        root.Items = new object[] { new ExpandoListUserProbe { Name = "first" }, (object)nested };
+
+        var table = new DecisionTable
+        {
+            Inputs = ["probe"],
+            Rows = [new("R1", ["_.BadValue > 0"], []), new("R2", [""], [])],
+        };
+        var engine = new RuleEngine([new Workflow { WorkflowName = "T", DecisionTable = table }]);
+
+        Assert.Equal(2, engine.EvaluateExpression<int>("root.Items.Count", ("root", (object)root)));
+
+        var probe = new ExpandoListUserProbe { Name = "probe" };
+        var explained = engine.ExplainTable("T", ("probe", probe));
+
+        Assert.Equal(1, probe.ValueCalls);
+        Assert.Equal([MatchStatus.Faulted, MatchStatus.NotEvaluated], explained.Select(r => r.Status));
+        Assert.IsType<InvalidOperationException>(explained[0].Cells[0].Error?.InnerException);
+        Assert.NotNull(explained[0].Cells[0].Error?.Failure);
+    }
 }

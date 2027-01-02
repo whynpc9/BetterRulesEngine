@@ -187,6 +187,7 @@ namespace BetterRulesEngine
                 var props = new List<DynamicProperty>(k.Names.Length);
                 for (var i = 0; i < k.Names.Length; i++) props.Add(new DynamicProperty(k.Names[i], k.Types[i]));
                 var type = DynamicClassFactory.CreateType(props);
+                DynamicObjectBinder.MarkGeneratedType(type);
                 return new CompiledShape(type);
             });
             _shapesByType.TryAdd(shape.Type, shape);
@@ -464,7 +465,6 @@ namespace BetterRulesEngine
 
         public DynamicObjectBinder(Type type)
         {
-            GeneratedTypes.GetValue(type, static _ => GeneratedMarker);
             Type = type;
             _properties = type.GetProperties()
                 .Where(p => p.CanWrite && p.GetIndexParameters().Length == 0)
@@ -491,6 +491,8 @@ namespace BetterRulesEngine
         public string[] PropertyNames { get; }
         public Type[] PropertyTypes { get; }
         public Dictionary<string, int> PropertyIndex { get; }
+
+        internal static void MarkGeneratedType(Type type) => GeneratedTypes.GetValue(type, static _ => GeneratedMarker);
 
         internal static bool IsGeneratedType(Type type) => GeneratedTypes.TryGetValue(type, out _);
 

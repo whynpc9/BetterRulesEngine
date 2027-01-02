@@ -371,7 +371,9 @@ namespace BetterRulesEngine
                 {
                     var type = Module.DefineType("Row" + ++_count, TypeAttributes.Public | TypeAttributes.Class | TypeAttributes.Sealed);
                     for (var i = 0; i < names.Length; i++) AddProperty(type, names[i], types[i]);
-                    return type.CreateTypeInfo()!.AsType();
+                    var created = type.CreateTypeInfo()!.AsType();
+                    DynamicObjectBinder.MarkGeneratedType(created);
+                    return created;
                 }
             }
 
