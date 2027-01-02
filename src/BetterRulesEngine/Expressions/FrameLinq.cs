@@ -545,14 +545,9 @@ namespace BetterRulesEngine
         internal static T FirstNoPredicate<T>(IEnumerable<T> source)
         {
             if (source == null) throw new ArgumentNullException(nameof(source));
-            if (source.GetType() == typeof(List<T>))
+            if (source is IList<T> list)
             {
-                var list = (List<T>)source;
                 if (list.Count > 0) return list[0];
-            }
-            else if (source is T[] array)
-            {
-                if (array.Length > 0) return array[0];
             }
             else
             {
@@ -567,14 +562,9 @@ namespace BetterRulesEngine
         internal static T FirstOrDefaultNoPredicate<T>(IEnumerable<T> source)
         {
             if (source == null) throw new ArgumentNullException(nameof(source));
-            if (source.GetType() == typeof(List<T>))
+            if (source is IList<T> list)
             {
-                var list = (List<T>)source;
                 if (list.Count > 0) return list[0];
-            }
-            else if (source is T[] array)
-            {
-                if (array.Length > 0) return array[0];
             }
             else
             {

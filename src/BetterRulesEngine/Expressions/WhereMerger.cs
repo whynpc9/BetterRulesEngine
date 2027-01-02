@@ -16,12 +16,8 @@ namespace BetterRulesEngine
     {
         private static readonly MethodInfo AnyMethod = GetPredicateMethod(nameof(Enumerable.Any));
         private static readonly MethodInfo CountMethod = GetPredicateMethod(nameof(Enumerable.Count));
-        private static readonly MethodInfo FirstMethod = GetPredicateMethod(nameof(Enumerable.First));
         private static readonly MethodInfo FirstOrDefaultMethod = GetPredicateMethod(nameof(Enumerable.FirstOrDefault));
-        private static readonly MethodInfo LastMethod = GetPredicateMethod(nameof(Enumerable.Last));
         private static readonly MethodInfo LastOrDefaultMethod = GetPredicateMethod(nameof(Enumerable.LastOrDefault));
-        private static readonly MethodInfo SingleMethod = GetPredicateMethod(nameof(Enumerable.Single));
-        private static readonly MethodInfo SingleOrDefaultMethod = GetPredicateMethod(nameof(Enumerable.SingleOrDefault));
 
         private static readonly Dictionary<(string Name, Type SelectorReturn), MethodInfo> SelectorAggregates =
             typeof(Enumerable).GetMethods(BindingFlags.Public | BindingFlags.Static)
@@ -144,16 +140,14 @@ namespace BetterRulesEngine
 
             if (call.Arguments.Count == 1)
             {
+                // Do NOT fuse 1-arg First/Last/Single/SingleOrDefault: their 2-arg overloads throw
+                // "matching element" instead of "elements" / "element" on empty or multiple results.
                 switch (call.Method.Name)
                 {
                     case nameof(Enumerable.Any): return Expression.Call(AnyMethod.MakeGenericMethod(item.Type), source, condition);
                     case nameof(Enumerable.Count): return Expression.Call(CountMethod.MakeGenericMethod(item.Type), source, condition);
-                    case nameof(Enumerable.First): return Expression.Call(FirstMethod.MakeGenericMethod(item.Type), source, condition);
                     case nameof(Enumerable.FirstOrDefault): return Expression.Call(FirstOrDefaultMethod.MakeGenericMethod(item.Type), source, condition);
-                    case nameof(Enumerable.Last): return Expression.Call(LastMethod.MakeGenericMethod(item.Type), source, condition);
                     case nameof(Enumerable.LastOrDefault): return Expression.Call(LastOrDefaultMethod.MakeGenericMethod(item.Type), source, condition);
-                    case nameof(Enumerable.Single): return Expression.Call(SingleMethod.MakeGenericMethod(item.Type), source, condition);
-                    case nameof(Enumerable.SingleOrDefault): return Expression.Call(SingleOrDefaultMethod.MakeGenericMethod(item.Type), source, condition);
                     default: return null;
                 }
             }

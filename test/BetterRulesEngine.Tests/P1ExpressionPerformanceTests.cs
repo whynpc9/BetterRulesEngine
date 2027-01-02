@@ -316,6 +316,44 @@ public class P1ExpressionPerformanceTests
             engine.EvaluateExpression<int>("lines.Select(l => l.Sku.Length).Count()", ("lines", lines))).InnerException);
         Assert.IsType<NullReferenceException>(Assert.Throws<RuleException>(() =>
             engine.EvaluateExpression<bool>("lines.Where(l => l.Sku == null).Select(l => l.Sku.Length).Any()", ("lines", lines))).InnerException);
+
+        // Exact InvalidOperationException message fidelity for 1-arg vs 2-arg Where + First/Last/Single/SingleOrDefault
+        var nums = new List<int> { 1, 2, 3, 4, 5 };
+        void AssertSameInvalidOp(Action linqCall, string expr)
+        {
+            var expected = Assert.Throws<InvalidOperationException>(linqCall);
+            var actual = Assert.IsType<InvalidOperationException>(Assert.Throws<RuleException>(() =>
+                engine.EvaluateExpression<int>(expr, ("xs", nums))).InnerException);
+            Assert.Equal(expected.Message, actual.Message);
+        }
+
+        AssertSameInvalidOp(() => nums.Where(x => x > 99).First(), "xs.Where(x => x > 99).First()");
+        AssertSameInvalidOp(() => nums.Where(x => x > 99).Last(), "xs.Where(x => x > 99).Last()");
+        AssertSameInvalidOp(() => nums.Where(x => x > 99).Single(), "xs.Where(x => x > 99).Single()");
+        AssertSameInvalidOp(() => nums.Where(x => x > 1).Single(), "xs.Where(x => x > 1).Single()");
+        AssertSameInvalidOp(() => nums.Where(x => x > 1).SingleOrDefault(), "xs.Where(x => x > 1).SingleOrDefault()");
+        AssertSameInvalidOp(() => nums.Where(x => x > 2).First(y => y > 99), "xs.Where(x => x > 2).First(y => y > 99)");
+        AssertSameInvalidOp(() => nums.Where(x => x > 2).Last(y => y > 99), "xs.Where(x => x > 2).Last(y => y > 99)");
+        AssertSameInvalidOp(() => nums.Where(x => x > 2).Single(y => y > 99), "xs.Where(x => x > 2).Single(y => y > 99)");
+        AssertSameInvalidOp(() => nums.Where(x => x > 1).Single(y => y > 2), "xs.Where(x => x > 1).Single(y => y > 2)");
+        AssertSameInvalidOp(() => nums.Where(x => x > 1).SingleOrDefault(y => y > 2), "xs.Where(x => x > 1).SingleOrDefault(y => y > 2)");
+
+        // List<T> subclass with custom enumerator: 1-arg First()/FirstOrDefault() use IList<T> indexer like BCL,
+        // while 2-arg First(predicate) enumerates via GetEnumerator().
+        var doubled = new FrameLinqTests.Doubled { 1, 2 };
+        var emptyDoubled = new FrameLinqTests.Doubled();
+        var doubledModel = new SequenceModel { IntList = doubled, IntSeq = doubled };
+        var emptyDoubledModel = new SequenceModel { IntList = emptyDoubled, IntSeq = emptyDoubled };
+
+        Assert.Equal(((IEnumerable<int>)doubled).First(), engine.EvaluateExpression<int>("m.IntList.First()", ("m", doubledModel)));
+        Assert.Equal(((IEnumerable<int>)doubled).First(), engine.EvaluateExpression<int>("m.IntSeq.First()", ("m", doubledModel)));
+        Assert.Equal(((IEnumerable<int>)doubled).FirstOrDefault(), engine.EvaluateExpression<int>("m.IntList.FirstOrDefault()", ("m", doubledModel)));
+        Assert.Equal(((IEnumerable<int>)doubled).FirstOrDefault(), engine.EvaluateExpression<int>("m.IntSeq.FirstOrDefault()", ("m", doubledModel)));
+        Assert.Equal(((IEnumerable<int>)doubled).First(x => x > 1), engine.EvaluateExpression<int>("m.IntList.First(x => x > 1)", ("m", doubledModel)));
+        Assert.Equal(((IEnumerable<int>)doubled).First(x => x > 1), engine.EvaluateExpression<int>("m.IntSeq.First(x => x > 1)", ("m", doubledModel)));
+        Assert.Equal(0, engine.EvaluateExpression<int>("m.IntList.FirstOrDefault()", ("m", emptyDoubledModel)));
+        Assert.IsType<InvalidOperationException>(Assert.Throws<RuleException>(() =>
+            engine.EvaluateExpression<int>("m.IntList.First()", ("m", emptyDoubledModel))).InnerException);
     }
 
     [Theory]
