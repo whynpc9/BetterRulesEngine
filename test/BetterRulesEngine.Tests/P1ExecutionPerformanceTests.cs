@@ -504,4 +504,49 @@ public class P1ExecutionPerformanceTests
         Assert.True(sumRes["S2"].IsSuccess);  // observer added 200m -> sum = 210m > 100m
         Assert.True(sumRes["S3"].IsSuccess);  // sum = 210m > 150m
     }
+
+    public sealed class StatefulPropertyInput
+    {
+        public int ValueReads { get; private set; }
+        public int Value => ++ValueReads;
+        public int Priority { get; set; }
+
+        public bool FlipPriority
+        {
+            get
+            {
+                Priority = 1;
+                return true;
+            }
+        }
+    }
+
+    [Fact]
+    public void Hand_written_property_getters_are_not_cached_and_invalidate_cse()
+    {
+        // Repeated reads of a side-effecting property getter must NOT be cached by CSE.
+        var input1 = new StatefulPropertyInput();
+        var repeatedSet = new RuleSet(
+        [
+            new Rule("R1", "input.Value == 1"),
+            new Rule("R2", "input.Value == 1"),
+        ]);
+        var res1 = repeatedSet.Evaluate(("input", input1)).ThrowIfErrors();
+        Assert.True(res1["R1"].IsSuccess);
+        Assert.False(res1["R2"].IsSuccess);
+        Assert.Equal(2, input1.ValueReads);
+
+        // A mutating custom property getter between two pure auto-property rules must invalidate CSE.
+        var input2 = new StatefulPropertyInput { Priority = 0 };
+        var mutatingPropSet = new RuleSet(
+        [
+            new Rule("Before", "input.Priority == 0"),
+            new Rule("MutateProp", "input.FlipPriority"),
+            new Rule("After", "input.Priority == 0"),
+        ]);
+        var res2 = mutatingPropSet.Evaluate(("input", input2)).ThrowIfErrors();
+        Assert.True(res2["Before"].IsSuccess);
+        Assert.True(res2["MutateProp"].IsSuccess);
+        Assert.False(res2["After"].IsSuccess);
+    }
 }
