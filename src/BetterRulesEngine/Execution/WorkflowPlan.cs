@@ -419,15 +419,18 @@ namespace BetterRulesEngine
             }
         }
 
-        internal bool TryCompileCseCondition(ExpressionScope scope, string text, out Func<object?[], bool> compiled, out bool isPure)
+        internal bool TryCompileCseCondition(ExpressionScope scope, string text, out Func<object?[], bool> compiled,
+            out bool isPure, out Func<object?[], bool>? pureGuard)
         {
             Func<object?[], bool>? baseCompiled = null;
             var basePure = false;
-            var hasBase = _subexprCse != null && _subexprCse.TryGetOrCompile(scope, text, out baseCompiled, out basePure);
+            Func<object?[], bool>? baseGuard = null;
+            var hasBase = _subexprCse != null && _subexprCse.TryGetOrCompile(scope, text, out baseCompiled, out basePure, out baseGuard);
 
             if (_sharedConditions != null && _sharedConditions.TryGetValue(text, out var shared))
             {
-                compiled = shared.GetOrCompile(scope, text, baseCompiled, out isPure);
+                compiled = shared.GetOrCompile(scope, text, _cseClearStart, _cseClearCount, baseCompiled, out isPure);
+                pureGuard = null; // SharedConditionEntry already guards all unsealed sources in the whole expression.
                 return true;
             }
 
@@ -435,11 +438,13 @@ namespace BetterRulesEngine
             {
                 compiled = baseCompiled!;
                 isPure = basePure;
+                pureGuard = baseGuard;
                 return true;
             }
 
             compiled = null!;
             isPure = false;
+            pureGuard = null;
             return false;
         }
 
@@ -508,13 +513,18 @@ namespace BetterRulesEngine
                 }
             }
 
+            var dataSlot = -1;
             if (hasSubexpr)
             {
-                var dataSlot = builder.Reserve(1);
-                subexprCse = new SubexpressionCsePlan(linqTexts!.ToArray(), linqTextSet!, cseSelfSlot, dataSlot);
+                dataSlot = builder.Reserve(1);
             }
 
             cseClearCount = builder.FrameSize - cseClearStart;
+
+            if (hasSubexpr)
+            {
+                subexprCse = new SubexpressionCsePlan(linqTexts!.ToArray(), linqTextSet!, cseSelfSlot, dataSlot, cseClearStart, cseClearCount);
+            }
         }
     }
 
@@ -854,6 +864,8 @@ namespace BetterRulesEngine
         private volatile Func<object?[], bool>? _conditionCompiled;
         private volatile bool _guardMayMutate;
         private volatile bool _conditionMayMutate;
+        private volatile Func<object?[], bool>? _guardPureGuard;
+        private volatile Func<object?[], bool>? _conditionPureGuard;
         private volatile Template? _message;
         private volatile bool _messageMayMutate;
         private volatile LateExpression? _output;
@@ -968,7 +980,8 @@ namespace BetterRulesEngine
                 {
                     var condition = _conditionCompiled ?? CompileCondition();
                     bool passed;
-                    if (_conditionMayMutate)
+                    var condGuard = _conditionPureGuard;
+                    if (_conditionMayMutate || (condGuard != null && !condGuard(frame)))
                     {
                         try
                         {
@@ -1017,14 +1030,17 @@ namespace BetterRulesEngine
                 return _conditionCompiled = scope.Conditions.Get(scope, text);
             }
 
-            if (_sharesGlobalsScope && _plan.TryCompileCseCondition(scope, text, out var cseCompiled, out var isPure))
+            if (_sharesGlobalsScope && _plan.TryCompileCseCondition(scope, text, out var cseCompiled, out var isPure, out var pureGuard))
             {
                 _conditionMayMutate = !isPure;
+                _conditionPureGuard = pureGuard;
                 return _conditionCompiled = cseCompiled;
             }
 
             var body = scope.Parse(text, typeof(bool));
-            _conditionMayMutate = !CseAnalyzer.IsProvablyPure(body, scope.Slots);
+            var pure = CseAnalyzer.IsProvablyPure(body, scope.Slots, out var unsealedSources);
+            _conditionMayMutate = !pure;
+            _conditionPureGuard = pure && unsealedSources != null ? CseAnalyzer.CompileExactTypeGuard(scope, unsealedSources) : null;
             return _conditionCompiled = scope.CompileExpression<bool>(body);
         }
 
@@ -1037,14 +1053,17 @@ namespace BetterRulesEngine
                 return _guardCompiled = scope.Conditions.Get(scope, text);
             }
 
-            if (_sharesGlobalsScope && _plan.TryCompileCseCondition(scope, text, out var cseCompiled, out var isPure))
+            if (_sharesGlobalsScope && _plan.TryCompileCseCondition(scope, text, out var cseCompiled, out var isPure, out var pureGuard))
             {
                 _guardMayMutate = !isPure;
+                _guardPureGuard = pureGuard;
                 return _guardCompiled = cseCompiled;
             }
 
             var body = scope.Parse(text, typeof(bool));
-            _guardMayMutate = !CseAnalyzer.IsProvablyPure(body, scope.Slots);
+            var pure = CseAnalyzer.IsProvablyPure(body, scope.Slots, out var unsealedSources);
+            _guardMayMutate = !pure;
+            _guardPureGuard = pure && unsealedSources != null ? CseAnalyzer.CompileExactTypeGuard(scope, unsealedSources) : null;
             return _guardCompiled = scope.CompileExpression<bool>(body);
         }
 
@@ -1056,7 +1075,8 @@ namespace BetterRulesEngine
             {
                 var guard = _guardCompiled ?? CompileGuard();
                 bool applies;
-                if (_guardMayMutate)
+                var pureGuard = _guardPureGuard;
+                if (_guardMayMutate || (pureGuard != null && !pureGuard(frame)))
                 {
                     try
                     {
@@ -1387,11 +1407,23 @@ namespace BetterRulesEngine
         private static readonly object BoxedTrue = true;
         private static readonly object BoxedFalse = false;
 
+        internal static readonly MethodInfo IsExactTypeOrNullMethod =
+            typeof(CseRuntime).GetMethod(nameof(IsExactTypeOrNull), BindingFlags.NonPublic | BindingFlags.Static)!;
+
         internal static readonly MethodInfo GetOrComputeSingleMethod =
             typeof(CseRuntime).GetMethod(nameof(GetOrComputeSingle), BindingFlags.NonPublic | BindingFlags.Static)!;
 
+        internal static readonly MethodInfo GetOrComputeSingleGuardedMethod =
+            typeof(CseRuntime).GetMethod(nameof(GetOrComputeSingleGuarded), BindingFlags.NonPublic | BindingFlags.Static)!;
+
         internal static readonly MethodInfo GetOrComputeMultiMethod =
             typeof(CseRuntime).GetMethod(nameof(GetOrComputeMulti), BindingFlags.NonPublic | BindingFlags.Static)!;
+
+        internal static readonly MethodInfo GetOrComputeMultiGuardedMethod =
+            typeof(CseRuntime).GetMethod(nameof(GetOrComputeMultiGuarded), BindingFlags.NonPublic | BindingFlags.Static)!;
+
+        internal static bool IsExactTypeOrNull(object? value, Type expectedType) =>
+            value == null || ReferenceEquals(value.GetType(), expectedType);
 
         internal static bool GetOrComputeBool(object?[] frame, int slot, Func<object?[], bool> compute)
         {
@@ -1415,6 +1447,41 @@ namespace BetterRulesEngine
             }
         }
 
+        internal static bool GetOrComputeBoolGuarded(object?[] frame, int slot, int clearStart, int clearCount,
+            Func<object?[], bool> guard, Func<object?[], bool> compute)
+        {
+            var cached = frame[slot];
+            if (cached != null)
+            {
+                if (cached is CseFault fault) fault.Rethrow();
+                return ReferenceEquals(cached, BoxedTrue);
+            }
+
+            if (!guard(frame))
+            {
+                try
+                {
+                    return compute(frame);
+                }
+                finally
+                {
+                    if (clearCount > 0) Array.Clear(frame, clearStart, clearCount);
+                }
+            }
+
+            try
+            {
+                var value = compute(frame);
+                frame[slot] = value ? BoxedTrue : BoxedFalse;
+                return value;
+            }
+            catch (Exception ex) when (!(ex is OperationCanceledException))
+            {
+                frame[slot] = new CseFault(ex);
+                throw;
+            }
+        }
+
         internal static T GetOrComputeSingle<T>(object?[] frame, int dataSlot, Func<object?[], T> compute)
         {
             var cached = frame[dataSlot];
@@ -1422,6 +1489,41 @@ namespace BetterRulesEngine
             {
                 if (cached is CseFault fault) fault.Rethrow();
                 return ReferenceEquals(cached, NullSentinel) ? default! : (T)cached;
+            }
+
+            try
+            {
+                var value = compute(frame);
+                frame[dataSlot] = BoxValue(value);
+                return value;
+            }
+            catch (Exception ex) when (!(ex is OperationCanceledException))
+            {
+                frame[dataSlot] = new CseFault(ex);
+                throw;
+            }
+        }
+
+        internal static T GetOrComputeSingleGuarded<T>(object?[] frame, int dataSlot, int clearStart, int clearCount,
+            Func<object?[], bool> guard, Func<object?[], T> compute)
+        {
+            var cached = frame[dataSlot];
+            if (cached != null)
+            {
+                if (cached is CseFault fault) fault.Rethrow();
+                return ReferenceEquals(cached, NullSentinel) ? default! : (T)cached;
+            }
+
+            if (!guard(frame))
+            {
+                try
+                {
+                    return compute(frame);
+                }
+                finally
+                {
+                    if (clearCount > 0) Array.Clear(frame, clearStart, clearCount);
+                }
             }
 
             try
@@ -1465,6 +1567,47 @@ namespace BetterRulesEngine
             }
         }
 
+        internal static T GetOrComputeMultiGuarded<T>(object?[] frame, int dataSlot, int index, int count, int clearStart, int clearCount,
+            Func<object?[], bool> guard, Func<object?[], T> compute)
+        {
+            var table = (object?[]?)frame[dataSlot];
+            if (table != null)
+            {
+                var cached = table[index];
+                if (cached != null)
+                {
+                    if (cached is CseFault fault) fault.Rethrow();
+                    return ReferenceEquals(cached, NullSentinel) ? default! : (T)cached;
+                }
+            }
+
+            if (!guard(frame))
+            {
+                try
+                {
+                    return compute(frame);
+                }
+                finally
+                {
+                    if (clearCount > 0) Array.Clear(frame, clearStart, clearCount);
+                }
+            }
+
+            try
+            {
+                var value = compute(frame);
+                if (table == null) frame[dataSlot] = table = new object?[count];
+                table[index] = BoxValue(value);
+                return value;
+            }
+            catch (Exception ex) when (!(ex is OperationCanceledException))
+            {
+                if (table == null) frame[dataSlot] = table = new object?[count];
+                table[index] = new CseFault(ex);
+                throw;
+            }
+        }
+
         private static object BoxValue<T>(T value)
         {
             if (typeof(T) == typeof(bool)) return (bool)(object)value! ? BoxedTrue : BoxedFalse;
@@ -1490,7 +1633,8 @@ namespace BetterRulesEngine
 
         public SharedConditionEntry(int slot) => _slot = slot;
 
-        public Func<object?[], bool> GetOrCompile(ExpressionScope scope, string text, Func<object?[], bool>? precompiled, out bool isPure)
+        public Func<object?[], bool> GetOrCompile(ExpressionScope scope, string text, int clearStart, int clearCount,
+            Func<object?[], bool>? precompiled, out bool isPure)
         {
             var compiled = _compiled;
             if (compiled != null)
@@ -1526,11 +1670,19 @@ namespace BetterRulesEngine
                 }
 
                 var raw = precompiled ?? scope.CompileExpression<bool>(body);
-                var pure = CseAnalyzer.IsProvablyPure(body, scope.Slots);
+                var pure = CseAnalyzer.IsProvablyPure(body, scope.Slots, out var unsealedSources);
                 if (pure)
                 {
                     var slot = _slot;
-                    compiled = frame => CseRuntime.GetOrComputeBool(frame, slot, raw);
+                    if (unsealedSources != null)
+                    {
+                        var guard = CseAnalyzer.CompileExactTypeGuard(scope, unsealedSources);
+                        compiled = frame => CseRuntime.GetOrComputeBoolGuarded(frame, slot, clearStart, clearCount, guard, raw);
+                    }
+                    else
+                    {
+                        compiled = frame => CseRuntime.GetOrComputeBool(frame, slot, raw);
+                    }
                 }
                 else
                 {
@@ -1562,34 +1714,42 @@ namespace BetterRulesEngine
         private readonly HashSet<string> _candidateTextSet;
         private readonly int _selfSlot;
         private readonly int _dataSlot;
+        private readonly int _clearStart;
+        private readonly int _clearCount;
         private volatile bool _initialized;
-        private Dictionary<string, Func<object?[], bool>>? _rewritten;
-        private ConcurrentDictionary<string, (Expression Body, bool IsPure)>? _unrewrittenParsed;
-        private ConcurrentDictionary<string, (Func<object?[], bool> Compiled, bool IsPure)>? _unrewrittenCompiled;
+        private Dictionary<string, (Func<object?[], bool> Compiled, Func<object?[], bool>? PureGuard)>? _rewritten;
+        private ConcurrentDictionary<string, (Expression Body, bool IsPure, List<Expression>? UnsealedSources)>? _unrewrittenParsed;
+        private ConcurrentDictionary<string, (Func<object?[], bool> Compiled, bool IsPure, Func<object?[], bool>? PureGuard)>? _unrewrittenCompiled;
 
-        public SubexpressionCsePlan(string[] candidateTexts, HashSet<string> candidateTextSet, int selfSlot, int dataSlot)
+        public SubexpressionCsePlan(string[] candidateTexts, HashSet<string> candidateTextSet, int selfSlot, int dataSlot,
+            int clearStart, int clearCount)
         {
             _candidateTexts = candidateTexts;
             _candidateTextSet = candidateTextSet;
             _selfSlot = selfSlot;
             _dataSlot = dataSlot;
+            _clearStart = clearStart;
+            _clearCount = clearCount;
         }
 
-        public bool TryGetOrCompile(ExpressionScope scope, string text, out Func<object?[], bool>? compiled, out bool isPure)
+        public bool TryGetOrCompile(ExpressionScope scope, string text, out Func<object?[], bool>? compiled,
+            out bool isPure, out Func<object?[], bool>? pureGuard)
         {
             if (!_candidateTextSet.Contains(text))
             {
                 compiled = null;
                 isPure = false;
+                pureGuard = null;
                 return false;
             }
 
             if (!_initialized) Initialize(scope);
             if (_rewritten != null && _rewritten.TryGetValue(text, out var rewritten))
             {
-                // Only provably-pure rule expressions are rewritten, so a rewritten rule never mutates.
-                compiled = rewritten;
+                // Only provably-pure rule expressions are rewritten; PureGuard checks any non-promoted unsealed sources.
+                compiled = rewritten.Compiled;
                 isPure = true;
+                pureGuard = rewritten.PureGuard;
                 return true;
             }
 
@@ -1599,15 +1759,24 @@ namespace BetterRulesEngine
                 {
                     compiled = existing.Compiled;
                     isPure = existing.IsPure;
+                    pureGuard = existing.PureGuard;
                     return true;
                 }
 
                 if (_unrewrittenParsed != null && _unrewrittenParsed.TryGetValue(text, out var entry))
                 {
-                    var res = _unrewrittenCompiled.GetOrAdd(text, _ => (scope.CompileExpression<bool>(entry.Body), entry.IsPure));
+                    var res = _unrewrittenCompiled.GetOrAdd(text, _ =>
+                    {
+                        var fn = scope.CompileExpression<bool>(entry.Body);
+                        var guard = entry.IsPure && entry.UnsealedSources != null
+                            ? CseAnalyzer.CompileExactTypeGuard(scope, entry.UnsealedSources)
+                            : null;
+                        return (fn, entry.IsPure, guard);
+                    });
                     _unrewrittenParsed.TryRemove(text, out _);
                     compiled = res.Compiled;
                     isPure = res.IsPure;
+                    pureGuard = res.PureGuard;
                     return true;
                 }
 
@@ -1615,12 +1784,14 @@ namespace BetterRulesEngine
                 {
                     compiled = existing.Compiled;
                     isPure = existing.IsPure;
+                    pureGuard = existing.PureGuard;
                     return true;
                 }
             }
 
             compiled = null;
             isPure = false;
+            pureGuard = null;
             return false;
         }
 
@@ -1645,6 +1816,7 @@ namespace BetterRulesEngine
 
                 var scopeParams = CseAnalyzer.CreateScopeParamSet(scope.Slots);
                 var wholePure = new bool[parsed.Length];
+                var wholeUnsealed = new List<Expression>?[parsed.Length];
                 var counts = new Dictionary<StructuralExpressionKey, CandidateInfo>();
                 var collector = new SubexpressionCollector(scopeParams, counts);
                 for (var i = 0; i < parsed.Length; i++)
@@ -1653,9 +1825,10 @@ namespace BetterRulesEngine
                     if (body == null) continue;
                     // Only provably-pure rule expressions participate in subexpression CSE so an impure rule
                     // (e.g. b.Mutate() && b.Items.Sum(...) > 0) never reads a stale value after mutating in-place.
-                    if (CseAnalyzer.IsProvablyPure(body, scopeParams))
+                    if (CseAnalyzer.IsProvablyPure(body, scopeParams, out var unsealed))
                     {
                         wholePure[i] = true;
+                        wholeUnsealed[i] = unsealed;
                         collector.Visit(body);
                     }
                 }
@@ -1670,7 +1843,7 @@ namespace BetterRulesEngine
                     eligible.Add(pair.Key);
                 }
 
-                List<(StructuralExpressionKey Key, Expression Representative)>? promoted = null;
+                List<(StructuralExpressionKey Key, Expression Representative, List<Expression>? UnsealedSources)>? promoted = null;
                 if (eligible != null)
                 {
                     var effectiveCounts = new Dictionary<StructuralExpressionKey, int>();
@@ -1683,8 +1856,9 @@ namespace BetterRulesEngine
                     foreach (var pair in effectiveCounts)
                     {
                         if (pair.Value < 2) continue;
-                        promoted ??= new List<(StructuralExpressionKey, Expression)>();
-                        promoted.Add((pair.Key, counts[pair.Key].Representative));
+                        promoted ??= new List<(StructuralExpressionKey, Expression, List<Expression>?)>();
+                        var info = counts[pair.Key];
+                        promoted.Add((pair.Key, info.Representative, info.UnsealedSources));
                         if (promoted.Count >= MaxSubexprCse) break;
                     }
                 }
@@ -1701,27 +1875,55 @@ namespace BetterRulesEngine
                     var single = promoted.Count == 1;
                     for (var k = 0; k < promoted.Count; k++)
                     {
-                        var (key, representative) = promoted[k];
+                        var (key, representative, subUnsealed) = promoted[k];
                         var compiledDelegate = CompileSubexpression(scope, representative);
                         var exprType = representative.Type;
-                        Expression call = single
-                            ? Expression.Call(
-                                CseRuntime.GetOrComputeSingleMethod.MakeGenericMethod(exprType),
-                                selfSlot.Parameter,
-                                Expression.Constant(_dataSlot),
-                                Expression.Constant(compiledDelegate))
-                            : Expression.Call(
-                                CseRuntime.GetOrComputeMultiMethod.MakeGenericMethod(exprType),
-                                selfSlot.Parameter,
-                                Expression.Constant(_dataSlot),
-                                Expression.Constant(k),
-                                Expression.Constant(promoted.Count),
-                                Expression.Constant(compiledDelegate));
+                        Expression call;
+                        if (subUnsealed != null)
+                        {
+                            var guard = CseAnalyzer.CompileExactTypeGuard(scope, subUnsealed);
+                            call = single
+                                ? Expression.Call(
+                                    CseRuntime.GetOrComputeSingleGuardedMethod.MakeGenericMethod(exprType),
+                                    selfSlot.Parameter,
+                                    Expression.Constant(_dataSlot),
+                                    Expression.Constant(_clearStart),
+                                    Expression.Constant(_clearCount),
+                                    Expression.Constant(guard),
+                                    Expression.Constant(compiledDelegate))
+                                : Expression.Call(
+                                    CseRuntime.GetOrComputeMultiGuardedMethod.MakeGenericMethod(exprType),
+                                    selfSlot.Parameter,
+                                    Expression.Constant(_dataSlot),
+                                    Expression.Constant(k),
+                                    Expression.Constant(promoted.Count),
+                                    Expression.Constant(_clearStart),
+                                    Expression.Constant(_clearCount),
+                                    Expression.Constant(guard),
+                                    Expression.Constant(compiledDelegate));
+                        }
+                        else
+                        {
+                            call = single
+                                ? Expression.Call(
+                                    CseRuntime.GetOrComputeSingleMethod.MakeGenericMethod(exprType),
+                                    selfSlot.Parameter,
+                                    Expression.Constant(_dataSlot),
+                                    Expression.Constant(compiledDelegate))
+                                : Expression.Call(
+                                    CseRuntime.GetOrComputeMultiMethod.MakeGenericMethod(exprType),
+                                    selfSlot.Parameter,
+                                    Expression.Constant(_dataSlot),
+                                    Expression.Constant(k),
+                                    Expression.Constant(promoted.Count),
+                                    Expression.Constant(compiledDelegate));
+                        }
+
                         replacements[key] = call;
                     }
 
-                    var toCompile = new List<(string Text, Expression Body)>();
-                    ConcurrentDictionary<string, (Expression Body, bool IsPure)>? unrewrittenMap = null;
+                    var toCompile = new List<(string Text, Expression Body, Func<object?[], bool>? PureGuard)>();
+                    ConcurrentDictionary<string, (Expression Body, bool IsPure, List<Expression>? UnsealedSources)>? unrewrittenMap = null;
                     for (var i = 0; i < parsed.Length; i++)
                     {
                         var body = parsed[i];
@@ -1732,13 +1934,21 @@ namespace BetterRulesEngine
                             var rewrittenBody = rewriter.Visit(body)!;
                             if (rewriter.ReplacedCount > 0)
                             {
-                                toCompile.Add((texts[i], rewrittenBody));
+                                // Guard any unsealed collection source still enumerated outside promoted subexpressions in this rule.
+                                Func<object?[], bool>? extraGuard = null;
+                                if (wholeUnsealed[i] != null)
+                                {
+                                    var remaining = CseAnalyzer.FindUnsealedEnumerableSources(rewrittenBody);
+                                    if (remaining != null) extraGuard = CseAnalyzer.CompileExactTypeGuard(scope, remaining);
+                                }
+
+                                toCompile.Add((texts[i], rewrittenBody, extraGuard));
                                 continue;
                             }
                         }
 
-                        unrewrittenMap ??= new ConcurrentDictionary<string, (Expression Body, bool IsPure)>(StringComparer.Ordinal);
-                        unrewrittenMap[texts[i]] = (body, wholePure[i]);
+                        unrewrittenMap ??= new ConcurrentDictionary<string, (Expression Body, bool IsPure, List<Expression>? UnsealedSources)>(StringComparer.Ordinal);
+                        unrewrittenMap[texts[i]] = (body, wholePure[i], wholeUnsealed[i]);
                     }
 
                     var compiledArr = new Func<object?[], bool>[toCompile.Count];
@@ -1753,28 +1963,28 @@ namespace BetterRulesEngine
                             i => compiledArr[i] = CompileRewritten(toCompile[i].Body, cseSlots, scope));
                     }
 
-                    var rewrittenMap = new Dictionary<string, Func<object?[], bool>>(toCompile.Count, StringComparer.Ordinal);
-                    for (var i = 0; i < toCompile.Count; i++) rewrittenMap[toCompile[i].Text] = compiledArr[i];
+                    var rewrittenMap = new Dictionary<string, (Func<object?[], bool> Compiled, Func<object?[], bool>? PureGuard)>(toCompile.Count, StringComparer.Ordinal);
+                    for (var i = 0; i < toCompile.Count; i++) rewrittenMap[toCompile[i].Text] = (compiledArr[i], toCompile[i].PureGuard);
 
                     _rewritten = rewrittenMap;
                     if (unrewrittenMap != null)
                     {
                         _unrewrittenParsed = unrewrittenMap;
-                        _unrewrittenCompiled = new ConcurrentDictionary<string, (Func<object?[], bool> Compiled, bool IsPure)>(StringComparer.Ordinal);
+                        _unrewrittenCompiled = new ConcurrentDictionary<string, (Func<object?[], bool> Compiled, bool IsPure, Func<object?[], bool>? PureGuard)>(StringComparer.Ordinal);
                     }
                 }
                 else
                 {
-                    var unrewrittenMap = new ConcurrentDictionary<string, (Expression Body, bool IsPure)>(StringComparer.Ordinal);
+                    var unrewrittenMap = new ConcurrentDictionary<string, (Expression Body, bool IsPure, List<Expression>? UnsealedSources)>(StringComparer.Ordinal);
                     for (var i = 0; i < parsed.Length; i++)
                     {
-                        if (parsed[i] != null) unrewrittenMap[texts[i]] = (parsed[i]!, wholePure[i]);
+                        if (parsed[i] != null) unrewrittenMap[texts[i]] = (parsed[i]!, wholePure[i], wholeUnsealed[i]);
                     }
 
                     if (!unrewrittenMap.IsEmpty)
                     {
                         _unrewrittenParsed = unrewrittenMap;
-                        _unrewrittenCompiled = new ConcurrentDictionary<string, (Func<object?[], bool> Compiled, bool IsPure)>(StringComparer.Ordinal);
+                        _unrewrittenCompiled = new ConcurrentDictionary<string, (Func<object?[], bool> Compiled, bool IsPure, Func<object?[], bool>? PureGuard)>(StringComparer.Ordinal);
                     }
                 }
 
@@ -1812,8 +2022,14 @@ namespace BetterRulesEngine
 
         private sealed class CandidateInfo
         {
-            public CandidateInfo(Expression representative) => Representative = representative;
+            public CandidateInfo(Expression representative, List<Expression>? unsealedSources)
+            {
+                Representative = representative;
+                UnsealedSources = unsealedSources;
+            }
+
             public Expression Representative { get; }
+            public List<Expression>? UnsealedSources { get; }
             public int Count;
         }
 
@@ -1833,12 +2049,12 @@ namespace BetterRulesEngine
 
             protected override Expression VisitMethodCall(MethodCallExpression node)
             {
-                if (CseAnalyzer.IsTerminalEnumerableCall(node) && CseAnalyzer.IsProvablyPure(node, _scopeParams))
+                if (CseAnalyzer.IsTerminalEnumerableCall(node) && CseAnalyzer.IsProvablyPure(node, _scopeParams, out var unsealed))
                 {
                     var key = new StructuralExpressionKey(node);
                     if (!_counts.TryGetValue(key, out var info))
                     {
-                        info = new CandidateInfo(node);
+                        info = new CandidateInfo(node, unsealed);
                         _counts[key] = info;
                     }
 
@@ -1927,7 +2143,7 @@ namespace BetterRulesEngine
 
         private static readonly HashSet<string> PureEnumerableMethods = new HashSet<string>(TerminalEnumerableMethods, StringComparer.Ordinal)
         {
-            "Where", "Select", "Distinct", "Take", "Skip", "TakeWhile", "SkipWhile", "OfType", "Cast", "Reverse", "Concat", "Union", "Intersect", "Except",
+            "Where", "Select", "Distinct", "Take", "Skip", "TakeWhile", "SkipWhile", "OfType", "Cast", "Reverse",
         };
 
         private static readonly HashSet<string> PureStringMethods = new HashSet<string>(StringComparer.Ordinal)
@@ -1969,12 +2185,85 @@ namespace BetterRulesEngine
         }
 
         public static bool IsProvablyPure(Expression body, IReadOnlyList<Slot> slots) =>
-            IsProvablyPure(body, CreateScopeParamSet(slots));
+            IsProvablyPure(body, CreateScopeParamSet(slots), out var unsealed) && unsealed == null;
 
         public static bool IsProvablyPure(Expression body, HashSet<ParameterExpression> scopeParams) =>
-            CheckPure(body, scopeParams, null);
+            IsProvablyPure(body, scopeParams, out var unsealed) && unsealed == null;
 
-        private static bool CheckPure(Expression? node, HashSet<ParameterExpression> scopeParams, List<ParameterExpression>? bound)
+        public static bool IsProvablyPure(Expression body, IReadOnlyList<Slot> slots, out List<Expression>? unsealedSources) =>
+            IsProvablyPure(body, CreateScopeParamSet(slots), out unsealedSources);
+
+        public static bool IsProvablyPure(Expression body, HashSet<ParameterExpression> scopeParams, out List<Expression>? unsealedSources)
+        {
+            unsealedSources = null;
+            if (!CheckPure(body, scopeParams, null, ref unsealedSources))
+            {
+                unsealedSources = null;
+                return false;
+            }
+
+            return true;
+        }
+
+        public static Func<object?[], bool> CompileExactTypeGuard(ExpressionScope scope, List<Expression> unsealedSources)
+        {
+            var seen = new HashSet<StructuralExpressionKey>();
+            Expression? combined = null;
+            for (var i = 0; i < unsealedSources.Count; i++)
+            {
+                var src = unsealedSources[i];
+                if (!seen.Add(new StructuralExpressionKey(src))) continue;
+                var check = Expression.Call(
+                    CseRuntime.IsExactTypeOrNullMethod,
+                    Expression.Convert(src, typeof(object)),
+                    Expression.Constant(src.Type, typeof(Type)));
+                combined = combined == null ? (Expression)check : Expression.AndAlso(combined, check);
+            }
+
+            var compiled = scope.CompileExpression<bool>(combined!);
+            return frame =>
+            {
+                try
+                {
+                    return compiled(frame);
+                }
+                catch (Exception ex) when (!(ex is OperationCanceledException))
+                {
+                    // E.g. short-circuited null dereference or out-of-range index; bypass CSE cache so the real expression runs normally.
+                    return false;
+                }
+            };
+        }
+
+        public static List<Expression>? FindUnsealedEnumerableSources(Expression body)
+        {
+            var collector = new UnsealedSourceCollector();
+            collector.Visit(body);
+            return collector.Sources;
+        }
+
+        private sealed class UnsealedSourceCollector : ExpressionVisitor
+        {
+            public List<Expression>? Sources;
+
+            protected override Expression VisitMethodCall(MethodCallExpression node)
+            {
+                if (node.Method.DeclaringType == typeof(Enumerable) && node.Arguments.Count > 0)
+                {
+                    var src = node.Arguments[0];
+                    if (src.Type.IsGenericType && IsConcreteUnsealedBclCollection(src.Type.GetGenericTypeDefinition()))
+                    {
+                        Sources ??= new List<Expression>();
+                        Sources.Add(src);
+                    }
+                }
+
+                return base.VisitMethodCall(node);
+            }
+        }
+
+        private static bool CheckPure(Expression? node, HashSet<ParameterExpression> scopeParams, List<ParameterExpression>? bound,
+            ref List<Expression>? unsealedSources)
         {
             if (node == null) return false;
             switch (node)
@@ -1997,33 +2286,34 @@ namespace BetterRulesEngine
 
                     if (FrameLambda.IsMutableValueType(m.Expression.Type) || IsImpureOwnerType(m.Expression.Type)) return false;
                     if (m.Member is PropertyInfo pi && !IsPureInstanceProperty(pi, m.Expression.Type)) return false;
-                    return CheckPure(m.Expression, scopeParams, bound);
+                    return CheckPure(m.Expression, scopeParams, bound, ref unsealedSources);
 
                 case UnaryExpression u:
                     if (!IsPureUnary(u.NodeType)) return false;
                     if (u.Method != null && !IsPureBclType(u.Method.DeclaringType)) return false;
-                    return CheckPure(u.Operand, scopeParams, bound);
+                    return CheckPure(u.Operand, scopeParams, bound, ref unsealedSources);
 
                 case BinaryExpression b:
                     if (!IsPureBinary(b.NodeType)) return false;
                     if (b.Method != null && !IsPureBclType(b.Method.DeclaringType)) return false;
-                    if (b.Conversion != null && !CheckPure(b.Conversion, scopeParams, bound)) return false;
-                    return CheckPure(b.Left, scopeParams, bound) && CheckPure(b.Right, scopeParams, bound);
+                    if (b.Conversion != null && !CheckPure(b.Conversion, scopeParams, bound, ref unsealedSources)) return false;
+                    return CheckPure(b.Left, scopeParams, bound, ref unsealedSources) &&
+                           CheckPure(b.Right, scopeParams, bound, ref unsealedSources);
 
                 case ConditionalExpression c:
-                    return CheckPure(c.Test, scopeParams, bound) &&
-                           CheckPure(c.IfTrue, scopeParams, bound) &&
-                           CheckPure(c.IfFalse, scopeParams, bound);
+                    return CheckPure(c.Test, scopeParams, bound, ref unsealedSources) &&
+                           CheckPure(c.IfTrue, scopeParams, bound, ref unsealedSources) &&
+                           CheckPure(c.IfFalse, scopeParams, bound, ref unsealedSources);
 
                 case TypeBinaryExpression tb:
-                    return CheckPure(tb.Expression, scopeParams, bound);
+                    return CheckPure(tb.Expression, scopeParams, bound, ref unsealedSources);
 
                 case IndexExpression idx:
                     if (idx.Object == null || !IsPureIndexerOwner(idx.Object.Type)) return false;
-                    if (!CheckPure(idx.Object, scopeParams, bound)) return false;
+                    if (!CheckPure(idx.Object, scopeParams, bound, ref unsealedSources)) return false;
                     for (var i = 0; i < idx.Arguments.Count; i++)
                     {
-                        if (!CheckPure(idx.Arguments[i], scopeParams, bound)) return false;
+                        if (!CheckPure(idx.Arguments[i], scopeParams, bound, ref unsealedSources)) return false;
                     }
 
                     return true;
@@ -2042,16 +2332,16 @@ namespace BetterRulesEngine
                         bound.Add(lam.Parameters[i]);
                     }
 
-                    var ok = CheckPure(lam.Body, scopeParams, bound);
+                    var ok = CheckPure(lam.Body, scopeParams, bound, ref unsealedSources);
                     bound.RemoveRange(prevCount, bound.Count - prevCount);
                     return ok;
 
                 case MethodCallExpression mc:
-                    if (!IsAllowedPureMethod(mc)) return false;
-                    if (mc.Object != null && !CheckPure(mc.Object, scopeParams, bound)) return false;
+                    if (!IsAllowedPureMethod(mc, bound, ref unsealedSources)) return false;
+                    if (mc.Object != null && !CheckPure(mc.Object, scopeParams, bound, ref unsealedSources)) return false;
                     for (var i = 0; i < mc.Arguments.Count; i++)
                     {
-                        if (!CheckPure(mc.Arguments[i], scopeParams, bound)) return false;
+                        if (!CheckPure(mc.Arguments[i], scopeParams, bound, ref unsealedSources)) return false;
                     }
 
                     return true;
@@ -2099,17 +2389,7 @@ namespace BetterRulesEngine
         }
 
         private static bool IsPureCountCollection(Type genericDef) =>
-            genericDef == typeof(List<>) ||
-            genericDef == typeof(HashSet<>) ||
-            genericDef == typeof(Dictionary<,>) ||
-            genericDef == typeof(Queue<>) ||
-            genericDef == typeof(Stack<>) ||
-            genericDef == typeof(LinkedList<>) ||
-            genericDef == typeof(SortedSet<>) ||
-            genericDef == typeof(SortedDictionary<,>) ||
-            genericDef == typeof(SortedList<,>) ||
-            genericDef == typeof(System.Collections.ObjectModel.Collection<>) ||
-            genericDef == typeof(System.Collections.ObjectModel.ReadOnlyCollection<>);
+            IsConcreteUnsealedBclCollection(genericDef);
 
         private static bool IsPureUnary(ExpressionType type)
         {
@@ -2181,13 +2461,11 @@ namespace BetterRulesEngine
         private static bool IsPureIndexerOwner(Type type)
         {
             if (type == typeof(string) || type.IsArray) return true;
-            if (!type.IsGenericType) return false;
-            var def = type.GetGenericTypeDefinition();
-            return def == typeof(List<>) || def == typeof(IList<>) || def == typeof(IReadOnlyList<>) ||
-                   def == typeof(Dictionary<,>) || def == typeof(IDictionary<,>) || def == typeof(IReadOnlyDictionary<,>);
+            return type.IsGenericType && type.GetGenericTypeDefinition() == typeof(List<>);
         }
 
-        private static bool IsAllowedPureMethod(MethodCallExpression mc)
+        private static bool IsAllowedPureMethod(MethodCallExpression mc, List<ParameterExpression>? bound,
+            ref List<Expression>? unsealedSources)
         {
             var method = mc.Method;
             var decl = method.DeclaringType;
@@ -2195,9 +2473,26 @@ namespace BetterRulesEngine
 
             if (decl == typeof(Enumerable))
             {
-                return PureEnumerableMethods.Contains(method.Name) &&
-                       mc.Arguments.Count > 0 &&
-                       !typeof(IQueryable).IsAssignableFrom(mc.Arguments[0].Type);
+                if (!PureEnumerableMethods.Contains(method.Name) || mc.Arguments.Count == 0) return false;
+                var parameters = method.GetParameters();
+                for (var i = 1; i < parameters.Length; i++)
+                {
+                    var pType = parameters[i].ParameterType;
+                    if (pType.IsGenericType && pType.GetGenericTypeDefinition() == typeof(IEqualityComparer<>)) return false;
+                }
+
+                if ((method.Name == "Distinct" || method.Name == "Contains") &&
+                    (!method.IsGenericMethod || !IsPureBclType(method.GetGenericArguments()[0])))
+                {
+                    return false;
+                }
+
+                if ((method.Name == "Min" || method.Name == "Max") && !IsPureBclType(method.ReturnType))
+                {
+                    return false;
+                }
+
+                return CheckPureEnumerableSource(mc.Arguments[0], bound, ref unsealedSources);
             }
 
             if (decl == typeof(string)) return PureStringMethods.Contains(method.Name);
@@ -2205,21 +2500,73 @@ namespace BetterRulesEngine
             if (decl == typeof(ExpressionUtils)) return method.Name == nameof(ExpressionUtils.CheckContains);
 
             if (method.Name == "get_Item" && mc.Object != null && IsPureIndexerOwner(mc.Object.Type)) return true;
-            if ((method.Name == "Contains" || method.Name == "ContainsKey") && mc.Object != null && IsPureCollectionOwner(mc.Object.Type)) return true;
+            if (method.Name == "Contains" && mc.Object != null && IsPureListContainsOwner(mc.Object.Type)) return true;
 
             if (IsPureBclType(decl) && (method.Name == "Equals" || method.Name == "Compare" || method.Name == "CompareTo")) return true;
 
             return false;
         }
 
-        private static bool IsPureCollectionOwner(Type type)
+        private static bool CheckPureEnumerableSource(Expression source, List<ParameterExpression>? bound,
+            ref List<Expression>? unsealedSources)
         {
-            if (!type.IsGenericType) return false;
-            var def = type.GetGenericTypeDefinition();
-            return def == typeof(List<>) || def == typeof(IList<>) || def == typeof(IReadOnlyList<>) ||
-                   def == typeof(HashSet<>) || def == typeof(ICollection<>) ||
-                   def == typeof(Dictionary<,>) || def == typeof(IDictionary<,>) || def == typeof(IReadOnlyDictionary<,>);
+            var srcType = source.Type;
+            if (typeof(IQueryable).IsAssignableFrom(srcType)) return false;
+
+            // Pure Enumerable transform chain (e.g. list.Where(...).Select(...)): recursive CheckPure validates its inner source.
+            if (source is MethodCallExpression inner &&
+                inner.Method.DeclaringType == typeof(Enumerable) &&
+                PureEnumerableMethods.Contains(inner.Method.Name))
+            {
+                return true;
+            }
+
+            // Sealed pure BCL sources cannot be subclassed with a custom GetEnumerator().
+            if (srcType.IsArray || srcType == typeof(string) || IsImmutableArray(srcType)) return true;
+
+            // Concrete unsealed BCL collections (e.g. List<T>): require a runtime exact-type guard to reject subclasses.
+            if (srcType.IsGenericType && IsConcreteUnsealedBclCollection(srcType.GetGenericTypeDefinition()))
+            {
+                if (bound != null && bound.Count > 0 && UsesAnyBoundParam(source, bound)) return false;
+                unsealedSources ??= new List<Expression>();
+                unsealedSources.Add(source);
+                return true;
+            }
+
+            return false;
         }
+
+        private static bool IsImmutableArray(Type type) =>
+            type.IsValueType && type.IsGenericType &&
+            type.Namespace == "System.Collections.Immutable" &&
+            type.Name == "ImmutableArray`1";
+
+        private static bool IsConcreteUnsealedBclCollection(Type genericDef) =>
+            genericDef == typeof(List<>) ||
+            genericDef == typeof(HashSet<>) ||
+            genericDef == typeof(Dictionary<,>) ||
+            genericDef == typeof(Queue<>) ||
+            genericDef == typeof(Stack<>) ||
+            genericDef == typeof(LinkedList<>) ||
+            genericDef == typeof(SortedSet<>) ||
+            genericDef == typeof(SortedDictionary<,>) ||
+            genericDef == typeof(SortedList<,>);
+
+        private static bool UsesAnyBoundParam(Expression expr, List<ParameterExpression> bound)
+        {
+            var free = FrameLambda.FreeVariables.Of(expr).Free;
+            for (var i = 0; i < bound.Count; i++)
+            {
+                if (free.Contains(bound[i])) return true;
+            }
+
+            return false;
+        }
+
+        private static bool IsPureListContainsOwner(Type type) =>
+            type.IsGenericType &&
+            type.GetGenericTypeDefinition() == typeof(List<>) &&
+            IsPureBclType(type.GetGenericArguments()[0]);
     }
 
     /// <summary>Value-based structural key over pure expression subtrees, canonicalizing lambda parameter names.</summary>

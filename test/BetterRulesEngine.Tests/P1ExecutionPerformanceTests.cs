@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Reflection;
 
 namespace BetterRulesEngine.Tests;
 
@@ -34,6 +35,8 @@ public class P1ExecutionPerformanceTests
         public int Priority { get; set; }
         public CountingEnumerable<LineItem> Lines { get; set; }
         public List<LineItem> Items { get; set; }
+        public LineItem[] ItemArray { get; set; }
+        public List<int> Numbers { get; set; }
 
         public bool SetPriority(int value)
         {
@@ -46,6 +49,89 @@ public class P1ExecutionPerformanceTests
             Items.Add(new LineItem { Sku = "NEW", Price = price });
             return true;
         }
+    }
+
+    public sealed class CountingLineItemList : List<LineItem>, IEnumerable<LineItem>
+    {
+        public int EnumerationCount { get; private set; }
+
+        public CountingLineItemList(IEnumerable<LineItem> items) : base(items) { }
+
+        IEnumerator<LineItem> IEnumerable<LineItem>.GetEnumerator()
+        {
+            EnumerationCount++;
+            return base.GetEnumerator();
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => ((IEnumerable<LineItem>)this).GetEnumerator();
+    }
+
+    public sealed class StatefulIntEnumerable : IEnumerable<int>
+    {
+        private readonly Action _onEnumerate;
+        public int EnumerationCount { get; private set; }
+
+        public StatefulIntEnumerable(Action onEnumerate = null) => _onEnumerate = onEnumerate;
+
+        public IEnumerator<int> GetEnumerator()
+        {
+            EnumerationCount++;
+            _onEnumerate?.Invoke();
+            yield return EnumerationCount;
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    public sealed class StatefulIntList : List<int>, IEnumerable<int>
+    {
+        private readonly Action _onEnumerate;
+        public int EnumerationCount { get; private set; }
+
+        public StatefulIntList(Action onEnumerate = null) => _onEnumerate = onEnumerate;
+
+        IEnumerator<int> IEnumerable<int>.GetEnumerator()
+        {
+            EnumerationCount++;
+            _onEnumerate?.Invoke();
+            yield return EnumerationCount;
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => ((IEnumerable<int>)this).GetEnumerator();
+    }
+
+    private static object GetFirstWorkflowPlan(RuleSet set)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var workflows = (IDictionary)typeof(RuleEngine).GetField("_workflows", flags)!.GetValue(set.Engine)!;
+        var entry = workflows["RuleSet"]!;
+        var fastPlans = (Array)entry.GetType().GetField("_fastPlans", flags)!.GetValue(entry)!;
+        return fastPlans.GetValue(0)!;
+    }
+
+    private static int GetCseRewrittenCount(RuleSet set)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var plan = GetFirstWorkflowPlan(set);
+        var subexpr = plan.GetType().GetField("_subexprCse", flags)!.GetValue(plan);
+        if (subexpr == null) return 0;
+        var rewritten = (IDictionary)subexpr.GetType().GetField("_rewritten", flags)!.GetValue(subexpr);
+        return rewritten?.Count ?? 0;
+    }
+
+    private static int GetPureSharedConditionCount(RuleSet set)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var plan = GetFirstWorkflowPlan(set);
+        var shared = (IDictionary)plan.GetType().GetField("_sharedConditions", flags)!.GetValue(plan);
+        if (shared == null) return 0;
+        var count = 0;
+        foreach (var entry in shared.Values)
+        {
+            if ((bool)entry!.GetType().GetField("_isPure", flags)!.GetValue(entry)!) count++;
+        }
+
+        return count;
     }
 
     public sealed class SideEffectProbe
@@ -83,21 +169,28 @@ public class P1ExecutionPerformanceTests
             new() { Sku = "C", Price = 50m, OptionalQty = null },
         };
 
-        var rules = Enumerable.Range(1, 20)
-            .Select(i => new Rule("R" + i, $"b.Lines.Sum(x => x.Price) >= {i * 10}m"))
+        // Standard List<LineItem> gets full subexpression CSE rewriting across all 20 rules.
+        var listRules = Enumerable.Range(1, 20)
+            .Select(i => new Rule("R" + i, $"b.Items.Sum(x => x.Price) >= {i * 10}m"))
             .ToList();
-        var set = new RuleSet(rules);
+        var listSet = new RuleSet(listRules);
 
-        var counting1 = new CountingEnumerable<LineItem>(items);
-        var res1 = set.Evaluate(("b", new Basket { Lines = counting1 })).ThrowIfErrors();
+        var res1 = listSet.Evaluate(("b", new Basket { Items = items })).ThrowIfErrors();
         Assert.Equal(15, res1.Passed.Count()); // Sum == 150m -> 10m..150m pass
-        Assert.Equal(1, counting1.EnumerationCount);
+        Assert.Equal(20, GetCseRewrittenCount(listSet));
 
-        // Second execution gets a fresh frame and recomputes once for the new input.
-        var counting2 = new CountingEnumerable<LineItem>(items.Take(1).ToList());
-        var res2 = set.Evaluate(("b", new Basket { Lines = counting2 })).ThrowIfErrors();
+        // Second execution gets a fresh frame and recomputes for the new input.
+        var res2 = listSet.Evaluate(("b", new Basket { Items = items.Take(1).ToList() })).ThrowIfErrors();
         Assert.Equal(4, res2.Passed.Count()); // Sum == 40m -> 10m..40m pass
-        Assert.Equal(1, counting2.EnumerationCount);
+
+        // Sealed array T[] also gets full subexpression CSE rewriting.
+        var arrayRules = Enumerable.Range(1, 20)
+            .Select(i => new Rule("R" + i, $"b.ItemArray.Sum(x => x.Price) >= {i * 10}m"))
+            .ToList();
+        var arraySet = new RuleSet(arrayRules);
+        var arrRes = arraySet.Evaluate(("b", new Basket { ItemArray = items.ToArray() })).ThrowIfErrors();
+        Assert.Equal(15, arrRes.Passed.Count());
+        Assert.Equal(20, GetCseRewrittenCount(arraySet));
     }
 
     [Fact]
@@ -108,75 +201,73 @@ public class P1ExecutionPerformanceTests
             new() { Sku = "A", Price = 25m, IsGift = true },
             new() { Sku = "B", Price = 75m, IsGift = false },
         };
-        var counting = new CountingEnumerable<LineItem>(items);
         var rules = new RuleSet(
         [
-            new Rule("R1", "b.Lines.Sum(x => x.Price) > 50m && b.Lines.Any(a => a.IsGift)"),
-            new Rule("R2", "b.Lines.Sum(y => y.Price) == 100m && b.Lines.Any(g => g.IsGift)"),
-            new Rule("R3", "b.Lines.FirstOrDefault(z => z.Sku == \"NOPE\") == null && b.Lines.Sum(item => item.Price) < 200m"),
-            new Rule("R4", "b.Lines.FirstOrDefault(w => w.Sku == \"NOPE\") == null"),
+            new Rule("R1", "b.Items.Sum(x => x.Price) > 50m && b.Items.Any(a => a.IsGift)"),
+            new Rule("R2", "b.Items.Sum(y => y.Price) == 100m && b.Items.Any(g => g.IsGift)"),
+            new Rule("R3", "b.Items.FirstOrDefault(z => z.Sku == \"NOPE\") == null && b.Items.Sum(item => item.Price) < 200m"),
+            new Rule("R4", "b.Items.FirstOrDefault(w => w.Sku == \"NOPE\") == null"),
         ]);
 
-        var res = rules.Evaluate(("b", new Basket { Lines = counting })).ThrowIfErrors();
+        var res = rules.Evaluate(("b", new Basket { Items = items })).ThrowIfErrors();
         Assert.True(res.AllPassed);
-        // 3 distinct promoted subexpressions (Sum, Any, FirstOrDefault returning null): 1 enumeration each = 3 total instead of 7!
-        Assert.Equal(3, counting.EnumerationCount);
+        // All 4 rules share 3 distinct promoted subexpressions (Sum, Any, FirstOrDefault returning null).
+        Assert.Equal(4, GetCseRewrittenCount(rules));
     }
 
     [Fact]
     public void Shared_guard_and_nested_child_conditions_evaluate_once_per_execution()
     {
         var items = new List<LineItem> { new() { Sku = "A", Price = 10m } };
-        var counting = new CountingEnumerable<LineItem>(items);
 
         var rules = Enumerable.Range(0, 10).Select(i => new Rule
         {
             RuleName = "G" + i,
-            Guard = "b.Lines.Any(x => x.Price > 0m)",
+            Guard = "b.Items.Any(x => x.Price > 0m)",
             Operator = "And",
             Rules =
             [
-                new Rule("GuardChild", "b.Lines.Count() > 0"),
+                new Rule("GuardChild", "b.Items.Count() > 0"),
                 new Rule("Cond", $"b.Priority >= {i}"),
             ],
         }).ToList();
 
         var set = new RuleSet(rules);
-        var res = set.Evaluate(("b", new Basket { Priority = 5, Lines = counting })).ThrowIfErrors();
+        var res = set.Evaluate(("b", new Basket { Priority = 5, Items = items })).ThrowIfErrors();
         Assert.Equal(6, res.Passed.Count());
-        // 1 for shared Guard Any(...) + 1 for shared GuardChild Count() == 2 total instead of 20!
-        Assert.Equal(2, counting.EnumerationCount);
+        // Both shared Guard Any(...) and shared GuardChild Count() are cached as pure shared conditions.
+        Assert.Equal(2, GetPureSharedConditionCount(set));
     }
 
     [Fact]
     public void HitPolicy_First_short_circuit_and_guard_skip_never_evaluate_unused_cse()
     {
         var items = new List<LineItem> { new() { Sku = "A", Price = 10m } };
-        var counting = new CountingEnumerable<LineItem>(items);
+        var countingList = new CountingLineItemList(items);
 
-        // HitPolicy.First stops at R0 -> R1 & R2's shared Sum must NEVER run (even if Lines were null!).
+        // HitPolicy.First stops at R0 -> R1 & R2's shared Sum must NEVER run (even if Items were null!).
         var firstSet = new RuleSet(
         [
             new Rule("R0", "b.Priority == 1"),
-            new Rule("R1", "b.Lines.Sum(x => x.Price) > 5m"),
-            new Rule("R2", "b.Lines.Sum(x => x.Price) > 20m"),
+            new Rule("R1", "b.Items.Sum(x => x.Price) > 5m"),
+            new Rule("R2", "b.Items.Sum(x => x.Price) > 20m"),
         ], null, HitPolicy.First);
 
-        var hit0 = Assert.Single(firstSet.Evaluate(("b", new Basket { Priority = 1, Lines = null })).ThrowIfErrors());
+        var hit0 = Assert.Single(firstSet.Evaluate(("b", new Basket { Priority = 1, Items = null })).ThrowIfErrors());
         Assert.Equal("R0", hit0.RuleName);
         Assert.True(hit0.IsSuccess);
 
-        Assert.Single(firstSet.Evaluate(("b", new Basket { Priority = 1, Lines = counting })).ThrowIfErrors());
-        Assert.Equal(0, counting.EnumerationCount);
+        Assert.Single(firstSet.Evaluate(("b", new Basket { Priority = 1, Items = countingList })).ThrowIfErrors());
+        Assert.Equal(0, countingList.EnumerationCount);
 
-        // Guard prevents reaching shared Sum when Lines is null.
+        // Guard prevents reaching shared Sum when Items is null.
         var guardedSet = new RuleSet(
         [
-            new Rule("G1", "b.Lines.Sum(x => x.Price) > 5m") { Guard = "b.Lines != null" },
-            new Rule("G2", "b.Lines.Sum(x => x.Price) > 20m") { Guard = "b.Lines != null" },
+            new Rule("G1", "b.Items.Sum(x => x.Price) > 5m") { Guard = "b.Items != null" },
+            new Rule("G2", "b.Items.Sum(x => x.Price) > 20m") { Guard = "b.Items != null" },
         ]);
 
-        var skipped = guardedSet.Evaluate(("b", new Basket { Lines = null })).ThrowIfErrors();
+        var skipped = guardedSet.Evaluate(("b", new Basket { Items = null })).ThrowIfErrors();
         Assert.All(skipped, r => Assert.Equal(RuleStatus.Skipped, r.Status));
     }
 
@@ -548,5 +639,170 @@ public class P1ExecutionPerformanceTests
         Assert.True(res2["Before"].IsSuccess);
         Assert.True(res2["MutateProp"].IsSuccess);
         Assert.False(res2["After"].IsSuccess);
+    }
+
+    [Fact]
+    public void Stateful_IEnumerable_and_custom_collections_are_not_cached_and_invalidate_cse()
+    {
+        // Stateful IEnumerable<int> generator across verbatim rules: Rule 1 sees 1 (Pass), Rule 2 sees 2 (Fail).
+        var gen1 = new StatefulIntEnumerable();
+        var verbatimSet = new RuleSet(
+        [
+            new Rule("R1", "xs.Sum() == 1"),
+            new Rule("R2", "xs.Sum() == 1"),
+        ]);
+        var res1 = verbatimSet.Evaluate(RuleInput.Of<IEnumerable<int>>("xs", gen1)).ThrowIfErrors();
+        Assert.True(res1["R1"].IsSuccess);
+        Assert.False(res1["R2"].IsSuccess);
+        Assert.Equal(2, gen1.EnumerationCount);
+
+        // Stateful IEnumerable<int> across distinct subexpression rules must not be rewritten or cached.
+        var gen2 = new StatefulIntEnumerable();
+        var subexprSet = new RuleSet(
+        [
+            new Rule("R1", "xs.Sum() == 1"),
+            new Rule("R2", "xs.Sum() == 2"),
+        ]);
+        var res2 = subexprSet.Evaluate(RuleInput.Of<IEnumerable<int>>("xs", gen2)).ThrowIfErrors();
+        Assert.True(res2["R1"].IsSuccess);
+        Assert.True(res2["R2"].IsSuccess);
+        Assert.Equal(2, gen2.EnumerationCount);
+        Assert.Equal(0, GetCseRewrittenCount(subexprSet));
+
+        // Custom user IEnumerable<T> type (CountingEnumerable<LineItem>) is never deduplicated by CSE.
+        var counting = new CountingEnumerable<LineItem>([new LineItem { Price = 25m }]);
+        var customSet = new RuleSet(
+        [
+            new Rule("R1", "b.Lines.Sum(x => x.Price) > 10m"),
+            new Rule("R2", "b.Lines.Sum(x => x.Price) > 20m"),
+        ]);
+        Assert.True(customSet.Evaluate(("b", new Basket { Lines = counting })).ThrowIfErrors().AllPassed);
+        Assert.Equal(2, counting.EnumerationCount);
+        Assert.Equal(0, GetCseRewrittenCount(customSet));
+
+        // Stateful IEnumerable<int> that mutates another input between two pure rules must invalidate CSE.
+        var basket = new Basket { Priority = 0 };
+        var mutatingGen = new StatefulIntEnumerable(() => basket.Priority = 1);
+        var invalidateSet = new RuleSet(
+        [
+            new Rule("Before", "b.Priority == 0"),
+            new Rule("Enumerate", "xs.Sum() > 0"),
+            new Rule("After", "b.Priority == 0"),
+        ]);
+        var res3 = invalidateSet.Evaluate(("b", basket), RuleInput.Of<IEnumerable<int>>("xs", mutatingGen)).ThrowIfErrors();
+        Assert.True(res3["Before"].IsSuccess);
+        Assert.True(res3["Enumerate"].IsSuccess);
+        Assert.False(res3["After"].IsSuccess);
+    }
+
+    [Fact]
+    public void List_subclass_with_stateful_GetEnumerator_bypasses_cse_and_invalidates_cse()
+    {
+        // Verbatim shared condition (GetOrComputeBoolGuarded): List<int> subclass bypasses cache.
+        var verbatimSet = new RuleSet(
+        [
+            new Rule("R1", "xs.Sum() == 1"),
+            new Rule("R2", "xs.Sum() == 1"),
+        ]);
+        var list1 = new StatefulIntList();
+        var res1 = verbatimSet.Evaluate(RuleInput.Of<List<int>>("xs", list1)).ThrowIfErrors();
+        Assert.True(res1["R1"].IsSuccess);
+        Assert.False(res1["R2"].IsSuccess);
+        Assert.Equal(2, list1.EnumerationCount);
+
+        // Single-slot subexpression CSE (GetOrComputeSingleGuarded): subclass bypasses cache while standard List<int> uses CSE.
+        var singleSubSet = new RuleSet(
+        [
+            new Rule("R1", "xs.Sum() == 1"),
+            new Rule("R2", "xs.Sum() == 2"),
+        ]);
+        var list2 = new StatefulIntList();
+        var res2 = singleSubSet.Evaluate(RuleInput.Of<List<int>>("xs", list2)).ThrowIfErrors();
+        Assert.True(res2["R1"].IsSuccess);
+        Assert.True(res2["R2"].IsSuccess);
+        Assert.Equal(2, list2.EnumerationCount);
+        Assert.Equal(2, GetCseRewrittenCount(singleSubSet));
+
+        var stdRes = singleSubSet.Evaluate(RuleInput.Of<List<int>>("xs", [1])).ThrowIfErrors();
+        Assert.True(stdRes["R1"].IsSuccess);
+        Assert.False(stdRes["R2"].IsSuccess);
+
+        // Multi-slot subexpression CSE (GetOrComputeMultiGuarded): subclass bypasses cache for all slots.
+        var multiSubSet = new RuleSet(
+        [
+            new Rule("R1", "xs.Sum() == 1 && xs.Max() == 2"),
+            new Rule("R2", "xs.Sum() == 3 && xs.Max() == 4"),
+            new Rule("R3", "xs.Sum() == 5"),
+        ]);
+        var list3 = new StatefulIntList();
+        var res3 = multiSubSet.Evaluate(RuleInput.Of<List<int>>("xs", list3)).ThrowIfErrors();
+        Assert.True(res3.AllPassed);
+        Assert.Equal(5, list3.EnumerationCount);
+
+        // Single-use List<int> subclass mutating b.Priority between pure rules invalidates CSE via exact-type guard.
+        var basket1 = new Basket { Priority = 0 };
+        basket1.Numbers = new StatefulIntList(() => basket1.Priority = 1);
+        var singleRuleSet = new RuleSet(
+        [
+            new Rule("Before", "b.Priority == 0"),
+            new Rule("Enumerate", "b.Numbers.Sum() > 0"),
+            new Rule("After", "b.Priority == 0"),
+        ]);
+        var res4 = singleRuleSet.Evaluate(("b", basket1)).ThrowIfErrors();
+        Assert.True(res4["Before"].IsSuccess);
+        Assert.True(res4["Enumerate"].IsSuccess);
+        Assert.False(res4["After"].IsSuccess);
+
+        // Unpromoted List<int> subclass short-circuiting a promoted subexpression in the same rule still invalidates CSE.
+        var basket2 = new Basket { Priority = 0, Items = [new LineItem { Price = 50m }] };
+        basket2.Numbers = new StatefulIntList(() => basket2.Priority = 1);
+        var shortCircuitSet = new RuleSet(
+        [
+            new Rule("Before", "b.Priority == 0"),
+            new Rule("ShortCircuit", "b.Numbers.Sum() > 100 && b.Items.Sum(x => x.Price) > 0m"),
+            new Rule("Other", "b.Items.Sum(x => x.Price) > 10m"),
+            new Rule("After", "b.Priority == 0"),
+        ]);
+        var res5 = shortCircuitSet.Evaluate(("b", basket2)).ThrowIfErrors();
+        Assert.True(res5["Before"].IsSuccess);
+        Assert.False(res5["ShortCircuit"].IsSuccess);
+        Assert.True(res5["Other"].IsSuccess);
+        Assert.False(res5["After"].IsSuccess);
+
+        // Standard List<LineItem> vs CountingLineItemList on the SAME Basket.Items RuleSet:
+        // subclass runs uncached across all 5 rules while standard List<LineItem> keeps full CSE rewriting.
+        var itemsSet = new RuleSet(
+            Enumerable.Range(1, 5).Select(i => new Rule("R" + i, $"b.Items.Sum(x => x.Price) >= {i * 10}m")).ToList());
+        var countingItems = new CountingLineItemList([new LineItem { Price = 30m }]);
+        var subRes = itemsSet.Evaluate(("b", new Basket { Items = countingItems })).ThrowIfErrors();
+        Assert.Equal(3, subRes.Passed.Count());
+        Assert.Equal(5, countingItems.EnumerationCount);
+        Assert.Equal(5, GetCseRewrittenCount(itemsSet));
+    }
+
+    [Fact]
+    public void Exact_type_guard_does_not_fault_on_short_circuited_indexed_unsealed_sources()
+    {
+        // Shared verbatim condition + single rule with short-circuited List<List<int>> indexer on empty outer list.
+        var listSet = new RuleSet(
+        [
+            new Rule("R1", "lists.Count > 0 && lists[0].Sum() > 0"),
+            new Rule("R2", "lists.Count > 0 && lists[0].Sum() > 0"),
+            new Rule("R3", "lists.Count > 0 && lists[0].Sum() > 5"),
+        ]);
+        var emptyListRes = listSet.Evaluate(RuleInput.Of<List<List<int>>>("lists", [])).ThrowIfErrors();
+        Assert.All(emptyListRes, r => Assert.Equal(RuleStatus.Failed, r.Status));
+
+        var nonEmptyListRes = listSet.Evaluate(RuleInput.Of<List<List<int>>>("lists", [[3, 4]])).ThrowIfErrors();
+        Assert.True(nonEmptyListRes.AllPassed);
+
+        // Short-circuited List<int>[] array indexer on empty array.
+        var arraySet = new RuleSet(
+        [
+            new Rule("A1", "arr.Length > 0 && arr[0].Sum() > 0"),
+            new Rule("A2", "arr.Length > 0 && arr[0].Sum() > 0"),
+        ]);
+        var emptyArrRes = arraySet.Evaluate(RuleInput.Of<List<int>[]>("arr", [])).ThrowIfErrors();
+        Assert.All(emptyArrRes, r => Assert.Equal(RuleStatus.Failed, r.Status));
     }
 }

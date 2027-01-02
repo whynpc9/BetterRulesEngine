@@ -847,9 +847,10 @@ public class P1TablePerformanceTests
     }
 
     [Fact]
-    public void Transient_throwing_indexed_column_getter_is_not_retried_in_narrow_or_wide_tables()
+    public void Transient_throwing_column_getter_matches_sequential_evaluate_in_narrow_or_wide_tables()
     {
-        // 1. Direct failure on col 0 (both <=64 and >64 rows): must fault with call #1 exception and Calls == 1!
+        // 1. Direct failure on col 0 (both <=64 and >64 rows): exact parity with Evaluate
+        //    (ExplainErrors = false -> Calls == 1; ExplainErrors = true -> FindFailedCell traces once -> Calls == 2).
         foreach (var padRows in new[] { 0, 80 })
         {
             var rows = new List<DecisionRow>
@@ -865,15 +866,28 @@ public class P1TablePerformanceTests
                 Outputs = ["Tag"],
                 Rows = rows,
             };
-            var engine = new RuleEngine([new Workflow { WorkflowName = "T1", DecisionTable = table }]);
-            var probe = new TransientColumnProbe();
-            var agg = Assert.Throws<AggregateException>(() => engine.EvaluateTable("T1", ("probe", probe)));
-            var inner = Assert.IsAssignableFrom<RuleException>(Assert.Single(agg.InnerExceptions));
-            Assert.Equal("transient column boom", inner.InnerException!.Message);
-            Assert.Equal(1, probe.Calls);
+
+            foreach (var explain in new[] { false, true })
+            {
+                var engine = new RuleEngine([new Workflow { WorkflowName = "T1", DecisionTable = table }],
+                    new RuleEngineOptions { ExplainErrors = explain });
+                var tableProbe = new TransientColumnProbe();
+                var agg = Assert.Throws<AggregateException>(() => engine.EvaluateTable("T1", ("probe", tableProbe)));
+                var inner = Assert.IsType<RuleException>(Assert.Single(agg.InnerExceptions));
+                Assert.Equal("transient column boom", inner.InnerException!.Message);
+                Assert.Equal(explain ? 2 : 1, tableProbe.Calls);
+
+                if (padRows == 0)
+                {
+                    var evalProbe = new TransientColumnProbe();
+                    var evalFault = Assert.Single(engine.Evaluate("T1", ("probe", evalProbe)), r => r.Status == RuleStatus.Faulted);
+                    Assert.Equal(evalProbe.Calls, tableProbe.Calls);
+                    Assert.Equal(evalFault.Exception!.GetType(), inner.GetType());
+                }
+            }
         }
 
-        // 2. Earlier column c0 filters out row 0, matches row 1 -> row 1 faults with call #1 exception and Calls == 1!
+        // 2. Earlier column c0 filters out row 0, matches row 1 -> row 1 faults matching Evaluate!
         foreach (var padRows in new[] { 0, 80 })
         {
             var rows = new List<DecisionRow>
@@ -890,20 +904,31 @@ public class P1TablePerformanceTests
                 Outputs = ["Tag"],
                 Rows = rows,
             };
-            var engine = new RuleEngine([new Workflow { WorkflowName = "T2", DecisionTable = table }]);
 
-            // Filter == 5: row 0 is skipped (Filter != 10), row 1 reaches probe.Value and faults with Calls == 1.
+            // ExplainErrors = false: Filter == 5 skips row 0, faults row 1 with Calls == 1.
+            var quietEngine = new RuleEngine([new Workflow { WorkflowName = "T2", DecisionTable = table }],
+                new RuleEngineOptions { ExplainErrors = false });
             var probe1 = new TransientColumnProbe { Filter = 5 };
-            var agg = Assert.Throws<AggregateException>(() => engine.EvaluateTable("T2", ("probe", probe1)));
-            var inner = Assert.IsType<DecisionCellException>(Assert.Single(agg.InnerExceptions));
+            var agg = Assert.Throws<AggregateException>(() => quietEngine.EvaluateTable("T2", ("probe", probe1)));
+            var inner = Assert.IsAssignableFrom<RuleException>(Assert.Single(agg.InnerExceptions));
             Assert.Equal("FailsHere", inner.RuleName);
-            Assert.Equal(2, inner.RowNumber);
             Assert.Equal("transient column boom", inner.InnerException!.Message);
             Assert.Equal(1, probe1.Calls);
 
+            // ExplainErrors = true: matches sequential Evaluate (Calls == 2, non-repeating trace -> RuleException).
+            var explainEngine = new RuleEngine([new Workflow { WorkflowName = "T2", DecisionTable = table }]);
+            var evalProbe = new TransientColumnProbe { Filter = 5 };
+            var evalFault = Assert.Single(explainEngine.Evaluate("T2", ("probe", evalProbe)), r => r.Status == RuleStatus.Faulted);
+            var tableProbe = new TransientColumnProbe { Filter = 5 };
+            var aggExplain = Assert.Throws<AggregateException>(() => explainEngine.EvaluateTable("T2", ("probe", tableProbe)));
+            var innerExplain = Assert.IsAssignableFrom<RuleException>(Assert.Single(aggExplain.InnerExceptions));
+            Assert.Equal("FailsHere", innerExplain.RuleName);
+            Assert.Equal(evalProbe.Calls, tableProbe.Calls);
+            Assert.Equal(evalFault.Exception!.GetType(), innerExplain.GetType());
+
             // Filter == 999 (matches no row on col 0): col 1 (probe.Value) is NEVER called (Calls == 0)!
             var probe2 = new TransientColumnProbe { Filter = 999 };
-            Assert.Empty(engine.EvaluateTable("T2", ("probe", probe2)));
+            Assert.Empty(explainEngine.EvaluateTable("T2", ("probe", probe2)));
             Assert.Equal(0, probe2.Calls);
         }
 
@@ -967,103 +992,178 @@ public class P1TablePerformanceTests
         Assert.IsType<InvalidOperationException>(inner.InnerException);
     }
 
-    public sealed class OneShotColumnProbe
+    public sealed class PureFaultInput
     {
-        public int FilterCalls;
-        public int ValueCalls;
-        public int ExtraCalls;
+        public int Filter { get; set; }
+        public int Divisor { get; set; }
+        public int Extra { get; set; }
         public int Complex { get; set; } = 7;
+    }
 
-        public int Filter => ++FilterCalls == 1 ? 5 : throw new InvalidOperationException("earlier column re-read");
-        public int Value => ++ValueCalls == 1 ? throw new InvalidOperationException("later column boom") : throw new InvalidOperationException("failed column re-read");
-        public int Extra => ++ExtraCalls == 1 ? 10 : throw new InvalidOperationException("trailing column re-read");
+    public sealed class StatefulSequenceInput
+    {
+        public StatefulSequenceInput() => Items = Generate();
+
+        public int Priority { get; set; }
+        public IEnumerable<int> Items { get; set; }
+
+        private IEnumerable<int> Generate()
+        {
+            Priority++;
+            yield return Priority;
+        }
     }
 
     [Fact]
-    public void Column_fault_on_wildcard_row_does_not_reread_earlier_indexed_columns()
+    public void Column_fault_on_wildcard_row_preserves_indexed_and_sequential_semantics()
     {
-        // 1. Two-column table (narrow <=64 and wide >64): col 0 succeeds once (throws if re-read),
-        //    col 1 throws -> Row 0 (wildcard on col 1) must hit without re-reading col 0!
+        // 1. Pure auto-property columns with throwing indexed column (10 / input.Divisor) across narrow <=64 and wide >64:
+        //    Tests HandleColumnFault64 / HandleColumnFaultWide wildcard path without re-evaluating earlier columns.
         foreach (var padRows in new[] { 0, 80 })
         {
-            var rows = new List<DecisionRow>
+            // 1a. Two-column table: Row 0 wildcard on throwing col 1 hits cleanly.
+            var rows2 = new List<DecisionRow>
             {
                 new("Wild", ["5", ""], ["\"WildHit\""]),
                 new("Need", ["5", "5"], ["\"NeedHit\""]),
             };
-            for (var i = 0; i < padRows; i++) rows.Add(new DecisionRow($"Pad{i}", [$"{i + 100}", "5"], [$"\"P{i}\""]));
+            for (var i = 0; i < padRows; i++) rows2.Add(new DecisionRow($"Pad{i}", [$"{i + 100}", "5"], [$"\"P{i}\""]));
 
-            var table = new DecisionTable
+            var table2 = new DecisionTable
             {
                 HitPolicy = HitPolicy.First,
-                Inputs = ["probe.Filter", "probe.Value"],
+                Inputs = ["input.Filter", "10 / input.Divisor"],
                 Outputs = ["Tag"],
-                Rows = rows,
+                Rows = rows2,
             };
-            var engine = new RuleEngine([new Workflow { WorkflowName = "W2", DecisionTable = table }]);
-            var probe = new OneShotColumnProbe();
-            var hit = Assert.Single(engine.EvaluateTable("W2", ("probe", probe)));
-            Assert.Equal("Wild", hit.Row);
-            Assert.Equal("WildHit", hit.Get<string>("Tag"));
-            Assert.Equal(1, probe.FilterCalls);
-            Assert.Equal(1, probe.ValueCalls);
-        }
+            var engine2 = new RuleEngine([new Workflow { WorkflowName = "W2", DecisionTable = table2 }]);
+            var input2 = new PureFaultInput { Filter = 5, Divisor = 0 };
+            var hit2 = Assert.Single(engine2.EvaluateTable("W2", ("input", input2)));
+            Assert.Equal("Wild", hit2.Row);
+            Assert.Equal("WildHit", hit2.Get<string>("Tag"));
 
-        // 2. Three-column table with trailing indexed column (narrow <=64 and wide >64):
-        //    Row 0 misses on col 2 (caching col 2), Row 1 hits on col 2 without re-reading col 0 or col 2!
-        foreach (var padRows in new[] { 0, 80 })
-        {
-            var rows = new List<DecisionRow>
+            // 1b. Three-column table with trailing indexed column: Row 0 misses on col 2 (caching col 2), Row 1 hits on col 2.
+            var rows3 = new List<DecisionRow>
             {
                 new("WildMiss", ["5", "", "99"], ["\"Miss\""]),
                 new("WildHit", ["5", "", "10"], ["\"ExtraHit\""]),
                 new("Need", ["5", "5", "10"], ["\"NeedHit\""]),
             };
-            for (var i = 0; i < padRows; i++) rows.Add(new DecisionRow($"Pad{i}", [$"{i + 100}", "5", "10"], [$"\"P{i}\""]));
+            for (var i = 0; i < padRows; i++) rows3.Add(new DecisionRow($"Pad{i}", [$"{i + 100}", "5", "10"], [$"\"P{i}\""]));
 
-            var table = new DecisionTable
+            var table3 = new DecisionTable
             {
                 HitPolicy = HitPolicy.First,
-                Inputs = ["probe.Filter", "probe.Value", "probe.Extra"],
+                Inputs = ["input.Filter", "10 / input.Divisor", "input.Extra"],
                 Outputs = ["Tag"],
-                Rows = rows,
+                Rows = rows3,
             };
-            var engine = new RuleEngine([new Workflow { WorkflowName = "W3", DecisionTable = table }]);
-            var probe = new OneShotColumnProbe();
-            var hit = Assert.Single(engine.EvaluateTable("W3", ("probe", probe)));
-            Assert.Equal("WildHit", hit.Row);
-            Assert.Equal("ExtraHit", hit.Get<string>("Tag"));
-            Assert.Equal(1, probe.FilterCalls);
-            Assert.Equal(1, probe.ValueCalls);
-            Assert.Equal(1, probe.ExtraCalls);
-        }
+            var engine3 = new RuleEngine([new Workflow { WorkflowName = "W3", DecisionTable = table3 }]);
+            var input3 = new PureFaultInput { Filter = 5, Divisor = 0, Extra = 10 };
+            var hit3 = Assert.Single(engine3.EvaluateTable("W3", ("input", input3)));
+            Assert.Equal("WildHit", hit3.Row);
+            Assert.Equal("ExtraHit", hit3.Get<string>("Tag"));
 
-        // 3. Complex verifier column before failed column + trailing column after failed column (narrow <=64 and wide >64):
-        //    Col 0 is indexed and must NOT be re-read; verifier evaluates col 1 (< failed) and col 3 (> failed) cleanly.
-        foreach (var padRows in new[] { 0, 80 })
-        {
-            var rows = new List<DecisionRow>
+            // 1c. Four-column table with complex verifier column before failed col + trailing column after failed col.
+            var rows4 = new List<DecisionRow>
             {
                 new("WildComplex", ["5", "_ > 0 && _ < 10", "", "10"], ["\"ComplexHit\""]),
                 new("Need", ["5", "", "5", "10"], ["\"NeedHit\""]),
             };
-            for (var i = 0; i < padRows; i++) rows.Add(new DecisionRow($"Pad{i}", [$"{i + 100}", "", "5", "10"], [$"\"P{i}\""]));
+            for (var i = 0; i < padRows; i++) rows4.Add(new DecisionRow($"Pad{i}", [$"{i + 100}", "", "5", "10"], [$"\"P{i}\""]));
+
+            var table4 = new DecisionTable
+            {
+                HitPolicy = HitPolicy.First,
+                Inputs = ["input.Filter", "input.Complex", "10 / input.Divisor", "input.Extra"],
+                Outputs = ["Tag"],
+                Rows = rows4,
+            };
+            var engine4 = new RuleEngine([new Workflow { WorkflowName = "W4", DecisionTable = table4 }]);
+            var input4 = new PureFaultInput { Filter = 5, Complex = 7, Divisor = 0, Extra = 10 };
+            var hit4 = Assert.Single(engine4.EvaluateTable("W4", ("input", input4)));
+            Assert.Equal("WildComplex", hit4.Row);
+            Assert.Equal("ComplexHit", hit4.Get<string>("Tag"));
+
+            // 1d. Non-wildcard row reached on throwing indexed col 1 faults with DecisionCellException(DivideByZeroException).
+            var rowsFault = new List<DecisionRow>
+            {
+                new("Skipped", ["10", "5"], ["\"R0\""]),
+                new("FailsHere", ["5", "5"], ["\"R1\""]),
+            };
+            for (var i = 0; i < padRows; i++) rowsFault.Add(new DecisionRow($"Pad{i}", [$"{i + 100}", "5"], [$"\"P{i}\""]));
+
+            var tableFault = new DecisionTable
+            {
+                HitPolicy = HitPolicy.First,
+                Inputs = ["input.Filter", "10 / input.Divisor"],
+                Outputs = ["Tag"],
+                Rows = rowsFault,
+            };
+            var engineFault = new RuleEngine([new Workflow { WorkflowName = "WF", DecisionTable = tableFault }]);
+            var agg = Assert.Throws<AggregateException>(() => engineFault.EvaluateTable("WF", ("input", new PureFaultInput { Filter = 5, Divisor = 0 })));
+            var cellErr = Assert.IsType<DecisionCellException>(Assert.Single(agg.InnerExceptions));
+            Assert.Equal("FailsHere", cellErr.RuleName);
+            Assert.Equal(2, cellErr.RowNumber);
+            Assert.IsType<DivideByZeroException>(cellErr.InnerException);
+        }
+    }
+
+    [Fact]
+    public void Hand_written_stateful_property_getter_and_stateful_enumerable_match_sequential_evaluation()
+    {
+        // 1. Hand-written stateful getter `Value => ++ValueReads` on Collect table (narrow <=64 and wide >64):
+        //    Sequential Evaluate reads Value on every row, matching BOTH Row 1 (1) and Row 2 (2)!
+        foreach (var padRows in new[] { 0, 80 })
+        {
+            var rows = new List<DecisionRow>
+            {
+                new("FirstRead", ["1"], ["\"One\""]),
+                new("SecondRead", ["2"], ["\"Two\""]),
+            };
+            for (var i = 0; i < padRows; i++) rows.Add(new DecisionRow($"Pad{i}", [$"{i + 1000}"], [$"\"P{i}\""]));
 
             var table = new DecisionTable
             {
-                HitPolicy = HitPolicy.First,
-                Inputs = ["probe.Filter", "probe.Complex", "probe.Value", "probe.Extra"],
+                HitPolicy = HitPolicy.Collect,
+                Inputs = ["input.Value"],
                 Outputs = ["Tag"],
                 Rows = rows,
             };
-            var engine = new RuleEngine([new Workflow { WorkflowName = "W4", DecisionTable = table }]);
-            var probe = new OneShotColumnProbe();
-            var hit = Assert.Single(engine.EvaluateTable("W4", ("probe", probe)));
-            Assert.Equal("WildComplex", hit.Row);
-            Assert.Equal("ComplexHit", hit.Get<string>("Tag"));
-            Assert.Equal(1, probe.FilterCalls);
-            Assert.Equal(1, probe.ValueCalls);
-            Assert.Equal(1, probe.ExtraCalls);
+            var engine = new RuleEngine([new Workflow { WorkflowName = "SG", DecisionTable = table }]);
+
+            var evalInput = new CountingGetterInput();
+            var expectedRows = engine.Evaluate("SG", ("input", evalInput)).Where(r => r.IsSuccess).Select(r => r.RuleName).ToArray();
+            Assert.Equal(["FirstRead", "SecondRead"], expectedRows);
+
+            var tableInput = new CountingGetterInput();
+            var hits = engine.EvaluateTable("SG", ("input", tableInput));
+            Assert.Equal(expectedRows, hits.Select(h => h.Row).ToArray());
+            Assert.Equal(["One", "Two"], hits.Select(h => h.Get<string>("Tag")).ToArray());
+            Assert.Equal(evalInput.ValueReads, tableInput.ValueReads);
+        }
+
+        // 2. Stateful IEnumerable<int> source in a Collect table cell mutates Priority between rows -> must match Evaluate!
+        foreach (var padRows in new[] { 0, 80 })
+        {
+            var rows = new List<DecisionRow>
+            {
+                new("Enumerate", ["", "_.Sum() == 1"], ["\"E\""]),
+            };
+            for (var i = 0; i < padRows; i++) rows.Add(new DecisionRow($"Pad{i}", [$"{i + 100}", ""], [$"\"P{i}\""]));
+            rows.Add(new DecisionRow("SeeMutated", ["1", ""], ["\"M\""]));
+
+            var table = new DecisionTable
+            {
+                HitPolicy = HitPolicy.Collect,
+                Inputs = ["input.Priority", "input.Items"],
+                Outputs = ["Tag"],
+                Rows = rows,
+            };
+            var engine = new RuleEngine([new Workflow { WorkflowName = "SE", DecisionTable = table }]);
+            var input = new StatefulSequenceInput { Priority = 0 };
+            var hits = engine.EvaluateTable("SE", ("input", input));
+            Assert.Equal(["Enumerate", "SeeMutated"], hits.Select(h => h.Row).ToArray());
         }
     }
 }
